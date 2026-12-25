@@ -1,0 +1,606 @@
+import { For, Match, Show, Switch, createEffect, createSignal, on, onCleanup } from "solid-js"
+import { categories, hasManagedWorktree, tagsOf } from "../../shared/board.ts"
+import { firstVisibleTask, visibleTasks } from "../../shared/select.ts"
+import type { BoardView as ViewMode, Task } from "../../shared/types.ts"
+import { useApp } from "../context.tsx"
+import { Icon } from "../ui/icons.tsx"
+import { Button, IconButton, Select, Tooltip } from "../ui/primitives.tsx"
+import { ArchiveView } from "./ArchiveView.tsx"
+import { BoardView } from "./BoardView.tsx"
+import { CommandPalette, type PaletteCommand } from "./CommandPalette.tsx"
+import { DetailView } from "./DetailView.tsx"
+import { ColumnsDialog, TagsDialog, TaskDialog } from "./Dialogs.tsx"
+import { HelpView } from "./HelpView.tsx"
+import { ProjectManagerDialog } from "./ProjectManagerDialog.tsx"
+import { SettingsDialog } from "./SettingsDialog.tsx"
+
+export function Workspace() {
+  const app = useApp()
+  const [query, setQuery] = createSignal("")
+  const [selectedTagIDs, setSelectedTagIDs] = createSignal<string[]>([])
+  const [taskModal, setTaskModal] = createSignal<{ projectID: string; categoryID?: string; task?: Task } | undefined>()
+  const [showProjects, setShowProjects] = createSignal(false)
+  const [showColumns, setShowColumns] = createSignal(false)
+  const [tagsProjectID, setTagsProjectID] = createSignal<string | undefined>()
+  const [showSettings, setShowSettings] = createSignal(false)
+  const [showPalette, setShowPalette] = createSignal(false)
+  const [drawerOpen, setDrawerOpen] = createSignal(false)
+  const [wide, setWide] = createSignal(
+    typeof window !== "undefined" ? window.innerWidth >= 1024 : true,
+  )
+  let searchRef: HTMLInputElement | undefined
+
+  createEffect(() => {
+    const mq = window.matchMedia?.("(min-width: 1024px)")
+    if (!mq) return
+    setWide(mq.matches)
+    const listener = (event: MediaQueryListEvent) => setWide(event.matches)
+    mq.addEventListener("change", listener)
+    onCleanup(() => mq.removeEventListener("change", listener))
+  })
+
+  const projectID = () => app.activeProjectID() ?? ""
+  const project = () => app.activeProject()
+  const board = () => app.board(projectID())
+  const view = () => app.prefs().view
+  const compact = () => app.prefs().density === "compact"
+  const projectTags = () => tagsOf(board(), projectID())
+
+  createEffect(
+    on(projectID, () => {
+      setSelectedTagIDs([])
+      setDrawerOpen(false)
+    }),
+  )
+
+  createEffect(
+    on(
+      () => projectTags().map((tag) => tag.id).join("|"),
+      () => {
+        const valid = new Set(projectTags().map((tag) => tag.id))
+        setSelectedTagIDs((ids) => ids.filter((id) => valid.has(id)))
+      },
+    ),
+  )
+
+  const selectedTask = (): Task | undefined => {
+    const id = app.selectedTaskID()
+    if (!id) return undefined
+    return board().tasks.find((item) => item.id === id && item.projectID === projectID())
+  }
+
+  const setView = (next: ViewMode) => {
+    void app.updatePrefs({ view: next })
+    if (next === "detail" && !selectedTask() && projectID()) {
+      const first = firstVisibleTask(board(), projectID(), undefined, query(), selectedTagIDs())
+      if (first) app.selectTask(first.id)
+    }
+  }
+
+  const toggleCompact = () =>
+    void app.updatePrefs({ density: compact() ? "comfortable" : "compact" })
+
+  const toggleTag = (tagID: string) =>
+    setSelectedTagIDs((ids) => (ids.includes(tagID) ? ids.filter((id) => id !== tagID) : [...ids, tagID]))
+
+  const defaultCategoryID = () => {
+    const list = categories(board(), projectID())
+    const preferred = app.prefs().defaultCategoryID
+    return list.find((category) => category.id === preferred)?.id ?? list[0]?.id ?? "todo"
+  }
+
+  const openNewTask = (categoryID?: string) => {
+    if (!projectID()) {
+      setShowProjects(true)
+      app.toast("default", app.t("toast.noProject"))
+      return
+    }
+    setTaskModal({ projectID: projectID(), categoryID: categoryID ?? defaultCategoryID() })
+  }
+
+  const openTaskDetail = (task: Task) => {
+    app.selectTask(task.id)
+    if (wide() && view() === "board") {
+      setDrawerOpen(true)
+    } else {
+      setView("detail")
+    }
+  }
+
+  const removeTask = async (task: Task) => {
+    let removeWorktree = false
+    if (hasManagedWorktree(task)) {
+      const choice = await app.select<"keep" | "remove">({
+        title: app.t("task.delete.title"),
+        description: app.t("task.delete.description", { title: task.title }),
+        options: [
+          {
+            value: "keep",
+            title: app.t("task.delete.keep"),
+            description: app.t("task.delete.keep.description"),
+          },
+          {
+            value: "remove",
+            title: app.t("task.delete.remove"),
+            description: app.t("task.delete.remove.description"),
+          },
+        ],
+      })
+      if (!choice) return
+      removeWorktree = choice === "remove"
+    } else {
+      const ok = await app.confirm({
+        title: app.t("task.delete.title"),
+        description: app.t("task.delete.description", { title: task.title }),
+        confirmLabel: app.t("action.delete"),
+        danger: true,
+      })
+      if (!ok) return
+    }
+    try {
+      await app.deleteTask(task, removeWorktree)
+    } catch (error) {
+      app.toast("error", app.t("task.error.deleteWorktree"), error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  const moveSelection = (dx: number, dy: number, shift: boolean) => {
+    const pid = projectID()
+    if (!pid) return
+    const current = selectedTask()
+    if (!current) {
+      const first = firstVisibleTask(board(), pid, undefined, query(), selectedTagIDs())
+      if (first) app.selectTask(first.id)
+      return
+    }
+    if (shift) {
+      if (dx !== 0) void app.moveTask(current, dx < 0 ? "left" : "right")
+      if (dy !== 0) void app.moveTask(current, dy < 0 ? "up" : "down")
+      return
+    }
+    const cols = categories(board(), pid)
+    if (dx !== 0) {
+      const index = cols.findIndex((c) => c.id === current.categoryID)
+      const target = cols[Math.max(0, Math.min(cols.length - 1, index + dx))]
+      if (!target) return
+      const targetList = visibleTasks(board(), pid, target.id, query(), selectedTagIDs())
+      const currentList = visibleTasks(board(), pid, current.categoryID, query(), selectedTagIDs())
+      const pos = currentList.findIndex((t) => t.id === current.id)
+      const next = targetList[Math.max(0, Math.min(targetList.length - 1, pos))]
+      if (next) app.selectTask(next.id)
+      return
+    }
+    if (dy !== 0) {
+      const list = visibleTasks(board(), pid, current.categoryID, query(), selectedTagIDs())
+      const idx = list.findIndex((t) => t.id === current.id)
+      const next = list[Math.max(0, Math.min(list.length - 1, idx + dy))]
+      if (next) app.selectTask(next.id)
+    }
+  }
+
+  const hasOpenModal = () =>
+    Boolean(
+      taskModal() ||
+        showProjects() ||
+        showColumns() ||
+        tagsProjectID() ||
+        showSettings() ||
+        showPalette(),
+    )
+
+  const commands = (): PaletteCommand[] => {
+    const task = selectedTask()
+    const hasProject = Boolean(projectID())
+    return [
+      { id: "new-task", label: app.t("command.newTask"), icon: "plus", shortcut: "N", run: () => openNewTask() },
+      { id: "projects", label: app.t("command.projects"), icon: "folder", run: () => setShowProjects(true) },
+      { id: "columns", label: app.t("command.columns"), icon: "sliders", disabled: !hasProject, run: () => setShowColumns(true) },
+      { id: "tags", label: app.t("command.tags"), icon: "tags", disabled: !hasProject, run: () => setTagsProjectID(projectID()) },
+      { id: "settings", label: app.t("command.settings"), icon: "settings", run: () => setShowSettings(true) },
+      { id: "search", label: app.t("command.search"), icon: "search", shortcut: "/", run: () => { setView("board"); queueMicrotask(() => searchRef?.focus()) } },
+      { id: "compact", label: app.t("command.compact"), icon: compact() ? "expand" : "collapse", shortcut: "C", run: toggleCompact },
+      { id: "theme", label: `${app.t("command.theme")} (${app.prefs().theme})`, icon: app.resolvedTheme() === "dark" ? "sun" : "moon", run: () => app.cycleTheme() },
+      { id: "board", label: app.t("command.boardView"), icon: "task", run: () => setView("board") },
+      { id: "detail", label: app.t("command.detail"), icon: "expand", shortcut: "V", disabled: !task, run: () => task && openTaskDetail(task) },
+      { id: "archive-view", label: app.t("command.archiveView"), icon: "archive", shortcut: "Shift+V", run: () => setView("archive") },
+      { id: "help", label: app.t("command.help"), icon: "help", run: () => setView("help") },
+      { id: "refresh", label: app.t("command.refresh"), icon: "refresh", disabled: !hasProject, run: () => void Promise.all([app.loadBoard(projectID()), app.refreshLive(projectID())]) },
+      { id: "reload", label: app.t("command.reloadBoard"), icon: "download", disabled: !hasProject, run: () => void app.reloadBoard(projectID(), true) },
+      { id: "backup", label: app.t("command.exportBoard"), icon: "upload", disabled: !hasProject, run: () => void app.backupBoard(projectID()) },
+      { id: "copy-cmd", label: app.t("command.copyCommand"), icon: "terminal", disabled: !task, run: () => task && void app.copyCommand(task) },
+      { id: "copy-prompt", label: app.t("command.copyPrompt"), icon: "prompt", disabled: !task?.prompt, run: () => task && void app.copyPrompt(task) },
+      { id: "open-editor", label: app.t("command.openEditor"), icon: "external", disabled: !task, run: () => task && app.openEditor(task) },
+      { id: "archive-task", label: app.t("command.archive"), icon: "archive", shortcut: "A", disabled: !task, run: () => task && void app.archiveTask(task) },
+      { id: "move-left", label: app.t("command.moveLeft"), icon: "arrow-left", shortcut: "Shift+←", disabled: !task, run: () => task && void app.moveTask(task, "left") },
+      { id: "move-right", label: app.t("command.moveRight"), icon: "expand", shortcut: "Shift+→", disabled: !task, run: () => task && void app.moveTask(task, "right") },
+      { id: "move-up", label: app.t("command.moveUp"), icon: "arrow-up", shortcut: "Shift+↑", disabled: !task, run: () => task && void app.moveTask(task, "up") },
+      { id: "move-down", label: app.t("command.moveDown"), icon: "arrow-down", shortcut: "Shift+↓", disabled: !task, run: () => task && void app.moveTask(task, "down") },
+    ]
+  }
+
+  createEffect(() => {
+    const onGlobalKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault()
+        setShowPalette((value) => !value)
+        return
+      }
+      if (hasOpenModal()) return
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
+
+      const target = event.target as HTMLElement | null
+      const editable =
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.tagName === "SELECT" ||
+        target?.isContentEditable === true
+      const interactive = target?.closest("button, [role='menu'], [role='dialog']")
+
+      if (event.key === "Escape") {
+        if (query()) setQuery("")
+        else if (drawerOpen()) setDrawerOpen(false)
+        else app.selectTask(undefined)
+        return
+      }
+      if (editable || interactive) return
+
+      const task = selectedTask()
+      switch (event.key) {
+        case "n":
+          event.preventDefault()
+          openNewTask()
+          return
+        case "e":
+          event.preventDefault()
+          if (task) setTaskModal({ projectID: task.projectID, task })
+          else app.toast("default", app.t("toast.noTask"))
+          return
+        case "a":
+          event.preventDefault()
+          if (task) void app.archiveTask(task)
+          else app.toast("default", app.t("toast.noTask"))
+          return
+        case "v":
+        case "V":
+          event.preventDefault()
+          if (event.shiftKey) setView("archive")
+          else if (task && wide() && view() === "board") setDrawerOpen((o) => !o)
+          else setView(view() === "detail" ? "board" : "detail")
+          return
+        case "c":
+          event.preventDefault()
+          toggleCompact()
+          return
+        case "Enter":
+          if (task) {
+            event.preventDefault()
+            void app.runHandoff(task)
+          }
+          return
+        case "/":
+          event.preventDefault()
+          setView("board")
+          queueMicrotask(() => searchRef?.focus())
+          return
+        case "ArrowLeft":
+          event.preventDefault()
+          moveSelection(-1, 0, event.shiftKey)
+          return
+        case "ArrowRight":
+          event.preventDefault()
+          moveSelection(1, 0, event.shiftKey)
+          return
+        case "ArrowUp":
+          event.preventDefault()
+          moveSelection(0, -1, event.shiftKey)
+          return
+        case "ArrowDown":
+          event.preventDefault()
+          moveSelection(0, 1, event.shiftKey)
+          return
+      }
+    }
+    window.addEventListener("keydown", onGlobalKey)
+    onCleanup(() => window.removeEventListener("keydown", onGlobalKey))
+  })
+
+  const activeTasks = () => board().tasks.filter((task) => task.projectID === projectID() && !task.archived)
+  const runningCount = () => {
+    const snap = app.live(projectID())
+    if (!snap) return 0
+    return activeTasks().filter((task) => snap.tasks[task.id]?.status === "running").length
+  }
+
+  return (
+    <div class="kb kb-app" data-mode={app.resolvedTheme()}>
+      <header class="kb-topbar">
+        <div class="kb-brand">
+          <Icon name="task" />
+          <span class="kb-title">{app.t("panel.title")}</span>
+          <Show when={project()}>
+            <span
+              class="kb-chip"
+              data-tone={runningCount() > 0 ? "warning" : undefined}
+            >
+              {runningCount() > 0
+                ? app.t("pill.running", { count: runningCount() })
+                : app.t("pill.tasks", { count: activeTasks().length })}
+            </span>
+          </Show>
+          <span
+            class="kb-conn"
+            data-state={app.connection()}
+            title={app.t(`conn.${app.connection()}`)}
+          >
+            <span class="kb-conn-dot" />
+            <span>{app.t(`conn.${app.connection()}`)}</span>
+          </span>
+        </div>
+
+        <div class="kb-topbar-project">
+          <Select
+            label={app.t("project.label")}
+            options={app.projects().map((p) => ({ value: p.id, label: p.name }))}
+            value={app.activeProjectID()}
+            placeholder={app.t("project.noProjects")}
+            disabled={app.projects().length === 0}
+            onChange={(id) => app.setActiveProjectID(id)}
+          />
+          <Button variant="neutral" size="small" icon="folder" onClick={() => setShowProjects(true)}>
+            {app.t("action.projects")}
+          </Button>
+        </div>
+
+        <div class="kb-actions">
+          <Button variant="contrast" size="small" icon="plus" onClick={() => openNewTask()}>
+            {app.t("action.newTask")}
+          </Button>
+          <Tooltip value={app.t("command.palette")}>
+            <IconButton icon="command" label={app.t("command.palette")} size="small" onClick={() => setShowPalette(true)} />
+          </Tooltip>
+          <Tooltip value={app.t("action.columns")}>
+            <IconButton icon="sliders" label={app.t("action.columns")} size="small" disabled={!projectID()} onClick={() => setShowColumns(true)} />
+          </Tooltip>
+          <Tooltip value={app.t("action.tags")}>
+            <IconButton icon="tags" label={app.t("action.tags")} size="small" disabled={!projectID()} onClick={() => setTagsProjectID(projectID())} />
+          </Tooltip>
+          <Tooltip value={compact() ? app.t("action.comfortable") : app.t("action.compact")}>
+            <IconButton
+              icon={compact() ? "expand" : "collapse"}
+              label={compact() ? app.t("action.comfortable") : app.t("action.compact")}
+              size="small"
+              pressed={compact()}
+              onClick={toggleCompact}
+            />
+          </Tooltip>
+          <Tooltip value={app.t("action.exportBoard")}>
+            <IconButton icon="upload" label={app.t("action.exportBoard")} size="small" disabled={!projectID()} onClick={() => void app.backupBoard(projectID())} />
+          </Tooltip>
+          <Tooltip value={app.t("action.reloadBoard")}>
+            <IconButton icon="download" label={app.t("action.reloadBoard")} size="small" disabled={!projectID()} onClick={() => void app.reloadBoard(projectID(), true)} />
+          </Tooltip>
+          <Tooltip value={app.t("command.theme")}>
+            <IconButton
+              icon={app.resolvedTheme() === "dark" ? "sun" : "moon"}
+              label={app.t("command.theme")}
+              size="small"
+              onClick={() => app.cycleTheme()}
+            />
+          </Tooltip>
+          <Tooltip value={app.t("action.settings")}>
+            <IconButton icon="settings" label={app.t("action.settings")} size="small" onClick={() => setShowSettings(true)} />
+          </Tooltip>
+          <Tooltip value={app.t("action.help")}>
+            <IconButton
+              icon="help"
+              label={app.t("action.help")}
+              size="small"
+              pressed={view() === "help"}
+              onClick={() => setView(view() === "help" ? "board" : "help")}
+            />
+          </Tooltip>
+        </div>
+      </header>
+
+      <Show when={projectID()}>
+        <div class="kb-subbar">
+          <div class="kb-switch" role="group" aria-label={app.t("aria.view")}>
+            {(["board", "detail", "archive"] as const).map((tab) => (
+              <button
+                type="button"
+                data-active={view() === tab ? "true" : undefined}
+                aria-pressed={view() === tab}
+                onClick={() => setView(tab)}
+              >
+                {app.t(`view.${tab}`)}
+              </button>
+            ))}
+          </div>
+
+          <div class="kb-search kb-subbar-search">
+            <Icon name="search" size="small" />
+            <input
+              ref={(el) => {
+                searchRef = el
+              }}
+              type="search"
+              aria-label={app.t("search.label")}
+              placeholder={app.t("search.placeholder")}
+              value={query()}
+              onInput={(event) => setQuery(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.stopPropagation()
+                  setQuery("")
+                  event.currentTarget.blur()
+                }
+              }}
+            />
+            <Show when={query()}>
+              <button
+                type="button"
+                class="kb-search-clear"
+                aria-label={app.t("search.clear")}
+                onClick={() => {
+                  setQuery("")
+                  searchRef?.focus()
+                }}
+              >
+                ×
+              </button>
+            </Show>
+          </div>
+
+          <Show when={projectTags().length > 0}>
+            <div class="kb-tags-filter" role="group" aria-label={app.t("tags.filter")} title={app.t("tags.filter.hint")}>
+              <For each={projectTags()}>
+                {(tag) => (
+                  <button
+                    type="button"
+                    class="kb-tag"
+                    style={{ "--kb-tag": tag.color }}
+                    data-active={selectedTagIDs().includes(tag.id) ? "true" : undefined}
+                    aria-pressed={selectedTagIDs().includes(tag.id)}
+                    onClick={() => toggleTag(tag.id)}
+                  >
+                    {tag.name}
+                  </button>
+                )}
+              </For>
+              <Show when={selectedTagIDs().length > 0}>
+                <button type="button" class="kb-search-clear" onClick={() => setSelectedTagIDs([])}>
+                  {app.t("tags.clear")}
+                </button>
+              </Show>
+            </div>
+          </Show>
+        </div>
+      </Show>
+
+      <Show when={app.conflictProjectID() && app.conflictProjectID() === projectID()}>
+        <div class="kb-conflict-banner" role="alert">
+          <span>
+            <strong>{app.t("board.conflict.title")}:</strong> {app.t("board.conflict.body")}
+          </span>
+          <div class="kb-conflict-actions">
+            <Button variant="neutral" size="small" onClick={() => void app.reloadBoard(projectID(), false)}>
+              {app.t("board.conflict.reload")}
+            </Button>
+            <Button variant="ghost" size="small" onClick={() => app.dismissConflict(projectID())}>
+              {app.t("action.close")}
+            </Button>
+          </div>
+        </div>
+      </Show>
+
+      <main class="kb-body">
+        <Show
+          when={projectID()}
+          fallback={
+            <div class="kb-welcome">
+              <Icon name="task" />
+              <h1>{app.t("panel.title")}</h1>
+              <p class="kb-note">{app.t("project.noProjects")}</p>
+              <Button variant="contrast" icon="folder" onClick={() => setShowProjects(true)}>
+                {app.t("project.add")}
+              </Button>
+            </div>
+          }
+        >
+          <Switch>
+            <Match when={view() === "board"}>
+              <div class="kb-workspace-split">
+                <div class="kb-workspace-main">
+                  <BoardView
+                    projectID={projectID()}
+                    query={query()}
+                    selectedID={app.selectedTaskID()}
+                    tagIDs={selectedTagIDs()}
+                    onToggleTag={toggleTag}
+                    onSelect={(id) => {
+                      app.selectTask(id)
+                      if (id && wide()) setDrawerOpen(true)
+                    }}
+                    onNewTask={(cat) => openNewTask(cat)}
+                    onEdit={(task) => setTaskModal({ projectID: task.projectID, task })}
+                    onOpenDetail={openTaskDetail}
+                  />
+                </div>
+                <Show when={wide() && drawerOpen() && selectedTask()}>
+                  <aside class="kb-drawer" aria-label={app.t("view.detail")}>
+                    <DetailView
+                      drawer
+                      task={selectedTask()}
+                      onBack={() => setDrawerOpen(false)}
+                      onEdit={(task) => setTaskModal({ projectID: task.projectID, task })}
+                      onArchive={(task) => void app.archiveTask(task)}
+                      onDelete={(task) => void removeTask(task)}
+                    />
+                  </aside>
+                </Show>
+              </div>
+            </Match>
+            <Match when={view() === "detail"}>
+              <div class="kb-scroll kb-narrow-page">
+                <DetailView
+                  task={selectedTask()}
+                  onBack={() => setView("board")}
+                  onEdit={(task) => setTaskModal({ projectID: task.projectID, task })}
+                  onArchive={(task) => void app.archiveTask(task)}
+                  onDelete={(task) => void removeTask(task)}
+                />
+              </div>
+            </Match>
+            <Match when={view() === "archive"}>
+              <div class="kb-scroll kb-narrow-page">
+                <ArchiveView projectID={projectID()} query={query()} tagIDs={selectedTagIDs()} />
+              </div>
+            </Match>
+            <Match when={view() === "help"}>
+              <div class="kb-scroll kb-narrow-page">
+                <HelpView />
+              </div>
+            </Match>
+          </Switch>
+        </Show>
+      </main>
+
+      <Show when={taskModal()}>
+        {(modal) => (
+          <TaskDialog
+            initialProjectID={modal().projectID}
+            initialCategoryID={modal().categoryID}
+            task={modal().task}
+            onOpenTags={(pid) => setTagsProjectID(pid)}
+            onClose={() => setTaskModal(undefined)}
+          />
+        )}
+      </Show>
+      <Show when={showProjects()}>
+        <ProjectManagerDialog onClose={() => setShowProjects(false)} />
+      </Show>
+      <Show when={showColumns() && projectID()}>
+        <ColumnsDialog
+          projectID={projectID()}
+          projectName={project()?.name}
+          onClose={() => setShowColumns(false)}
+        />
+      </Show>
+      <Show when={tagsProjectID()}>
+        {(pid) => (
+          <TagsDialog
+            projectID={pid()}
+            projectName={app.projects().find((p) => p.id === pid())?.name}
+            onClose={() => setTagsProjectID(undefined)}
+          />
+        )}
+      </Show>
+      <Show when={showSettings()}>
+        <SettingsDialog onClose={() => setShowSettings(false)} />
+      </Show>
+      <Show when={showPalette()}>
+        <CommandPalette commands={commands()} onClose={() => setShowPalette(false)} />
+      </Show>
+    </div>
+  )
+}

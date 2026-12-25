@@ -1,0 +1,572 @@
+import { createInterface } from "node:readline"
+import type { Readable, Writable } from "node:stream"
+import {
+  archiveTask,
+  categories,
+  createTask,
+  defaultBoard,
+  generateBranch,
+  isBoardLike,
+  moveTask,
+  newID,
+  normalizeBoard,
+  restoreTask,
+  updateTask,
+} from "../shared/board.ts"
+import { projectKey, scopeBoardToProject } from "../shared/boards.ts"
+import { matchesQuery, matchesTags } from "../shared/select.ts"
+import type {
+  AgentEventInput,
+  Board,
+  RegisteredProject,
+  Task,
+  TodoItem,
+  WorktreeMode,
+} from "../shared/types.ts"
+import { readBoardFile, writeBoardFile } from "../server/board-file.ts"
+import { createWorktree, getVcsChanges, isGitRepo } from "../server/git.ts"
+import { ProjectRegistry, resolveConfigDir, resolveDataDir } from "../server/registry.ts"
+import { readServerInfo, type ServerRuntimeInfo } from "../server/security.ts"
+
+const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2024-11-05", "2025-03-26", "2025-06-18"])
+const DEFAULT_PROTOCOL_VERSION = "2025-03-26"
+const SERVER_VERSION = "0.1.0"
+
+type JsonRpcRequest = {
+  jsonrpc: "2.0"
+  id?: string | number | null
+  method: string
+  params?: Record<string, unknown>
+}
+
+export type McpServerOptions = {
+  input?: Readable
+  output?: Writable
+  configDir?: string
+  dataDir?: string
+  serverInfo?: ServerRuntimeInfo
+}
+
+export const MCP_TOOLS = [
+  {
+    name: "list_projects",
+    description: "List local projects registered in kanban-agent.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "list_tasks",
+    description: "List tasks in a registered project's kanban-board.json.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Registered project ID." },
+        categoryId: { type: "string", description: "Optional column ID filter." },
+        query: { type: "string", description: "Optional case-insensitive text search." },
+        tagIds: { type: "array", items: { type: "string" }, description: "Optional AND tag ID filter." },
+        includeArchived: { type: "boolean", description: "Include archived tasks when true." },
+      },
+      required: ["projectId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_task",
+    description: "Fetch full details for a single task including live state and git changes if available.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        taskId: { type: "string" },
+      },
+      required: ["projectId", "taskId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "create_task",
+    description: "Create a task card, optionally creating a real git branch worktree or detached worktree.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        title: { type: "string" },
+        branch: { type: "string", description: "Optional branch name; auto-generated if omitted." },
+        baseBranch: { type: "string", description: "Optional base git ref." },
+        categoryId: { type: "string", description: "Optional column ID; defaults to first column." },
+        notes: { type: "string" },
+        prompt: { type: "string" },
+        harness: { type: "string" },
+        externalUrl: { type: "string" },
+        tagIds: { type: "array", items: { type: "string" } },
+        makeWorktree: { type: "boolean" },
+        worktreeMode: { type: "string", enum: ["branch", "detached"] },
+      },
+      required: ["projectId", "title"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "update_task",
+    description: "Update a task's title, notes, prompt, harness, link, column, tags, or manualTodos.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        taskId: { type: "string" },
+        title: { type: "string" },
+        notes: { type: "string" },
+        prompt: { type: "string" },
+        harness: { type: "string" },
+        externalUrl: { type: "string" },
+        categoryId: { type: "string" },
+        tagIds: { type: "array", items: { type: "string" } },
+        manualTodos: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              content: { type: "string" },
+              status: { type: "string", enum: ["pending", "in_progress", "completed"] },
+              completed: { type: "boolean" },
+            },
+            required: ["content"],
+          },
+        },
+      },
+      required: ["projectId", "taskId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "move_task",
+    description: "Move a task to another column and/or position index.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        taskId: { type: "string" },
+        categoryId: { type: "string" },
+        index: { type: "number" },
+      },
+      required: ["projectId", "taskId", "categoryId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "archive_task",
+    description: "Archive or restore a task card.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        taskId: { type: "string" },
+        archived: { type: "boolean", description: "Defaults to true; pass false to restore." },
+      },
+      required: ["projectId", "taskId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "report_task_status",
+    description: "Report live agent status (running/idle/none), cost, subagents, and todos to the running browser UI.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        status: { type: "string", enum: ["running", "idle", "none"] },
+        taskId: { type: "string" },
+        projectId: { type: "string" },
+        cwd: { type: "string", description: "Working directory used to match a task if taskId is omitted." },
+        harness: { type: "string" },
+        sessionId: { type: "string" },
+        sessionTitle: { type: "string" },
+        cost: { type: "number" },
+        todos: { type: "array", items: { type: "object" } },
+        subagents: { type: "array", items: { type: "object" } },
+      },
+      required: ["status"],
+      additionalProperties: false,
+    },
+  },
+] as const
+
+async function callServer<T>(
+  info: ServerRuntimeInfo | undefined,
+  method: string,
+  path: string,
+  body?: unknown,
+  extraHeaders?: Record<string, string>,
+): Promise<{ ok: true; data: T } | { ok: false; offline: boolean; error: string }> {
+  if (!info) return { ok: false, offline: true, error: "Server is not running." }
+  try {
+    const res = await fetch(`${info.url}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${info.token}`,
+        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...extraHeaders,
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(8000),
+    })
+    const payload = (await res.json().catch(() => ({}))) as { error?: string }
+    if (!res.ok) {
+      return { ok: false, offline: false, error: payload.error || `HTTP ${res.status}` }
+    }
+    return { ok: true, data: payload as T }
+  } catch (error) {
+    return {
+      ok: false,
+      offline: true,
+      error: error instanceof Error ? error.message : String(error),
+    }
+  }
+}
+
+export class KanbanMcpHandler {
+  private readonly configDir: string
+  private readonly dataDir: string
+  private readonly explicitServerInfo?: ServerRuntimeInfo
+
+  constructor(options?: Pick<McpServerOptions, "configDir" | "dataDir" | "serverInfo">) {
+    this.configDir = resolveConfigDir(options?.configDir)
+    this.dataDir = resolveDataDir(options?.dataDir)
+    this.explicitServerInfo = options?.serverInfo
+  }
+
+  private async runtimeInfo(): Promise<ServerRuntimeInfo | undefined> {
+    if (this.explicitServerInfo) return this.explicitServerInfo
+    return readServerInfo(this.configDir)
+  }
+
+  private async loadRegistry(): Promise<ProjectRegistry> {
+    const registry = new ProjectRegistry({ configDir: this.configDir, dataDir: this.dataDir })
+    await registry.load()
+    return registry
+  }
+
+  private async getProjects(): Promise<RegisteredProject[]> {
+    const info = await this.runtimeInfo()
+    const remote = await callServer<{ projects: RegisteredProject[] }>(info, "GET", "/api/projects")
+    if (remote.ok) return remote.data.projects
+    const registry = await this.loadRegistry()
+    return registry.listProjects()
+  }
+
+  private async getBoard(project: RegisteredProject): Promise<{ board: Board; etag?: string }> {
+    const info = await this.runtimeInfo()
+    const remote = await callServer<{ board: Board; etag: string }>(
+      info,
+      "GET",
+      `/api/projects/${encodeURIComponent(project.id)}/board`,
+    )
+    if (remote.ok) return { board: remote.data.board, etag: remote.data.etag }
+
+    const file = await readBoardFile(project.root)
+    if (!file.ok) return { board: defaultBoard() }
+    const parsed: unknown = JSON.parse(file.json)
+    if (!isBoardLike(parsed)) return { board: defaultBoard() }
+    return { board: scopeBoardToProject(normalizeBoard(parsed), projectKey(project.root, project.id), project.id) }
+  }
+
+  private async saveBoard(project: RegisteredProject, board: Board, etag?: string): Promise<Board> {
+    const info = await this.runtimeInfo()
+    const remote = await callServer<{ board: Board }>(
+      info,
+      "PUT",
+      `/api/projects/${encodeURIComponent(project.id)}/board`,
+      { board },
+      etag ? { "If-Match": etag } : undefined,
+    )
+    if (remote.ok) return remote.data.board
+    if (!remote.offline) throw new Error(remote.error)
+
+    const normalized = scopeBoardToProject(normalizeBoard(board), projectKey(project.root, project.id), project.id)
+    const written = await writeBoardFile(project.root, JSON.stringify(normalized, null, 2) + "\n", "board")
+    if (!written.ok) throw new Error(written.message)
+    return normalized
+  }
+
+  private async requireProject(projectId: string): Promise<RegisteredProject> {
+    const projects = await this.getProjects()
+    const found = projects.find((project) => project.id === projectId)
+    if (!found) throw new Error(`Project not registered: ${projectId}`)
+    return found
+  }
+
+  async callTool(name: string, args: Record<string, unknown> = {}): Promise<unknown> {
+    switch (name) {
+      case "list_projects": {
+        const projects = await this.getProjects()
+        return { projects }
+      }
+
+      case "list_tasks": {
+        const project = await this.requireProject(String(args.projectId ?? ""))
+        const { board } = await this.getBoard(project)
+        const includeArchived = Boolean(args.includeArchived)
+        const categoryId = typeof args.categoryId === "string" ? args.categoryId : undefined
+        const query = typeof args.query === "string" ? args.query : ""
+        const tagIds = Array.isArray(args.tagIds) ? args.tagIds.filter((id): id is string => typeof id === "string") : []
+        const tasks = board.tasks.filter((task) => {
+          if (!includeArchived && task.archived) return false
+          if (categoryId && task.categoryID !== categoryId) return false
+          if (!matchesQuery(task, query)) return false
+          if (!matchesTags(task, tagIds)) return false
+          return true
+        })
+        return {
+          project,
+          categories: categories(board, project.id),
+          tags: board.tags ?? [],
+          tasks,
+        }
+      }
+
+      case "get_task": {
+        const project = await this.requireProject(String(args.projectId ?? ""))
+        const taskId = String(args.taskId ?? "")
+        const { board } = await this.getBoard(project)
+        const task = board.tasks.find((item) => item.id === taskId)
+        if (!task) throw new Error(`Task not found: ${taskId}`)
+        const info = await this.runtimeInfo()
+        const liveRes = await callServer<{ tasks: Record<string, unknown> }>(
+          info,
+          "GET",
+          `/api/live?projectId=${encodeURIComponent(project.id)}`,
+        )
+        const changes = await getVcsChanges(task.directory ?? task.worktreePath ?? project.root).catch(() => undefined)
+        return {
+          task,
+          live: liveRes.ok ? (liveRes.data.tasks[task.id] ?? null) : null,
+          changes: changes ?? null,
+        }
+      }
+
+      case "create_task": {
+        const project = await this.requireProject(String(args.projectId ?? ""))
+        const title = typeof args.title === "string" ? args.title.trim() : ""
+        if (!title) throw new Error("title is required.")
+        const { board, etag } = await this.getBoard(project)
+        const branch = typeof args.branch === "string" && args.branch.trim() ? args.branch.trim() : generateBranch()
+        const baseBranch = typeof args.baseBranch === "string" ? args.baseBranch.trim() || undefined : undefined
+        const makeWorktree = Boolean(args.makeWorktree)
+        const worktreeMode: WorktreeMode = args.worktreeMode === "detached" ? "detached" : "branch"
+
+        let worktreePath: string | undefined
+        if (makeWorktree) {
+          const info = await this.runtimeInfo()
+          const remoteWt = await callServer<{ worktreePath: string }>(
+            info,
+            "POST",
+            `/api/projects/${encodeURIComponent(project.id)}/worktrees`,
+            { branch, baseBranch, mode: worktreeMode },
+          )
+          if (remoteWt.ok) {
+            worktreePath = remoteWt.data.worktreePath
+          } else if (!remoteWt.offline) {
+            throw new Error(remoteWt.error)
+          } else {
+            if (!(await isGitRepo(project.root))) {
+              throw new Error("Project is not a git repository.")
+            }
+            const created = await createWorktree(project.root, {
+              branch,
+              baseBranch,
+              mode: worktreeMode,
+              dataDir: this.dataDir,
+            })
+            worktreePath = created.worktreePath
+          }
+        }
+
+        const cols = categories(board, project.id)
+        const categoryID =
+          typeof args.categoryId === "string" && cols.some((c) => c.id === args.categoryId)
+            ? args.categoryId
+            : (cols[0]?.id ?? "todo")
+        const id = newID("task")
+        const nextBoard = createTask(board, {
+          id,
+          title,
+          branch,
+          baseBranch,
+          projectID: project.id,
+          projectRoot: project.root,
+          projectName: project.name,
+          categoryID,
+          worktreePath,
+          worktreeMode: worktreePath ? worktreeMode : undefined,
+          notes: typeof args.notes === "string" ? args.notes : undefined,
+          prompt: typeof args.prompt === "string" ? args.prompt : undefined,
+          harness: typeof args.harness === "string" ? args.harness : undefined,
+          externalUrl: typeof args.externalUrl === "string" ? args.externalUrl : undefined,
+          tagIDs: Array.isArray(args.tagIds) ? args.tagIds.filter((t): t is string => typeof t === "string") : undefined,
+        })
+        const saved = await this.saveBoard(project, nextBoard, etag)
+        return { task: saved.tasks.find((item) => item.id === id) }
+      }
+
+      case "update_task": {
+        const project = await this.requireProject(String(args.projectId ?? ""))
+        const taskId = String(args.taskId ?? "")
+        const { board, etag } = await this.getBoard(project)
+        if (!board.tasks.some((item) => item.id === taskId)) throw new Error(`Task not found: ${taskId}`)
+        const manualTodos = Array.isArray(args.manualTodos)
+          ? (args.manualTodos as TodoItem[])
+          : undefined
+        const nextBoard = updateTask(board, taskId, {
+          title: typeof args.title === "string" ? args.title : undefined,
+          notes: typeof args.notes === "string" ? args.notes : undefined,
+          prompt: typeof args.prompt === "string" ? args.prompt : undefined,
+          harness: typeof args.harness === "string" ? args.harness : undefined,
+          externalUrl: typeof args.externalUrl === "string" ? args.externalUrl : undefined,
+          categoryID: typeof args.categoryId === "string" ? args.categoryId : undefined,
+          tagIDs: Array.isArray(args.tagIds) ? args.tagIds.filter((t): t is string => typeof t === "string") : undefined,
+          manualTodos,
+        })
+        const saved = await this.saveBoard(project, nextBoard, etag)
+        return { task: saved.tasks.find((item) => item.id === taskId) }
+      }
+
+      case "move_task": {
+        const project = await this.requireProject(String(args.projectId ?? ""))
+        const taskId = String(args.taskId ?? "")
+        const categoryId = String(args.categoryId ?? "")
+        const { board, etag } = await this.getBoard(project)
+        const task: Task | undefined = board.tasks.find((item) => item.id === taskId)
+        if (!task) throw new Error(`Task not found: ${taskId}`)
+        const index = typeof args.index === "number" && Number.isFinite(args.index) ? args.index : Number.MAX_SAFE_INTEGER
+        const nextBoard = moveTask(board, taskId, categoryId, index)
+        const saved = await this.saveBoard(project, nextBoard, etag)
+        return { task: saved.tasks.find((item) => item.id === taskId) }
+      }
+
+      case "archive_task": {
+        const project = await this.requireProject(String(args.projectId ?? ""))
+        const taskId = String(args.taskId ?? "")
+        const shouldArchive = args.archived !== false
+        const { board, etag } = await this.getBoard(project)
+        if (!board.tasks.some((item) => item.id === taskId)) throw new Error(`Task not found: ${taskId}`)
+        const nextBoard = shouldArchive ? archiveTask(board, taskId) : restoreTask(board, taskId)
+        const saved = await this.saveBoard(project, nextBoard, etag)
+        return { task: saved.tasks.find((item) => item.id === taskId) }
+      }
+
+      case "report_task_status": {
+        const info = await this.runtimeInfo()
+        const body: AgentEventInput = {
+          status: args.status as AgentEventInput["status"],
+          taskId: typeof args.taskId === "string" ? args.taskId : undefined,
+          projectId: typeof args.projectId === "string" ? args.projectId : undefined,
+          cwd: typeof args.cwd === "string" ? args.cwd : undefined,
+          harness: typeof args.harness === "string" ? args.harness : undefined,
+          sessionId: typeof args.sessionId === "string" ? args.sessionId : undefined,
+          sessionTitle: typeof args.sessionTitle === "string" ? args.sessionTitle : undefined,
+          cost: typeof args.cost === "number" ? args.cost : undefined,
+          todos: Array.isArray(args.todos) ? args.todos : undefined,
+          subagents: Array.isArray(args.subagents) ? (args.subagents as AgentEventInput["subagents"]) : undefined,
+        }
+        const remote = await callServer(info, "POST", "/api/agent/events", body)
+        if (remote.ok) return remote.data
+        if (remote.offline) {
+          return { matched: false, offline: true, note: "kanban-agent serve is not running; live status was not delivered." }
+        }
+        throw new Error(remote.error)
+      }
+
+      default:
+        throw new Error(`Unknown tool: ${name}`)
+    }
+  }
+
+  async handleMessage(msg: JsonRpcRequest): Promise<Record<string, unknown> | undefined> {
+    if (!msg || typeof msg.method !== "string") return undefined
+    const isNotification = msg.id === undefined
+
+    if (msg.method === "notifications/initialized" || msg.method === "notifications/cancelled") {
+      return undefined
+    }
+
+    if (msg.method === "initialize") {
+      const requested = typeof msg.params?.protocolVersion === "string" ? msg.params.protocolVersion : DEFAULT_PROTOCOL_VERSION
+      const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.has(requested) ? requested : DEFAULT_PROTOCOL_VERSION
+      return {
+        jsonrpc: "2.0",
+        id: msg.id ?? null,
+        result: {
+          protocolVersion,
+          capabilities: { tools: {} },
+          serverInfo: { name: "kanban-agent", version: SERVER_VERSION },
+        },
+      }
+    }
+
+    if (msg.method === "ping") {
+      return { jsonrpc: "2.0", id: msg.id ?? null, result: {} }
+    }
+
+    if (msg.method === "tools/list") {
+      return { jsonrpc: "2.0", id: msg.id ?? null, result: { tools: MCP_TOOLS } }
+    }
+
+    if (msg.method === "tools/call") {
+      const params = msg.params ?? {}
+      const name = typeof params.name === "string" ? params.name : ""
+      const args =
+        params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments)
+          ? (params.arguments as Record<string, unknown>)
+          : {}
+      try {
+        const result = await this.callTool(name, args)
+        if (isNotification) return undefined
+        return {
+          jsonrpc: "2.0",
+          id: msg.id ?? null,
+          result: {
+            content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+          },
+        }
+      } catch (error) {
+        if (isNotification) return undefined
+        return {
+          jsonrpc: "2.0",
+          id: msg.id ?? null,
+          result: {
+            isError: true,
+            content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
+          },
+        }
+      }
+    }
+
+    if (isNotification) return undefined
+    return {
+      jsonrpc: "2.0",
+      id: msg.id ?? null,
+      error: { code: -32601, message: `Method not found: ${msg.method}` },
+    }
+  }
+}
+
+export async function runMcpStdio(options: McpServerOptions = {}): Promise<void> {
+  const input = options.input ?? process.stdin
+  const output = options.output ?? process.stdout
+  const handler = new KanbanMcpHandler(options)
+  const rl = createInterface({ input, crlfDelay: Infinity })
+
+  for await (const line of rl) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    let parsed: JsonRpcRequest
+    try {
+      parsed = JSON.parse(trimmed) as JsonRpcRequest
+    } catch {
+      output.write(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }) + "\n")
+      continue
+    }
+    const response = await handler.handleMessage(parsed)
+    if (response) {
+      output.write(JSON.stringify(response) + "\n")
+    }
+  }
+}

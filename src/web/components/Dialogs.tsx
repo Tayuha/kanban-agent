@@ -1,0 +1,564 @@
+import { For, Index, Show, createEffect, createSignal, on } from "solid-js"
+import {
+  DEFAULT_CATEGORIES,
+  addCategory,
+  addTag,
+  categories,
+  deleteCategory,
+  deleteTag,
+  generateBranch,
+  hasBranch,
+  moveCategory,
+  tagsOf,
+  updateCategory,
+  updateTag,
+  validateBranch,
+} from "../../shared/board.ts"
+import { safeExternalUrl } from "../../shared/handoff.ts"
+import type { Task, WorktreeMode } from "../../shared/types.ts"
+import type { BranchList } from "../api-client.ts"
+import { useApp } from "../context.tsx"
+import { Button, Dialog, Select, Switch, TextInput } from "../ui/primitives.tsx"
+import { Field, SwitchRow } from "./common.tsx"
+
+const DEFAULT_BASE = "__kanban_agent_default__"
+
+export function TaskDialog(props: {
+  initialProjectID: string
+  initialCategoryID?: string
+  task?: Task
+  onOpenTags(projectID: string): void
+  onClose(): void
+}) {
+  const app = useApp()
+  const editing = () => props.task !== undefined
+  const suggested = generateBranch()
+  const initialProjectID = props.task?.projectID ?? props.initialProjectID
+  const boardFor = (projectID: string) => app.board(projectID)
+
+  const initialCategory = () => {
+    const list = categories(boardFor(initialProjectID), initialProjectID)
+    if (props.initialCategoryID && list.some((category) => category.id === props.initialCategoryID)) {
+      return props.initialCategoryID
+    }
+    const preferred = app.prefs().defaultCategoryID
+    if (preferred && list.some((category) => category.id === preferred)) return preferred
+    return list[0]?.id ?? DEFAULT_CATEGORIES[0]!.id
+  }
+
+  const [projectID, setProjectID] = createSignal(initialProjectID)
+  const [title, setTitle] = createSignal(props.task?.title ?? "")
+  const [branch, setBranch] = createSignal(props.task?.branch ?? "")
+  const [base, setBase] = createSignal(props.task?.baseBranch ?? "")
+  const [categoryID, setCategoryID] = createSignal(props.task?.categoryID ?? initialCategory())
+  const [harness, setHarness] = createSignal(props.task?.harness ?? app.prefs().defaultHarness)
+  const [externalUrl, setExternalUrl] = createSignal(props.task?.externalUrl ?? "")
+  const [notes, setNotes] = createSignal(props.task?.notes ?? "")
+  const [prompt, setPrompt] = createSignal(props.task?.prompt ?? app.prefs().initialPrompt)
+  const [tagIDs, setTagIDs] = createSignal<string[]>(props.task?.tagIDs ? [...props.task.tagIDs] : [])
+  const [makeWorktree, setMakeWorktree] = createSignal(!editing())
+  const [worktreeMode, setWorktreeMode] = createSignal<WorktreeMode>(app.prefs().defaultWorktreeMode)
+  const [attachExisting, setAttachExisting] = createSignal(false)
+  const [branches, setBranches] = createSignal<BranchList>({ isRepo: false, branches: [] })
+  const [checking, setChecking] = createSignal(false)
+  const [busy, setBusy] = createSignal(false)
+  const [error, setError] = createSignal<string | undefined>()
+  let branchRequest = 0
+
+  const project = () => app.projects().find((row) => row.id === projectID())
+  const currentBranch = () => branch().trim() || suggested
+
+  createEffect(
+    on(projectID, () => {
+      const row = project()
+      if (!row || editing()) return
+      const token = ++branchRequest
+      setChecking(true)
+      setBase("")
+      void app
+        .branches(row.id)
+        .then((result) => {
+          if (token !== branchRequest) return
+          setBranches(result)
+          setMakeWorktree(result.isRepo)
+          if (result.base) setBase(result.base)
+        })
+        .catch(() => {
+          if (token !== branchRequest) return
+          setBranches({ isRepo: false, branches: [] })
+          setMakeWorktree(false)
+        })
+        .finally(() => {
+          if (token === branchRequest) setChecking(false)
+        })
+    }),
+  )
+
+  createEffect(
+    on(projectID, (id) => {
+      const list = categories(boardFor(id), id)
+      if (!list.some((category) => category.id === categoryID())) {
+        setCategoryID(list[0]?.id ?? DEFAULT_CATEGORIES[0]!.id)
+      }
+      const validTags = new Set(tagsOf(boardFor(id), id).map((tag) => tag.id))
+      setTagIDs((ids) => ids.filter((tagID) => validTags.has(tagID)))
+    }),
+  )
+
+  const toggleTag = (tagID: string) =>
+    setTagIDs((ids) => (ids.includes(tagID) ? ids.filter((id) => id !== tagID) : [...ids, tagID]))
+
+  const validate = (): string | undefined => {
+    const row = project()
+    if (!row) return app.t("task.validation.project")
+    if (!categories(boardFor(projectID()), projectID()).some((category) => category.id === categoryID())) {
+      return app.t("task.validation.category")
+    }
+    if (!title().trim() && !branch().trim()) return app.t("task.validation.title")
+    if (!editing()) {
+      const value = currentBranch()
+      if (validateBranch(value)) return app.t("task.validation.branch")
+      if (hasBranch(boardFor(projectID()), projectID(), value)) return app.t("task.validation.duplicate")
+    }
+    if (externalUrl().trim() && !safeExternalUrl(externalUrl())) {
+      return app.t("task.validation.url")
+    }
+    return undefined
+  }
+
+  const submit = async () => {
+    if (busy() || checking()) return
+    setError(undefined)
+    const problem = validate()
+    if (problem) {
+      setError(problem)
+      return
+    }
+
+    if (editing()) {
+      await app.updateTask(props.task!, {
+        title: title().trim(),
+        notes: notes().trim(),
+        prompt: prompt().trim(),
+        harness: harness().trim(),
+        externalUrl: externalUrl().trim(),
+        categoryID: categoryID(),
+        tagIDs: tagIDs(),
+      })
+      props.onClose()
+      return
+    }
+
+    setBusy(true)
+    try {
+      await app.createTask({
+        projectID: projectID(),
+        title: title().trim(),
+        branch: currentBranch(),
+        baseBranch: base().trim() || undefined,
+        categoryID: categoryID(),
+        tagIDs: tagIDs(),
+        notes: notes().trim() || undefined,
+        prompt: prompt().trim() || undefined,
+        harness: harness().trim() || undefined,
+        externalUrl: externalUrl().trim() || undefined,
+        makeWorktree: branches().isRepo && makeWorktree(),
+        worktreeMode: worktreeMode(),
+        attachExisting: attachExisting(),
+      })
+      props.onClose()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : app.t("task.error.create"))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog
+      title={editing() ? app.t("task.edit.title") : app.t("task.new.title")}
+      description={editing() ? app.t("task.edit.description") : app.t("task.new.description")}
+      size="large"
+      onClose={props.onClose}
+      footer={
+        <div class="kb-form-footer">
+          <Button variant="ghost" onClick={props.onClose}>
+            {app.t("action.cancel")}
+          </Button>
+          <Button variant="contrast" busy={busy()} disabled={checking()} onClick={() => void submit()}>
+            {editing() ? app.t("action.save") : app.t("action.create")}
+          </Button>
+        </div>
+      }
+    >
+      <div class="kb-form">
+        <Field label={app.t("task.field.title")}>
+          <TextInput
+            label={app.t("task.field.title")}
+            value={title()}
+            placeholder={app.t("task.field.title.placeholder")}
+            onInput={setTitle}
+            onSubmit={() => void submit()}
+            size="large"
+            autofocus
+          />
+        </Field>
+
+        <Show when={!editing()}>
+          <Field label={app.t("task.field.project")}>
+            <Select
+              label={app.t("task.field.project")}
+              options={app.projects().map((row) => ({ value: row.id, label: row.name }))}
+              value={projectID()}
+              onChange={setProjectID}
+              disabled={busy()}
+            />
+          </Field>
+
+          <Field
+            label={app.t("task.field.branch")}
+            hint={
+              branches().isRepo
+                ? branch().trim()
+                  ? undefined
+                  : app.t("task.generate.branch")
+                : app.t("task.worktree.unavailable")
+            }
+          >
+            <div class="kb-field-row">
+              <TextInput
+                label={app.t("task.field.branch")}
+                value={branch()}
+                placeholder={suggested}
+                onInput={setBranch}
+              />
+              <Button variant="neutral" size="small" onClick={() => setBranch(generateBranch())}>
+                {app.t("task.field.branch.generate")}
+              </Button>
+            </div>
+          </Field>
+
+          <Show when={makeWorktree() && branches().isRepo}>
+            <div class="kb-two-col">
+              <Field label={app.t("task.worktree.mode")}>
+                <Select
+                  label={app.t("task.worktree.mode")}
+                  options={[
+                    { value: "branch" as WorktreeMode, label: app.t("task.worktree.mode.branch") },
+                    { value: "detached" as WorktreeMode, label: app.t("task.worktree.mode.detached") },
+                  ]}
+                  value={worktreeMode()}
+                  onChange={setWorktreeMode}
+                  disabled={busy()}
+                />
+              </Field>
+              <Field label={app.t("task.field.base")}>
+                <Select
+                  label={app.t("task.field.base")}
+                  options={[
+                    { value: DEFAULT_BASE, label: app.t("task.field.base.auto") },
+                    ...branches().branches.map((value) => ({ value, label: value })),
+                  ]}
+                  value={base().trim() || DEFAULT_BASE}
+                  onChange={(value) => setBase(value === DEFAULT_BASE ? "" : value)}
+                  disabled={busy()}
+                />
+              </Field>
+            </div>
+          </Show>
+        </Show>
+
+        <div class="kb-two-col">
+          <Field label={app.t("task.field.category")}>
+            <Select
+              label={app.t("task.field.category")}
+              options={categories(boardFor(projectID()), projectID()).map((c) => ({ value: c.id, label: c.name }))}
+              value={categoryID()}
+              onChange={setCategoryID}
+            />
+          </Field>
+          <Field label={app.t("task.field.harness")}>
+            <TextInput
+              label={app.t("task.field.harness")}
+              value={harness()}
+              placeholder={app.t("task.field.harness.placeholder")}
+              onInput={setHarness}
+            />
+          </Field>
+        </div>
+
+        <Field label={app.t("task.field.tags")}>
+          <div class="kb-tag-picker">
+            <For each={tagsOf(boardFor(projectID()), projectID())}>
+              {(tag) => (
+                <button
+                  type="button"
+                  class="kb-tag"
+                  style={{ "--kb-tag": tag.color }}
+                  data-active={tagIDs().includes(tag.id) ? "true" : undefined}
+                  aria-pressed={tagIDs().includes(tag.id)}
+                  onClick={() => toggleTag(tag.id)}
+                >
+                  {tag.name}
+                </button>
+              )}
+            </For>
+            <Show when={tagsOf(boardFor(projectID()), projectID()).length === 0}>
+              <span class="kb-field-hint">{app.t("task.field.tags.empty")}</span>
+            </Show>
+            <Button variant="ghost" size="small" icon="tags" onClick={() => props.onOpenTags(projectID())}>
+              {app.t("tags.manage")}
+            </Button>
+          </div>
+        </Field>
+
+        <Show when={editing()}>
+          <Field label={app.t("task.field.branch")} hint={app.t("task.branchLocked")}>
+            <span class="kb-mono">{props.task?.branch}</span>
+          </Field>
+        </Show>
+
+        <Field label={app.t("task.field.prompt")}>
+          <textarea
+            class="kb-textarea"
+            aria-label={app.t("task.field.prompt")}
+            placeholder={app.t("task.field.prompt.placeholder")}
+            value={prompt()}
+            onInput={(event) => setPrompt(event.currentTarget.value)}
+          />
+        </Field>
+
+        <Field label={app.t("task.field.notes")}>
+          <textarea
+            class="kb-textarea"
+            aria-label={app.t("task.field.notes")}
+            placeholder={app.t("task.field.notes.placeholder")}
+            value={notes()}
+            onInput={(event) => setNotes(event.currentTarget.value)}
+          />
+        </Field>
+
+        <Field label={app.t("task.field.url")}>
+          <TextInput
+            label={app.t("task.field.url")}
+            type="url"
+            value={externalUrl()}
+            placeholder={app.t("task.field.url.placeholder")}
+            onInput={setExternalUrl}
+          />
+        </Field>
+
+        <Show when={!editing()}>
+          <SwitchRow label={app.t("task.worktree")} description={app.t("task.worktree.description")}>
+            <Switch
+              label={app.t("task.worktree")}
+              checked={makeWorktree()}
+              onChange={setMakeWorktree}
+              disabled={busy() || checking() || !branches().isRepo}
+            />
+          </SwitchRow>
+          <Show when={makeWorktree() && branches().isRepo && worktreeMode() === "branch"}>
+            <SwitchRow label={app.t("task.worktree.attachExisting")}>
+              <Switch
+                label={app.t("task.worktree.attachExisting")}
+                checked={attachExisting()}
+                onChange={setAttachExisting}
+                disabled={busy()}
+              />
+            </SwitchRow>
+          </Show>
+          <Show when={checking()}>
+            <span class="kb-field-hint">{app.t("task.worktree.checking")}</span>
+          </Show>
+        </Show>
+
+        <Show when={error()}>
+          <div class="kb-error" role="alert">
+            {error()}
+          </div>
+        </Show>
+      </div>
+    </Dialog>
+  )
+}
+
+export function ColumnsDialog(props: { projectID: string; projectName?: string; onClose(): void }) {
+  const app = useApp()
+  const board = () => app.board(props.projectID)
+  const columns = () => categories(board(), props.projectID)
+  const save = (next: ReturnType<typeof addCategory>) => void app.saveBoard(props.projectID, next)
+
+  const remove = async (id: string, name: string) => {
+    if (columns().length <= 1) {
+      app.toast("error", app.t("columns.title"), app.t("columns.last"))
+      return
+    }
+    const ok = await app.confirm({
+      title: app.t("column.delete.title"),
+      description: `${name}. ${app.t("column.delete.description")}`,
+      confirmLabel: app.t("action.delete"),
+      danger: true,
+    })
+    if (ok) save(deleteCategory(board(), props.projectID, id))
+  }
+
+  return (
+    <Dialog
+      title={app.t("columns.title")}
+      description={
+        props.projectName
+          ? app.t("columns.description.project", { project: props.projectName })
+          : app.t("columns.description")
+      }
+      size="large"
+      onClose={props.onClose}
+      footer={
+        <Button variant="contrast" onClick={props.onClose}>
+          {app.t("action.close")}
+        </Button>
+      }
+    >
+      <div class="kb-columns">
+        <Index each={columns()}>
+          {(category, index) => (
+            <div class="kb-column-row">
+              <input
+                class="kb-color"
+                type="color"
+                aria-label={`${app.t("columns.color")} ${index + 1}`}
+                value={category().color}
+                onChange={(event) =>
+                  save(updateCategory(board(), props.projectID, category().id, { color: event.currentTarget.value }))
+                }
+              />
+              <input
+                type="text"
+                aria-label={`${app.t("columns.name")} ${index + 1}`}
+                value={category().name}
+                onInput={(event) =>
+                  save(updateCategory(board(), props.projectID, category().id, { name: event.currentTarget.value }))
+                }
+              />
+              <span class="kb-col-count">
+                {board().tasks.filter((task) => task.projectID === props.projectID && task.categoryID === category().id).length}
+              </span>
+              <button
+                type="button"
+                class="kb-icon-button"
+                aria-label={app.t("action.moveUp")}
+                disabled={index === 0}
+                onClick={() => save(moveCategory(board(), props.projectID, category().id, -1))}
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                class="kb-icon-button"
+                aria-label={app.t("action.moveDown")}
+                disabled={index === columns().length - 1}
+                onClick={() => save(moveCategory(board(), props.projectID, category().id, 1))}
+              >
+                ↓
+              </button>
+              <button
+                type="button"
+                class="kb-icon-button"
+                aria-label={app.t("column.delete")}
+                disabled={columns().length <= 1}
+                onClick={() => void remove(category().id, category().name)}
+              >
+                ×
+              </button>
+            </div>
+          )}
+        </Index>
+        <div>
+          <Button variant="neutral" size="small" icon="plus" onClick={() => save(addCategory(board(), props.projectID, "New column"))}>
+            {app.t("columns.add")}
+          </Button>
+        </div>
+      </div>
+    </Dialog>
+  )
+}
+
+export function TagsDialog(props: { projectID: string; projectName?: string; onClose(): void }) {
+  const app = useApp()
+  const board = () => app.board(props.projectID)
+  const tags = () => tagsOf(board(), props.projectID)
+  const save = (next: ReturnType<typeof addTag>) => void app.saveBoard(props.projectID, next)
+
+  const remove = async (id: string, name: string) => {
+    const used = board().tasks.filter((task) => task.projectID === props.projectID && task.tagIDs?.includes(id)).length
+    const ok = await app.confirm({
+      title: app.t("tags.delete.title"),
+      description: `${name}. ${app.t("tags.delete.description", { count: used })}`,
+      confirmLabel: app.t("action.delete"),
+      danger: true,
+    })
+    if (ok) save(deleteTag(board(), props.projectID, id))
+  }
+
+  return (
+    <Dialog
+      title={app.t("tags.title")}
+      description={
+        props.projectName
+          ? app.t("tags.description.project", { project: props.projectName })
+          : app.t("tags.description")
+      }
+      size="large"
+      onClose={props.onClose}
+      footer={
+        <Button variant="contrast" onClick={props.onClose}>
+          {app.t("action.close")}
+        </Button>
+      }
+    >
+      <div class="kb-columns">
+        <Show when={tags().length === 0}>
+          <span class="kb-field-hint">{app.t("tags.empty")}</span>
+        </Show>
+        <Index each={tags()}>
+          {(tag, index) => (
+            <div class="kb-column-row">
+              <input
+                class="kb-color"
+                type="color"
+                aria-label={`${app.t("tags.color")} ${index + 1}`}
+                value={tag().color}
+                onChange={(event) =>
+                  save(updateTag(board(), props.projectID, tag().id, { color: event.currentTarget.value }))
+                }
+              />
+              <input
+                type="text"
+                aria-label={`${app.t("tags.name")} ${index + 1}`}
+                value={tag().name}
+                onInput={(event) =>
+                  save(updateTag(board(), props.projectID, tag().id, { name: event.currentTarget.value }))
+                }
+              />
+              <span class="kb-col-count">
+                {board().tasks.filter((task) => task.projectID === props.projectID && task.tagIDs?.includes(tag().id)).length}
+              </span>
+              <button
+                type="button"
+                class="kb-icon-button"
+                aria-label={`${app.t("tags.delete.title")} ${tag().name}`}
+                onClick={() => void remove(tag().id, tag().name)}
+              >
+                ×
+              </button>
+            </div>
+          )}
+        </Index>
+        <div>
+          <Button variant="neutral" size="small" icon="plus" onClick={() => save(addTag(board(), props.projectID, "New tag"))}>
+            {app.t("tags.add")}
+          </Button>
+        </div>
+      </div>
+    </Dialog>
+  )
+}

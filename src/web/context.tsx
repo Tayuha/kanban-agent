@@ -1,0 +1,815 @@
+import {
+  createContext,
+  createEffect,
+  createSignal,
+  onCleanup,
+  Show,
+  useContext,
+  type JSX,
+} from "solid-js"
+import {
+  archiveTask as archiveTaskModel,
+  createTask as createTaskModel,
+  DEFAULT_PREFS,
+  defaultBoard,
+  deleteTask as deleteTaskModel,
+  hasManagedWorktree,
+  moveTaskBy,
+  moveTaskToCategory,
+  newID,
+  restoreDeletedTask,
+  restoreTask as restoreTaskModel,
+  taskDirectory,
+  updateTask as updateTaskModel,
+} from "../shared/board.ts"
+import { editorUri, renderCommandTemplate, safeExternalUrl } from "../shared/handoff.ts"
+import { t as translate } from "../shared/i18n.ts"
+import type {
+  Board,
+  HandoffAction,
+  LiveSnapshot,
+  Prefs,
+  RegisteredProject,
+  Task,
+  TodoItem,
+  WorktreeMode,
+} from "../shared/types.ts"
+import { api, ApiError, subscribeEvents, type BranchList, type ConnectionState } from "./api-client.ts"
+import { Button, Dialog, TextInput } from "./ui/primitives.tsx"
+import { ToastStack, type ToastAction, type ToastItem } from "./ui/ToastStack.tsx"
+
+export type CreateTaskInputArgs = {
+  projectID: string
+  title: string
+  branch: string
+  baseBranch?: string
+  categoryID: string
+  notes?: string
+  prompt?: string
+  harness?: string
+  externalUrl?: string
+  tagIDs?: string[]
+  makeWorktree: boolean
+  worktreeMode: WorktreeMode
+  attachExisting?: boolean
+}
+
+type ConfirmModal = {
+  kind: "confirm"
+  title: string
+  description: string
+  confirmLabel: string
+  danger?: boolean
+  resolve(value: boolean): void
+}
+
+type PromptModal = {
+  kind: "prompt"
+  title: string
+  value: string
+  submitLabel: string
+  resolve(value: string | undefined): void
+}
+
+type SelectModal = {
+  kind: "select"
+  title: string
+  description?: string
+  options: readonly { value: string; title: string; description?: string }[]
+  resolve(value: string | undefined): void
+}
+
+type SystemModal = ConfirmModal | PromptModal | SelectModal
+
+type AppContextValue = {
+  t: typeof translate
+  projects: () => RegisteredProject[]
+  activeProjectID: () => string | undefined
+  activeProject: () => RegisteredProject | undefined
+  setActiveProjectID(id: string): void
+  board: (projectID?: string) => Board
+  etag: (projectID?: string) => string | undefined
+  conflictProjectID: () => string | undefined
+  live: (projectID?: string) => LiveSnapshot | undefined
+  prefs: () => Prefs
+  updatePrefs(patch: Partial<Prefs>): Promise<void>
+  resolvedTheme: () => "light" | "dark"
+  cycleTheme(): void
+  connection: () => ConnectionState
+  selectedTaskID: () => string | undefined
+  selectTask(id: string | undefined): void
+  toast(
+    variant: ToastItem["variant"],
+    title: string,
+    description?: string,
+    actions?: readonly ToastAction[],
+    durationMs?: number,
+  ): void
+  confirm(opts: { title: string; description: string; confirmLabel?: string; danger?: boolean }): Promise<boolean>
+  prompt(opts: { title: string; value?: string; submitLabel?: string }): Promise<string | undefined>
+  select<T extends string>(opts: {
+    title: string
+    description?: string
+    options: readonly { value: T; title: string; description?: string }[]
+  }): Promise<T | undefined>
+  refreshProjects(): Promise<void>
+  addProject(path: string, name?: string): Promise<RegisteredProject>
+  removeProject(id: string): Promise<void>
+  loadBoard(projectID: string): Promise<void>
+  saveBoard(projectID: string, next: Board, options?: { force?: boolean }): Promise<boolean>
+  reloadBoard(projectID: string, confirmBackup?: boolean): Promise<void>
+  backupBoard(projectID: string): Promise<void>
+  refreshLive(projectID: string): Promise<void>
+  createTask(input: CreateTaskInputArgs): Promise<Task>
+  updateTask(
+    task: Task,
+    patch: {
+      title?: string
+      notes?: string
+      categoryID?: string
+      tagIDs?: string[]
+      harness?: string
+      prompt?: string
+      externalUrl?: string
+      manualTodos?: readonly TodoItem[]
+    },
+  ): Promise<void>
+  moveTask(task: Task, direction: "left" | "right" | "up" | "down"): Promise<void>
+  archiveTask(task: Task): Promise<void>
+  restoreTask(task: Task): Promise<void>
+  deleteTask(task: Task, removeWorktree: boolean): Promise<void>
+  branches(projectID: string): Promise<BranchList>
+  copy(text: string, messageKey?: string): Promise<void>
+  commandFor(task: Task): string
+  openEditor(task: Task): void
+  copyCommand(task: Task): Promise<void>
+  copyPrompt(task: Task): Promise<void>
+  openUrl(task: Task): void
+  runHandoff(task: Task, action?: HandoffAction): Promise<void>
+  dismissConflict(projectID: string): void
+  healthInfo: () => { version: string; configDir: string; dataDir: string } | undefined
+}
+
+const AppContext = createContext<AppContextValue>()
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+export function AppProvider(props: { children: JSX.Element }) {
+  const [projects, setProjects] = createSignal<RegisteredProject[]>([])
+  const [activeProjectID, setActiveProjectIDRaw] = createSignal<string | undefined>()
+  const [boards, setBoards] = createSignal<Record<string, Board>>({})
+  const [etags, setEtags] = createSignal<Record<string, string>>({})
+  const [conflictProjectID, setConflictProjectID] = createSignal<string | undefined>()
+  const [liveMap, setLiveMap] = createSignal<Record<string, LiveSnapshot>>({})
+  const [prefs, setPrefs] = createSignal<Prefs>({ ...DEFAULT_PREFS })
+  const [connection, setConnection] = createSignal<ConnectionState>("reconnecting")
+  const [selectedTaskID, setSelectedTaskID] = createSignal<string | undefined>()
+  const [toasts, setToasts] = createSignal<ToastItem[]>([])
+  const [modal, setModal] = createSignal<SystemModal | undefined>()
+  const [promptValue, setPromptValue] = createSignal("")
+  const [healthInfo, setHealthInfo] = createSignal<{ version: string; configDir: string; dataDir: string } | undefined>()
+  const [systemDark, setSystemDark] = createSignal(
+    typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches,
+  )
+
+  const toastTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+  createEffect(() => {
+    const mq = window.matchMedia?.("(prefers-color-scheme: dark)")
+    if (!mq) return
+    const listener = (event: MediaQueryListEvent) => setSystemDark(event.matches)
+    mq.addEventListener("change", listener)
+    onCleanup(() => mq.removeEventListener("change", listener))
+  })
+
+  const resolvedTheme = (): "light" | "dark" => {
+    const mode = prefs().theme
+    if (mode === "light" || mode === "dark") return mode
+    return systemDark() ? "dark" : "light"
+  }
+
+  createEffect(() => {
+    document.documentElement.dataset.theme = resolvedTheme()
+  })
+
+  const dismissToast = (id: string) => {
+    const timer = toastTimers.get(id)
+    if (timer) clearTimeout(timer)
+    toastTimers.delete(id)
+    setToasts((list) => list.filter((item) => item.id !== id))
+  }
+
+  const toast = (
+    variant: ToastItem["variant"],
+    title: string,
+    description?: string,
+    actions?: readonly ToastAction[],
+    durationMs = actions && actions.length > 0 ? 8000 : 4500,
+  ) => {
+    const id = newID("toast")
+    setToasts((list) => [...list.slice(-4), { id, variant, title, description, actions }])
+    const timer = setTimeout(() => dismissToast(id), durationMs)
+    toastTimers.set(id, timer)
+  }
+
+  onCleanup(() => {
+    for (const timer of toastTimers.values()) clearTimeout(timer)
+    toastTimers.clear()
+  })
+
+  const activeProject = () => projects().find((p) => p.id === activeProjectID())
+  const board = (projectID?: string) => {
+    const id = projectID ?? activeProjectID()
+    return (id && boards()[id]) || defaultBoard()
+  }
+  const etag = (projectID?: string) => {
+    const id = projectID ?? activeProjectID()
+    return id ? etags()[id] : undefined
+  }
+  const live = (projectID?: string) => {
+    const id = projectID ?? activeProjectID()
+    return id ? liveMap()[id] : undefined
+  }
+
+  const loadBoard = async (projectID: string) => {
+    try {
+      const res = await api.getBoard(projectID)
+      setBoards((prev) => ({ ...prev, [projectID]: res.board }))
+      setEtags((prev) => ({ ...prev, [projectID]: res.etag }))
+      if (conflictProjectID() === projectID) setConflictProjectID(undefined)
+    } catch (error) {
+      toast("error", translate("toast.error"), errorMessage(error))
+    }
+  }
+
+  const refreshLive = async (projectID: string) => {
+    try {
+      const snap = await api.getLive(projectID)
+      setLiveMap((prev) => ({ ...prev, [projectID]: snap }))
+    } catch {
+      // Keep last good live snapshot
+    }
+  }
+
+  const setActiveProjectID = (id: string) => {
+    setActiveProjectIDRaw(id)
+    setSelectedTaskID(undefined)
+    void loadBoard(id)
+    void refreshLive(id)
+    void updatePrefs({ lastProjectID: id })
+  }
+
+  const updatePrefs = async (patch: Partial<Prefs>) => {
+    const optimistic = { ...prefs(), ...patch }
+    setPrefs(optimistic)
+    try {
+      const saved = await api.updatePrefs(optimistic)
+      setPrefs(saved)
+    } catch (error) {
+      toast("error", translate("toast.error"), errorMessage(error))
+    }
+  }
+
+  const cycleTheme = () => {
+    const order: Prefs["theme"][] = ["system", "light", "dark"]
+    const next = order[(order.indexOf(prefs().theme) + 1) % order.length]!
+    void updatePrefs({ theme: next })
+  }
+
+  const refreshProjects = async () => {
+    const res = await api.listProjects()
+    setProjects(res.projects)
+    const current = activeProjectID()
+    if (!current || !res.projects.some((p) => p.id === current)) {
+      const preferred = prefs().lastProjectID
+      const next = res.projects.find((p) => p.id === preferred)?.id ?? res.projects[0]?.id
+      setActiveProjectIDRaw(next)
+      if (next) {
+        await Promise.all([loadBoard(next), refreshLive(next)])
+      }
+    }
+  }
+
+  const addProject = async (path: string, name?: string) => {
+    const res = await api.addProject(path, name)
+    await refreshProjects()
+    setActiveProjectID(res.project.id)
+    toast("success", translate("toast.projectAdded"), res.project.root)
+    return res.project
+  }
+
+  const removeProject = async (id: string) => {
+    await api.removeProject(id)
+    await refreshProjects()
+    toast("success", translate("toast.projectRemoved"))
+  }
+
+  const saveBoard = async (projectID: string, next: Board, options?: { force?: boolean }): Promise<boolean> => {
+    const previous = boards()[projectID]
+    setBoards((prev) => ({ ...prev, [projectID]: next }))
+    try {
+      const saved = await api.saveBoard(projectID, next, etags()[projectID], options?.force)
+      setBoards((prev) => ({ ...prev, [projectID]: saved.board }))
+      setEtags((prev) => ({ ...prev, [projectID]: saved.etag }))
+      if (conflictProjectID() === projectID) setConflictProjectID(undefined)
+      return true
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409 && error.code === "conflict") {
+        setConflictProjectID(projectID)
+        toast("error", translate("toast.boardConflict"), undefined, [
+          { label: translate("board.conflict.reload"), run: () => void reloadBoard(projectID, false) },
+        ])
+        return false
+      }
+      if (previous) setBoards((prev) => ({ ...prev, [projectID]: previous }))
+      toast("error", translate("toast.error"), errorMessage(error))
+      return false
+    }
+  }
+
+  const backupBoard = async (projectID: string) => {
+    try {
+      const res = await api.backupBoard(projectID, board(projectID))
+      toast("success", translate("toast.boardExported"), res.path)
+    } catch (error) {
+      toast("error", translate("toast.error"), errorMessage(error))
+    }
+  }
+
+  const reloadBoard = async (projectID: string, confirmBackup = true) => {
+    const current = board(projectID)
+    if (confirmBackup && current.tasks.length > 0) {
+      const ok = await confirm({
+        title: translate("action.reloadBoard"),
+        description: "Reloading replaces the current view with kanban-board.json on disk. A backup is written first.",
+        confirmLabel: translate("action.reloadBoard"),
+      })
+      if (!ok) return
+    }
+    try {
+      const res = await api.reloadBoard(projectID, current, confirmBackup)
+      setBoards((prev) => ({ ...prev, [projectID]: res.board }))
+      setEtags((prev) => ({ ...prev, [projectID]: res.etag }))
+      if (conflictProjectID() === projectID) setConflictProjectID(undefined)
+      toast("success", translate("toast.boardReloaded"))
+    } catch (error) {
+      toast("error", translate("toast.error"), errorMessage(error))
+    }
+  }
+
+  const copy = async (text: string, messageKey = "toast.copied") => {
+    try {
+      await navigator.clipboard.writeText(text)
+      toast("success", translate(messageKey))
+    } catch {
+      toast("error", translate("toast.copyFailed"))
+    }
+  }
+
+  const commandFor = (task: Task) =>
+    renderCommandTemplate(prefs().handoffCommandTemplate, {
+      dir: taskDirectory(task),
+      branch: task.branch,
+      title: task.title,
+      prompt: task.prompt ?? "",
+      harness: task.harness || prefs().defaultHarness,
+      taskId: task.id,
+    })
+
+  const openEditor = (task: Task) => {
+    const uri = editorUri(prefs().handoffEditor, taskDirectory(task), prefs().handoffCustomUri)
+    if (!uri) {
+      toast("error", translate("toast.editorUnavailable"))
+      return
+    }
+    const anchor = document.createElement("a")
+    anchor.href = uri
+    anchor.rel = "noopener noreferrer"
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+  }
+
+  const copyCommand = async (task: Task) => {
+    await copy(commandFor(task), "toast.commandCopied")
+  }
+
+  const copyPrompt = async (task: Task) => {
+    if (!task.prompt?.trim()) {
+      toast("default", translate("toast.noPrompt"))
+      return
+    }
+    await copy(task.prompt, "toast.promptCopied")
+  }
+
+  const openUrl = (task: Task) => {
+    const safe = safeExternalUrl(task.externalUrl)
+    if (!safe) {
+      toast("default", translate("toast.noUrl"))
+      return
+    }
+    window.open(safe, "_blank", "noopener,noreferrer")
+  }
+
+  const runHandoff = async (task: Task, action?: HandoffAction) => {
+    const chosen = action ?? prefs().defaultHandoffAction
+    if (chosen === "editor") {
+      openEditor(task)
+      return
+    }
+    if (chosen === "copy-prompt") {
+      await copyPrompt(task)
+      return
+    }
+    if (chosen === "url") {
+      openUrl(task)
+      return
+    }
+    await copyCommand(task)
+  }
+
+  const createTask = async (input: CreateTaskInputArgs): Promise<Task> => {
+    const project = projects().find((p) => p.id === input.projectID)
+    if (!project) throw new Error(translate("task.validation.project"))
+
+    let worktreePath: string | undefined
+    let worktreeMode: WorktreeMode | undefined
+    if (input.makeWorktree && project.isGitRepo) {
+      const created = await api.createWorktree(project.id, {
+        branch: input.branch,
+        baseBranch: input.baseBranch,
+        mode: input.worktreeMode,
+        attachExisting: input.attachExisting,
+      })
+      worktreePath = created.worktreePath
+      worktreeMode = created.mode
+    }
+
+    const id = newID("task")
+    const nextBoard = createTaskModel(board(project.id), {
+      id,
+      title: input.title,
+      branch: input.branch,
+      baseBranch: input.baseBranch,
+      projectID: project.id,
+      projectRoot: project.root,
+      projectName: project.name,
+      categoryID: input.categoryID,
+      tagIDs: input.tagIDs,
+      worktreePath,
+      worktreeMode,
+      harness: input.harness,
+      prompt: input.prompt,
+      externalUrl: input.externalUrl,
+      notes: input.notes,
+    })
+    const ok = await saveBoard(project.id, nextBoard)
+    if (!ok) throw new Error(translate("task.error.create"))
+    const task = nextBoard.tasks.find((item) => item.id === id)!
+    void refreshLive(project.id)
+    toast(
+      "success",
+      worktreePath ? translate("toast.createdWorktree") : translate("toast.created"),
+      worktreePath ?? project.root,
+      [
+        { label: translate("action.copyCommand"), run: () => void copyCommand(task) },
+        { label: translate("action.openEditor"), run: () => openEditor(task) },
+      ],
+    )
+    return task
+  }
+
+  const updateTask = async (
+    task: Task,
+    patch: {
+      title?: string
+      notes?: string
+      categoryID?: string
+      tagIDs?: string[]
+      harness?: string
+      prompt?: string
+      externalUrl?: string
+      manualTodos?: readonly TodoItem[]
+    },
+  ) => {
+    await saveBoard(task.projectID, updateTaskModel(board(task.projectID), task.id, patch))
+    void refreshLive(task.projectID)
+  }
+
+  const moveTask = async (task: Task, direction: "left" | "right" | "up" | "down") => {
+    const current = board(task.projectID)
+    const next =
+      direction === "left"
+        ? moveTaskToCategory(current, task.id, -1)
+        : direction === "right"
+          ? moveTaskToCategory(current, task.id, 1)
+          : moveTaskBy(current, task.id, direction === "up" ? -1 : 1)
+    await saveBoard(task.projectID, next)
+  }
+
+  const archiveTask = async (task: Task) => {
+    const ok = await saveBoard(task.projectID, archiveTaskModel(board(task.projectID), task.id))
+    if (!ok) return
+    if (selectedTaskID() === task.id) setSelectedTaskID(undefined)
+    toast("success", translate("toast.taskArchived"), task.title, [
+      { label: translate("action.undo"), run: () => void restoreTask(task) },
+    ])
+  }
+
+  const restoreTask = async (task: Task) => {
+    const ok = await saveBoard(task.projectID, restoreTaskModel(board(task.projectID), task.id))
+    if (ok) toast("success", translate("action.restore"), task.title)
+  }
+
+  const deleteTask = async (task: Task, removeWorktreeFlag: boolean) => {
+    const managed = hasManagedWorktree(task)
+    if (removeWorktreeFlag && managed) {
+      try {
+        await api.removeWorktree(task.projectID, { taskId: task.id, force: false })
+      } catch (error) {
+        if (error instanceof ApiError && error.code === "dirty") {
+          const forceOk = await confirm({
+            title: translate("task.delete.force.title"),
+            description: `${translate("task.delete.force.description")}\n\n${error.message}`,
+            confirmLabel: translate("task.delete.force.confirm"),
+            danger: true,
+          })
+          if (!forceOk) return
+          await api.removeWorktree(task.projectID, { taskId: task.id, force: true })
+        } else {
+          throw error
+        }
+      }
+    }
+
+    const ok = await saveBoard(task.projectID, deleteTaskModel(board(task.projectID), task.id))
+    if (!ok) return
+    if (selectedTaskID() === task.id) setSelectedTaskID(undefined)
+    if (removeWorktreeFlag && managed) {
+      toast("success", translate("toast.taskDeleted"), `${task.title} · ${translate("toast.worktreeRemoved")}`)
+    } else {
+      const desc = managed ? `${task.title} · ${translate("toast.worktreeKept")}` : task.title
+      toast("success", translate("toast.taskDeleted"), desc, [
+        {
+          label: translate("action.undo"),
+          run: () => void saveBoard(task.projectID, restoreDeletedTask(board(task.projectID), task)),
+        },
+      ])
+    }
+  }
+
+  const confirm = (opts: { title: string; description: string; confirmLabel?: string; danger?: boolean }) =>
+    new Promise<boolean>((resolvePromise) => {
+      setModal({
+        kind: "confirm",
+        title: opts.title,
+        description: opts.description,
+        confirmLabel: opts.confirmLabel ?? translate("action.done"),
+        danger: opts.danger,
+        resolve: resolvePromise,
+      })
+    })
+
+  const prompt = (opts: { title: string; value?: string; submitLabel?: string }) =>
+    new Promise<string | undefined>((resolvePromise) => {
+      setPromptValue(opts.value ?? "")
+      setModal({
+        kind: "prompt",
+        title: opts.title,
+        value: opts.value ?? "",
+        submitLabel: opts.submitLabel ?? translate("action.save"),
+        resolve: resolvePromise,
+      })
+    })
+
+  const select = <T extends string>(opts: {
+    title: string
+    description?: string
+    options: readonly { value: T; title: string; description?: string }[]
+  }) =>
+    new Promise<T | undefined>((resolvePromise) => {
+      setModal({
+        kind: "select",
+        title: opts.title,
+        description: opts.description,
+        options: opts.options,
+        resolve: (value) => resolvePromise(value as T | undefined),
+      })
+    })
+
+  const closeModal = (accepted: boolean) => {
+    const current = modal()
+    setModal(undefined)
+    if (!current) return
+    if (current.kind === "confirm") current.resolve(accepted)
+    else if (current.kind === "prompt") current.resolve(accepted ? promptValue().trim() || undefined : undefined)
+    else current.resolve(undefined)
+  }
+
+  createEffect(() => {
+    let stop: (() => void) | undefined
+    void (async () => {
+      try {
+        const [health, loadedPrefs, projRes] = await Promise.all([
+          api.health(),
+          api.getPrefs(),
+          api.listProjects(),
+        ])
+        setHealthInfo({ version: health.version, configDir: health.configDir, dataDir: health.dataDir })
+        setPrefs(loadedPrefs)
+        setProjects(projRes.projects)
+        const initial =
+          projRes.projects.find((p) => p.id === loadedPrefs.lastProjectID)?.id ?? projRes.projects[0]?.id
+        if (initial) {
+          setActiveProjectIDRaw(initial)
+          await Promise.all([loadBoard(initial), refreshLive(initial)])
+        }
+      } catch (error) {
+        setConnection("offline")
+        toast("error", translate("toast.error"), errorMessage(error))
+      }
+
+      stop = subscribeEvents({
+        onState: setConnection,
+        onBoardChanged: (payload) => {
+          const currentEtag = etags()[payload.projectID]
+          if (currentEtag === payload.etag) return
+          setBoards((prev) => ({ ...prev, [payload.projectID]: payload.board }))
+          setEtags((prev) => ({ ...prev, [payload.projectID]: payload.etag }))
+          if (payload.source === "disk") {
+            toast("default", translate("toast.boardAutoReloaded"))
+          }
+          void refreshLive(payload.projectID)
+        },
+        onLiveUpdated: (payload) => {
+          const pid = payload.projectID ?? activeProjectID()
+          if (pid) void refreshLive(pid)
+        },
+        onTaskCompleted: (payload) => {
+          if (!prefs().notify) return
+          if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+            new Notification(translate("notify.done", { title: payload.taskTitle }), {
+              body: translate("notify.done.body", { project: payload.projectName || "kanban-agent" }),
+              tag: `kanban-agent:${payload.taskID}:${payload.updatedAt}`,
+            })
+          } else {
+            toast(
+              "default",
+              translate("notify.done", { title: payload.taskTitle }),
+              translate("notify.done.body", { project: payload.projectName || "kanban-agent" }),
+            )
+          }
+        },
+        onProjectsChanged: (payload) => {
+          setProjects(payload.projects)
+          const cur = activeProjectID()
+          if (cur && !payload.projects.some((p) => p.id === cur)) {
+            const next = payload.projects[0]?.id
+            setActiveProjectIDRaw(next)
+            if (next) void Promise.all([loadBoard(next), refreshLive(next)])
+          }
+        },
+        onPrefsChanged: (next) => setPrefs(next),
+      })
+    })()
+
+    onCleanup(() => stop?.())
+  })
+
+  const value: AppContextValue = {
+    t: translate,
+    projects,
+    activeProjectID,
+    activeProject,
+    setActiveProjectID,
+    board,
+    etag,
+    conflictProjectID,
+    live,
+    prefs,
+    updatePrefs,
+    resolvedTheme,
+    cycleTheme,
+    connection,
+    selectedTaskID,
+    selectTask: setSelectedTaskID,
+    toast,
+    confirm,
+    prompt,
+    select,
+    refreshProjects,
+    addProject,
+    removeProject,
+    loadBoard,
+    saveBoard,
+    reloadBoard,
+    backupBoard,
+    refreshLive,
+    createTask,
+    updateTask,
+    moveTask,
+    archiveTask,
+    restoreTask,
+    deleteTask,
+    branches: api.listBranches,
+    copy,
+    commandFor,
+    openEditor,
+    copyCommand,
+    copyPrompt,
+    openUrl,
+    runHandoff,
+    dismissConflict: (projectID) => {
+      if (conflictProjectID() === projectID) setConflictProjectID(undefined)
+    },
+    healthInfo,
+  }
+
+  return (
+    <AppContext.Provider value={value}>
+      {props.children}
+      <ToastStack items={toasts()} onDismiss={dismissToast} />
+      <Show when={modal()}>
+        {(current) => {
+          const item = current()
+          if (item.kind === "confirm") {
+            return (
+              <Dialog
+                title={item.title}
+                description={item.description}
+                onClose={() => closeModal(false)}
+                footer={
+                  <div class="kb-form-footer">
+                    <Button variant="ghost" onClick={() => closeModal(false)}>
+                      {translate("action.cancel")}
+                    </Button>
+                    <Button variant={item.danger ? "danger" : "contrast"} onClick={() => closeModal(true)}>
+                      {item.confirmLabel}
+                    </Button>
+                  </div>
+                }
+              >
+                <span class="kb-note">{item.description}</span>
+              </Dialog>
+            )
+          }
+          if (item.kind === "prompt") {
+            return (
+              <Dialog
+                title={item.title}
+                onClose={() => closeModal(false)}
+                footer={
+                  <div class="kb-form-footer">
+                    <Button variant="ghost" onClick={() => closeModal(false)}>
+                      {translate("action.cancel")}
+                    </Button>
+                    <Button variant="contrast" onClick={() => closeModal(true)}>
+                      {item.submitLabel}
+                    </Button>
+                  </div>
+                }
+              >
+                <TextInput
+                  label={item.title}
+                  value={promptValue()}
+                  onInput={setPromptValue}
+                  onSubmit={() => closeModal(true)}
+                  autofocus
+                />
+              </Dialog>
+            )
+          }
+          return (
+            <Dialog title={item.title} description={item.description} onClose={() => closeModal(false)}>
+              <div class="kb-choice-list">
+                {item.options.map((opt) => (
+                  <button
+                    type="button"
+                    class="kb-choice-item"
+                    onClick={() => {
+                      setModal(undefined)
+                      item.resolve(opt.value)
+                    }}
+                  >
+                    <span class="kb-choice-title">{opt.title}</span>
+                    <Show when={opt.description}>
+                      <span class="kb-choice-desc">{opt.description}</span>
+                    </Show>
+                  </button>
+                ))}
+              </div>
+            </Dialog>
+          )
+        }}
+      </Show>
+    </AppContext.Provider>
+  )
+}
+
+export function useApp(): AppContextValue {
+  const ctx = useContext(AppContext)
+  if (!ctx) throw new Error("useApp must be used inside AppProvider")
+  return ctx
+}

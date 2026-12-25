@@ -1,0 +1,438 @@
+import { For, Show, createEffect, createSignal, on } from "solid-js"
+import { hasManagedWorktree, taskDirectory, taskTags } from "../../shared/board.ts"
+import { baseName, formatCost, shortID, timeAgo } from "../../shared/format.ts"
+import { safeExternalUrl } from "../../shared/handoff.ts"
+import { statusLabelKey } from "../../shared/select.ts"
+import type { Task, TodoItem, VcsSummary } from "../../shared/types.ts"
+import { api } from "../api-client.ts"
+import { useApp } from "../context.tsx"
+import { Button, IconButton, Loader } from "../ui/primitives.tsx"
+import { Progress, StatusDot } from "./common.tsx"
+
+type DetailViewProps = {
+  task: Task | undefined
+  onBack(): void
+  onEdit(task: Task): void
+  onArchive(task: Task): void
+  onDelete(task: Task): void
+  drawer?: boolean
+}
+
+export function DetailView(props: DetailViewProps) {
+  const app = useApp()
+  const [changes, setChanges] = createSignal<VcsSummary | undefined>()
+  const [changesLoading, setChangesLoading] = createSignal(false)
+  const [changesError, setChangesError] = createSignal(false)
+  const [newTodo, setNewTodo] = createSignal("")
+  let request = 0
+
+  const loadChanges = async (task: Task) => {
+    const token = ++request
+    setChangesLoading(true)
+    setChangesError(false)
+    try {
+      const res = await api.vcsChanges(task.projectID, task.id)
+      if (token !== request) return
+      setChanges(res.summary ?? undefined)
+      setChangesError(false)
+    } catch {
+      if (token !== request) return
+      setChanges(undefined)
+      setChangesError(true)
+    } finally {
+      if (token === request) setChangesLoading(false)
+    }
+  }
+
+  createEffect(
+    on(
+      () => [props.task?.id, props.task?.worktreePath, props.task?.directory] as const,
+      () => {
+        const task = props.task
+        setChanges(undefined)
+        setChangesError(false)
+        if (task) void loadChanges(task)
+      },
+    ),
+  )
+
+  const live = () => (props.task ? app.live(props.task.projectID)?.tasks[props.task.id] : undefined)
+  const board = () => app.board(props.task?.projectID)
+  const tags = () => (props.task ? taskTags(board(), props.task) : [])
+  const status = () => live()?.status ?? "none"
+  const externalUrl = () => safeExternalUrl(props.task?.externalUrl)
+  const hasLiveTodos = () =>
+    Boolean(live()?.todos && live()!.todos!.total > 0 && !props.task?.manualTodos) ||
+    Boolean(live()?.todos && live()!.todos!.items !== props.task?.manualTodos && live()?.status !== "none")
+
+  const toggleManualTodo = (task: Task, index: number) => {
+    const current = [...(task.manualTodos ?? [])]
+    const item = current[index]
+    if (!item) return
+    const completed = !item.completed
+    current[index] = { ...item, completed, status: completed ? "completed" : "pending" }
+    void app.updateTask(task, { manualTodos: current })
+  }
+
+  const addManualTodo = (task: Task) => {
+    const content = newTodo().trim()
+    if (!content) return
+    const next: TodoItem[] = [
+      ...(task.manualTodos ?? []),
+      { content, status: "pending", completed: false },
+    ]
+    setNewTodo("")
+    void app.updateTask(task, { manualTodos: next })
+  }
+
+  const removeManualTodo = (task: Task, index: number) => {
+    const next = (task.manualTodos ?? []).filter((_, i) => i !== index)
+    void app.updateTask(task, { manualTodos: next })
+  }
+
+  return (
+    <Show
+      when={props.task}
+      fallback={
+        <div class="kb-empty">
+          <span class="kb-empty-title">{app.t("toast.noTask")}</span>
+        </div>
+      }
+    >
+      {(task) => (
+        <div class={props.drawer ? "kb-detail kb-detail-drawer-inner" : "kb-detail"}>
+          <div class="kb-detail-head">
+            <IconButton
+              icon={props.drawer ? "close" : "arrow-left"}
+              label={props.drawer ? app.t("action.close") : app.t("action.back")}
+              size="small"
+              onClick={props.onBack}
+            />
+            <span class="kb-detail-title">{task().title}</span>
+            <span
+              class="kb-chip"
+              data-tone={status() === "running" ? "warning" : status() === "idle" ? "success" : undefined}
+            >
+              <StatusDot status={status()} /> {app.t(statusLabelKey(status()))}
+            </span>
+          </div>
+
+          <div class="kb-detail-actions">
+            <Button variant="contrast" size="small" icon="terminal" onClick={() => void app.copyCommand(task())}>
+              {app.t("action.copyCommand")}
+            </Button>
+            <Button variant="neutral" size="small" icon="external" onClick={() => app.openEditor(task())}>
+              {app.t("action.openEditor")}
+            </Button>
+            <Show when={task().prompt}>
+              <Button variant="ghost" size="small" icon="prompt" onClick={() => void app.copyPrompt(task())}>
+                {app.t("action.copyPrompt")}
+              </Button>
+            </Show>
+            <Show when={externalUrl()}>
+              <Button variant="ghost" size="small" icon="link" onClick={() => app.openUrl(task())}>
+                {app.t("action.openUrl")}
+              </Button>
+            </Show>
+            <Button variant="ghost" size="small" icon="edit" onClick={() => props.onEdit(task())}>
+              {app.t("action.edit")}
+            </Button>
+            <Button variant="ghost" size="small" icon="archive" onClick={() => props.onArchive(task())}>
+              {app.t("action.archive")}
+            </Button>
+            <Button variant="ghost" size="small" icon="trash" onClick={() => props.onDelete(task())}>
+              {app.t("action.delete")}
+            </Button>
+          </div>
+
+          <dl class="kb-grid">
+            <dt>{app.t("detail.project")}</dt>
+            <dd>{task().projectName}</dd>
+            <dt>{app.t("detail.branch")}</dt>
+            <dd class="kb-mono">
+              {task().branch}{" "}
+              <IconButton icon="copy" label={app.t("action.copy")} size="small" onClick={() => void app.copy(task().branch)} />
+            </dd>
+            <Show when={task().baseBranch}>
+              <dt>{app.t("detail.base")}</dt>
+              <dd class="kb-mono">{task().baseBranch}</dd>
+            </Show>
+            <Show when={hasManagedWorktree(task())}>
+              <dt>{app.t("detail.worktree")}</dt>
+              <dd class="kb-mono">
+                <span title={task().worktreePath}>{baseName(task().worktreePath)}</span>{" "}
+                <Show when={task().worktreeMode}>
+                  <span class="kb-badge">{task().worktreeMode}</span>{" "}
+                </Show>
+                <IconButton
+                  icon="copy"
+                  label={app.t("action.copyPath")}
+                  size="small"
+                  onClick={() => void app.copy(task().worktreePath!)}
+                />
+              </dd>
+            </Show>
+            <Show when={task().directory}>
+              <dt>{app.t("detail.folder")}</dt>
+              <dd class="kb-mono">
+                <span title={task().directory}>{task().directory}</span>{" "}
+                <IconButton
+                  icon="copy"
+                  label={app.t("action.copyPath")}
+                  size="small"
+                  onClick={() => void app.copy(task().directory!)}
+                />
+              </dd>
+            </Show>
+            <Show when={!hasManagedWorktree(task()) && !task().directory}>
+              <dt>{app.t("detail.worktree")}</dt>
+              <dd>
+                <span class="kb-note">{app.t("task.noWorktree")}</span>
+              </dd>
+            </Show>
+            <Show when={live()?.harness ?? task().harness}>
+              <dt>{app.t("detail.harness")}</dt>
+              <dd class="kb-mono">{live()?.harness ?? task().harness}</dd>
+            </Show>
+            <dt>{app.t("detail.cost")}</dt>
+            <dd>{formatCost(live()?.cost)}</dd>
+            <dt>{app.t("task.created")}</dt>
+            <dd>{timeAgo(task().createdAt)}</dd>
+            <dt>{app.t("task.updated")}</dt>
+            <dd>{timeAgo(task().updatedAt)}</dd>
+            <Show when={live()?.sessionID ?? task().sessionID}>
+              <dt>{app.t("detail.session")}</dt>
+              <dd class="kb-mono">
+                {shortID(live()?.sessionID ?? task().sessionID)}
+                <Show when={live()?.sessionTitle}> · {live()!.sessionTitle}</Show>
+              </dd>
+            </Show>
+          </dl>
+
+          <div class="kb-section">
+            <div class="kb-section-head">
+              <span class="kb-section-title">Command</span>
+              <IconButton
+                icon="copy"
+                label={app.t("action.copyCommand")}
+                size="small"
+                onClick={() => void app.copyCommand(task())}
+              />
+            </div>
+            <pre class="kb-code-block">{app.commandFor(task())}</pre>
+          </div>
+
+          <Show when={task().prompt}>
+            <div class="kb-section">
+              <div class="kb-section-head">
+                <span class="kb-section-title">{app.t("detail.prompt")}</span>
+                <IconButton
+                  icon="copy"
+                  label={app.t("action.copyPrompt")}
+                  size="small"
+                  onClick={() => void app.copyPrompt(task())}
+                />
+              </div>
+              <pre class="kb-code-block">{task().prompt}</pre>
+            </div>
+          </Show>
+
+          <Show when={task().notes}>
+            <div class="kb-section">
+              <span class="kb-section-title">{app.t("task.field.notes")}</span>
+              <span class="kb-note kb-preserve">{task().notes}</span>
+            </div>
+          </Show>
+
+          <Show when={tags().length > 0}>
+            <div class="kb-section">
+              <span class="kb-section-title">{app.t("task.field.tags")}</span>
+              <div class="kb-card-tags">
+                <For each={tags()}>
+                  {(tag) => (
+                    <span class="kb-tag" style={{ "--kb-tag": tag.color }}>
+                      {tag.name}
+                    </span>
+                  )}
+                </For>
+              </div>
+            </div>
+          </Show>
+
+          <div class="kb-section">
+            <div class="kb-section-head">
+              <span class="kb-section-title">{app.t("detail.todos")}</span>
+              <Show when={live()?.todos && live()!.todos!.total > 0}>
+                <span class="kb-section-detail">
+                  {app.t("detail.todos.progress", { done: live()!.todos!.done, total: live()!.todos!.total })}
+                </span>
+              </Show>
+            </div>
+            <Show when={hasLiveTodos() && live()?.todos && live()!.todos!.total > 0}>
+              <Progress todos={live()?.todos} showLabel={false} />
+              <div class="kb-list">
+                <For each={live()!.todos!.items}>
+                  {(item) => (
+                    <div
+                      class="kb-row kb-todo"
+                      data-done={item.completed ? "true" : undefined}
+                      data-active={item.status === "in_progress" ? "true" : undefined}
+                    >
+                      <span class="kb-row-icon" aria-hidden="true">
+                        {item.completed ? "✓" : item.status === "in_progress" ? "◐" : "○"}
+                      </span>
+                      <span class="kb-row-main" title={item.content}>
+                        {item.content}
+                      </span>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+            <Show when={!hasLiveTodos()}>
+              <div class="kb-list">
+                <For each={task().manualTodos ?? []}>
+                  {(item, index) => (
+                    <div class="kb-row kb-todo" data-done={item.completed ? "true" : undefined}>
+                      <input
+                        type="checkbox"
+                        checked={item.completed}
+                        aria-label={item.content}
+                        onChange={() => toggleManualTodo(task(), index())}
+                      />
+                      <span class="kb-row-main" title={item.content}>
+                        {item.content}
+                      </span>
+                      <button
+                        type="button"
+                        class="kb-icon-button"
+                        aria-label={app.t("action.remove")}
+                        onClick={() => removeManualTodo(task(), index())}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  )}
+                </For>
+              </div>
+              <form
+                class="kb-field-row"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  addManualTodo(task())
+                }}
+              >
+                <input
+                  type="text"
+                  class="kb-input"
+                  placeholder={app.t("detail.todos.add")}
+                  value={newTodo()}
+                  onInput={(event) => setNewTodo(event.currentTarget.value)}
+                />
+                <Button type="submit" variant="neutral" size="small">
+                  {app.t("action.add")}
+                </Button>
+              </form>
+            </Show>
+          </div>
+
+          <Show when={(live()?.subagents.length ?? 0) > 0}>
+            <div class="kb-section">
+              <div class="kb-section-head">
+                <span class="kb-section-title">{app.t("detail.subagents")}</span>
+                <Show when={(live()?.runningSubagents ?? 0) > 0}>
+                  <span class="kb-section-detail kb-tone-warning">
+                    {app.t("card.runningSubagents", { count: live()!.runningSubagents })}
+                  </span>
+                </Show>
+              </div>
+              <div class="kb-list">
+                <For each={live()?.subagents ?? []}>
+                  {(subagent) => (
+                    <div class="kb-row">
+                      <StatusDot status={subagent.status} label={app.t(statusLabelKey(subagent.status))} />
+                      <span class="kb-row-main" title={subagent.title}>
+                        {subagent.title}
+                      </span>
+                      <Show when={subagent.todos && subagent.todos.total > 0}>
+                        <span class="kb-row-meta">
+                          {subagent.todos!.done}/{subagent.todos!.total}
+                        </span>
+                      </Show>
+                      <span class="kb-row-meta">{formatCost(subagent.cost)}</span>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </div>
+          </Show>
+
+          <div class="kb-section">
+            <div class="kb-section-head">
+              <span class="kb-section-title">{app.t("detail.changes")}</span>
+              <Show when={changes()?.base}>
+                <span class="kb-section-detail">{app.t("detail.changes.branch", { base: changes()!.base! })}</span>
+              </Show>
+              <span class="kb-foot-grow" />
+              <IconButton
+                icon="refresh"
+                label={app.t("detail.changes.refresh")}
+                size="small"
+                busy={changesLoading()}
+                onClick={() => void loadChanges(task())}
+              />
+            </div>
+            <Show when={changesLoading()}>
+              <Loader size="small" />
+            </Show>
+            <Show when={changesError() && !changesLoading()}>
+              <span class="kb-note">{app.t("detail.changes.error")}</span>
+            </Show>
+            <Show when={changes() && !changesLoading()}>
+              <Show
+                when={(changes()?.files.length ?? 0) > 0}
+                fallback={<span class="kb-note">{app.t("detail.changes.empty")}</span>}
+              >
+                <div class="kb-row">
+                  <span class="kb-row-main">{app.t("detail.changes.files", { count: changes()!.files.length })}</span>
+                  <span class="kb-add">{app.t("detail.additions", { count: changes()!.additions })}</span>
+                  <span class="kb-del">{app.t("detail.deletions", { count: changes()!.deletions })}</span>
+                </div>
+                <div class="kb-changes">
+                  <For each={changes()!.files.slice(0, 60)}>
+                    {(file) => (
+                      <div class="kb-change">
+                        <span class="kb-row-icon" aria-hidden="true">
+                          {file.status === "added"
+                            ? "A"
+                            : file.status === "deleted"
+                              ? "D"
+                              : file.status === "untracked"
+                                ? "?"
+                                : "M"}
+                        </span>
+                        <span class="kb-change-file" title={file.file}>
+                          {file.file}
+                        </span>
+                        <span class="kb-add">+{file.additions}</span>
+                        <span class="kb-del">−{file.deletions}</span>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
+            </Show>
+            <Show when={!changes() && !changesLoading() && !changesError()}>
+              <span class="kb-note">{app.t("detail.changes.empty")}</span>
+            </Show>
+            <div class="kb-row">
+              <span class="kb-note kb-mono" title={taskDirectory(task())}>
+                {taskDirectory(task())}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+    </Show>
+  )
+}

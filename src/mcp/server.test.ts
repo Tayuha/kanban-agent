@@ -1,0 +1,145 @@
+import { execFile } from "node:child_process"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { PassThrough } from "node:stream"
+import { promisify } from "node:util"
+import { afterEach, describe, expect, it } from "vitest"
+import { startKanbanServer, type KanbanServer } from "../server/http.ts"
+import { isGitRepo } from "../server/git.ts"
+import { runMcpStdio } from "./server.ts"
+
+const execFileAsync = promisify(execFile)
+const tempDirs: string[] = []
+const servers: KanbanServer[] = []
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(async () => {
+  while (servers.length > 0) await servers.pop()!.close()
+  while (tempDirs.length > 0) await rm(tempDirs.pop()!, { recursive: true, force: true }).catch(() => undefined)
+})
+
+describe("MCP stdio server", () => {
+  it("completes JSON-RPC handshake and executes board + live status tools", async () => {
+    const configDir = await makeTempDir("ka-mcp-cfg-")
+    const dataDir = await makeTempDir("ka-mcp-data-")
+    const repo = await makeTempDir("ka-mcp-repo-")
+    await execFileAsync("git", ["init", "-b", "main"], { cwd: repo })
+    await execFileAsync("git", ["config", "user.email", "t@example.com"], { cwd: repo })
+    await execFileAsync("git", ["config", "user.name", "Test"], { cwd: repo })
+    await writeFile(join(repo, "README.md"), "hello\n", "utf8")
+    await execFileAsync("git", ["add", "README.md"], { cwd: repo })
+    await execFileAsync("git", ["commit", "-m", "init"], { cwd: repo })
+
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: true })
+    servers.push(server)
+    const { project } = await server.registry.addProject(repo, { checkGit: isGitRepo })
+
+    const input = new PassThrough()
+    const output = new PassThrough()
+    const responses: Record<string, unknown>[] = []
+    let buffer = ""
+    output.on("data", (chunk: Buffer) => {
+      buffer += chunk.toString("utf8")
+      const lines = buffer.split("\n")
+      buffer = lines.pop() ?? ""
+      for (const line of lines) {
+        if (line.trim()) responses.push(JSON.parse(line) as Record<string, unknown>)
+      }
+    })
+
+    const done = runMcpStdio({ input, output, configDir, dataDir })
+    const send = (obj: Record<string, unknown>) => input.write(JSON.stringify(obj) + "\n")
+
+    send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } })
+    send({ jsonrpc: "2.0", method: "notifications/initialized" })
+    send({ jsonrpc: "2.0", id: 2, method: "tools/list" })
+    send({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "list_projects", arguments: {} } })
+    send({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: {
+        name: "create_task",
+        arguments: {
+          projectId: project.id,
+          title: "MCP created task",
+          branch: "feature/mcp-demo",
+          harness: "claude",
+          prompt: "Ship MCP tests",
+        },
+      },
+    })
+
+    const waitFor = async (id: number) => {
+      const deadline = Date.now() + 5000
+      while (!responses.some((r) => r.id === id) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      return responses.find((r) => r.id === id)
+    }
+
+    const initRes = await waitFor(1)
+    expect((initRes?.result as { protocolVersion: string }).protocolVersion).toBe("2025-03-26")
+
+    const listToolsRes = await waitFor(2)
+    expect((listToolsRes?.result as { tools: unknown[] }).tools).toHaveLength(8)
+
+    const createRes = await waitFor(4)
+    const createdText = (createRes?.result as { content: [{ text: string }] }).content[0].text
+    const createdTask = (JSON.parse(createdText) as { task: { id: string; harness: string } }).task
+    expect(createdTask.harness).toBe("claude")
+
+    send({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: {
+        name: "move_task",
+        arguments: { projectId: project.id, taskId: createdTask.id, categoryId: "in-progress" },
+      },
+    })
+    send({
+      jsonrpc: "2.0",
+      id: 6,
+      method: "tools/call",
+      params: {
+        name: "report_task_status",
+        arguments: {
+          taskId: createdTask.id,
+          status: "running",
+          harness: "claude",
+          cost: 0.12,
+          todos: [{ content: "Verify MCP", status: "completed" }],
+        },
+      },
+    })
+    send({
+      jsonrpc: "2.0",
+      id: 7,
+      method: "tools/call",
+      params: { name: "get_task", arguments: { projectId: project.id, taskId: createdTask.id } },
+    })
+
+    await waitFor(5)
+    await waitFor(6)
+    const getRes = await waitFor(7)
+    const getText = (getRes?.result as { content: [{ text: string }] }).content[0].text
+    const detail = JSON.parse(getText) as {
+      task: { categoryID: string }
+      live: { status: string; cost: number; todos: { done: number; total: number } }
+    }
+    expect(detail.task.categoryID).toBe("in-progress")
+    expect(detail.live.status).toBe("running")
+    expect(detail.live.cost).toBe(0.12)
+    expect(detail.live.todos.done).toBe(1)
+
+    input.end()
+    await done
+  })
+})

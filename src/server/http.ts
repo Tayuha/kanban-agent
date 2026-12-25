@@ -1,0 +1,669 @@
+import { existsSync } from "node:fs"
+import { readFile, stat } from "node:fs/promises"
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
+import { extname, join, resolve, sep } from "node:path"
+import { fileURLToPath } from "node:url"
+import { defaultBoard, hasManagedWorktree, isBoardLike, normalizeBoard } from "../shared/board.ts"
+import { projectKey, scopeBoardToProject } from "../shared/boards.ts"
+import type { AgentEventInput, Board, RegisteredProject, WorktreeMode } from "../shared/types.ts"
+import { MAX_BOARD_BYTES, readBoardFile, writeBoardFile } from "./board-file.ts"
+import { createWorktree, getVcsChanges, GitError, isGitRepo, listBranches, removeWorktree } from "./git.ts"
+import { LiveAggregator } from "./live.ts"
+import { ProjectRegistry } from "./registry.ts"
+import {
+  generateToken,
+  isAllowedHost,
+  isAllowedOrigin,
+  isAuthorized,
+  removeServerInfo,
+  safeEqual,
+  TOKEN_COOKIE_NAME,
+  writeServerInfo,
+} from "./security.ts"
+import { BoardWatcher, boardEtag } from "./watcher.ts"
+
+const VERSION = "0.1.0"
+const MAX_JSON_BODY = 256 * 1024
+const MAX_BOARD_BODY = MAX_BOARD_BYTES + 256 * 1024
+
+const MIME_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+  ".map": "application/json; charset=utf-8",
+}
+
+export type ServerOptions = {
+  host?: string
+  port?: number
+  configDir?: string
+  dataDir?: string
+  staticDir?: string
+  token?: string
+  writeRuntimeFile?: boolean
+  ttlMs?: number
+}
+
+export type KanbanServer = {
+  readonly url: string
+  readonly authUrl: string
+  readonly host: string
+  readonly port: number
+  readonly token: string
+  readonly registry: ProjectRegistry
+  readonly live: LiveAggregator
+  close(): Promise<void>
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown, extraHeaders?: Record<string, string>): void {
+  const payload = JSON.stringify(body)
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Length": Buffer.byteLength(payload),
+    ...extraHeaders,
+  })
+  res.end(payload)
+}
+
+function sendText(res: ServerResponse, status: number, body: string, contentType = "text/plain; charset=utf-8"): void {
+  res.writeHead(status, {
+    "Content-Type": contentType,
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Length": Buffer.byteLength(body),
+  })
+  res.end(body)
+}
+
+async function readBody(req: IncomingMessage, maxBytes: number): Promise<string> {
+  const chunks: Buffer[] = []
+  let total = 0
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    total += buffer.length
+    if (total > maxBytes) {
+      throw Object.assign(new Error(`Request body exceeds ${maxBytes} bytes.`), { status: 413 })
+    }
+    chunks.push(buffer)
+  }
+  return Buffer.concat(chunks).toString("utf8")
+}
+
+async function readJsonBody<T = Record<string, unknown>>(req: IncomingMessage, maxBytes = MAX_JSON_BODY): Promise<T> {
+  const raw = await readBody(req, maxBytes)
+  if (!raw.trim()) return {} as T
+  try {
+    return JSON.parse(raw) as T
+  } catch {
+    throw Object.assign(new Error("Invalid JSON body."), { status: 400 })
+  }
+}
+
+function defaultStaticDir(): string {
+  const here = fileURLToPath(new URL(".", import.meta.url))
+  return resolve(here, "../web")
+}
+
+async function loadProjectBoard(project: RegisteredProject): Promise<{
+  board: Board
+  etag: string
+  exists: boolean
+  error?: string
+  code?: "invalid" | "unreadable"
+}> {
+  const result = await readBoardFile(project.root)
+  if (!result.ok) {
+    if (result.code === "not_found") {
+      const board = defaultBoard()
+      return { board, etag: boardEtag(board), exists: false }
+    }
+    return {
+      board: defaultBoard(),
+      etag: boardEtag(defaultBoard()),
+      exists: true,
+      error: result.message,
+      code: result.code,
+    }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(result.json)
+  } catch {
+    return {
+      board: defaultBoard(),
+      etag: boardEtag(defaultBoard()),
+      exists: true,
+      error: "kanban-board.json contains invalid JSON.",
+      code: "invalid",
+    }
+  }
+  if (!isBoardLike(parsed)) {
+    return {
+      board: defaultBoard(),
+      etag: boardEtag(defaultBoard()),
+      exists: true,
+      error: "kanban-board.json does not have a valid board shape.",
+      code: "invalid",
+    }
+  }
+  const normalized = scopeBoardToProject(normalizeBoard(parsed), projectKey(project.root, project.id), project.id)
+  return { board: normalized, etag: boardEtag(normalized), exists: true }
+}
+
+function normalizeEtagHeader(raw: string | undefined): string | undefined {
+  if (!raw) return undefined
+  return raw.trim().replace(/^W\//i, "").replace(/^"|"$/g, "") || undefined
+}
+
+export async function startKanbanServer(options: ServerOptions = {}): Promise<KanbanServer> {
+  const host = options.host ?? "127.0.0.1"
+  if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") {
+    throw new Error(`Refusing to bind kanban-agent to non-loopback host "${host}".`)
+  }
+  const token = options.token ?? generateToken()
+  const staticDir = resolve(options.staticDir ?? defaultStaticDir())
+  const registry = new ProjectRegistry({ configDir: options.configDir, dataDir: options.dataDir })
+  await registry.load()
+
+  const sseClients = new Set<ServerResponse>()
+  const broadcast = (event: string, data: unknown) => {
+    const chunk = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
+    for (const res of sseClients) {
+      if (res.writableEnded) {
+        sseClients.delete(res)
+        continue
+      }
+      res.write(chunk)
+    }
+  }
+
+  const watcher = new BoardWatcher((change) => {
+    broadcast("board.changed", {
+      projectID: change.projectID,
+      etag: change.etag,
+      board: change.board,
+      source: "disk",
+    })
+  })
+  watcher.sync(registry.listProjects())
+
+  const live = new LiveAggregator({
+    defaultTtlMs: options.ttlMs,
+    onUpdate: (projectID, taskID) => {
+      broadcast("live.updated", { projectID, taskID, updatedAt: Date.now() })
+    },
+    onCompleted: (event) => {
+      broadcast("task.completed", event)
+    },
+  })
+
+  const heartbeat = setInterval(() => {
+    for (const res of sseClients) {
+      if (res.writableEnded) sseClients.delete(res)
+      else res.write(": keepalive\n\n")
+    }
+  }, 25_000)
+  heartbeat.unref?.()
+
+  const serveStatic = async (res: ServerResponse, pathname: string) => {
+    const safePath = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "")
+    let filePath = resolve(staticDir, safePath)
+    if (filePath !== staticDir && !filePath.startsWith(staticDir + sep)) {
+      sendText(res, 403, "Forbidden")
+      return
+    }
+    let info = await stat(filePath).catch(() => undefined)
+    if (!info || !info.isFile()) {
+      // SPA fallback for extension-less navigation routes
+      if (!extname(safePath)) {
+        filePath = join(staticDir, "index.html")
+        info = await stat(filePath).catch(() => undefined)
+      }
+    }
+    if (!info || !info.isFile()) {
+      sendText(res, 404, "Not found. Run `npm run build:web` to build the browser UI.")
+      return
+    }
+    const content = await readFile(filePath)
+    const ext = extname(filePath).toLowerCase()
+    const contentType = MIME_TYPES[ext] ?? "application/octet-stream"
+    const cache = ext === ".html" ? "no-store" : "public, max-age=3600"
+    res.writeHead(200, {
+      "Content-Type": contentType,
+      "Cache-Control": cache,
+      "X-Content-Type-Options": "nosniff",
+      "Content-Length": content.length,
+    })
+    res.end(content)
+  }
+
+  const handleApi = async (req: IncomingMessage, res: ServerResponse, url: URL) => {
+    if (!isAuthorized(req, token)) {
+      sendJson(res, 401, { error: "Unauthorized. Provide a valid session cookie or Bearer token." })
+      return
+    }
+
+    const method = req.method ?? "GET"
+    const path = url.pathname
+
+    if (method === "GET" && path === "/api/health") {
+      sendJson(res, 200, {
+        ok: true,
+        version: VERSION,
+        configDir: registry.configDir,
+        dataDir: registry.dataDir,
+      })
+      return
+    }
+
+    if (method === "GET" && path === "/api/events") {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-store",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
+      })
+      res.write(`event: connected\ndata: ${JSON.stringify({ version: VERSION, at: Date.now() })}\n\n`)
+      sseClients.add(res)
+      req.on("close", () => {
+        sseClients.delete(res)
+      })
+      return
+    }
+
+    if (method === "GET" && path === "/api/prefs") {
+      sendJson(res, 200, registry.getPrefs())
+      return
+    }
+
+    if (method === "PUT" && path === "/api/prefs") {
+      const patch = await readJsonBody(req)
+      const prefs = await registry.updatePrefs(patch)
+      broadcast("prefs.changed", prefs)
+      sendJson(res, 200, prefs)
+      return
+    }
+
+    if (method === "GET" && path === "/api/projects") {
+      sendJson(res, 200, { projects: registry.listProjects() })
+      return
+    }
+
+    if (method === "POST" && path === "/api/projects") {
+      const body = await readJsonBody<{ path?: string; name?: string }>(req)
+      if (!body.path || typeof body.path !== "string") {
+        sendJson(res, 400, { error: "Project directory path is required." })
+        return
+      }
+      const added = await registry.addProject(body.path, {
+        name: typeof body.name === "string" ? body.name : undefined,
+        checkGit: isGitRepo,
+      })
+      watcher.sync(registry.listProjects())
+      broadcast("projects.changed", { projects: registry.listProjects() })
+      sendJson(res, added.created ? 201 : 200, added)
+      return
+    }
+
+    const projectMatch = /^\/api\/projects\/([^/]+)(.*)$/.exec(path)
+    if (projectMatch) {
+      const projectID = decodeURIComponent(projectMatch[1]!)
+      const sub = projectMatch[2] || ""
+
+      if (method === "DELETE" && sub === "") {
+        const removed = await registry.removeProject(projectID)
+        if (!removed) {
+          sendJson(res, 404, { error: "Project not found." })
+          return
+        }
+        watcher.sync(registry.listProjects())
+        broadcast("projects.changed", { projects: registry.listProjects() })
+        sendJson(res, 200, { ok: true })
+        return
+      }
+
+      const project = registry.getProject(projectID)
+      if (!project) {
+        sendJson(res, 404, { error: "Project is not registered." })
+        return
+      }
+
+      if (method === "GET" && sub === "/board") {
+        const loaded = await loadProjectBoard(project)
+        if (loaded.error) {
+          sendJson(res, 422, { error: loaded.error, code: loaded.code })
+          return
+        }
+        sendJson(
+          res,
+          200,
+          { projectID: project.id, board: loaded.board, etag: loaded.etag, exists: loaded.exists },
+          { ETag: `"${loaded.etag}"` },
+        )
+        return
+      }
+
+      if (method === "PUT" && sub === "/board") {
+        const body = await readJsonBody<{ board?: unknown; ifMatch?: string; force?: boolean }>(req, MAX_BOARD_BODY)
+        const candidate = body.board ?? body
+        if (!isBoardLike(candidate)) {
+          sendJson(res, 400, { error: "Invalid board payload." })
+          return
+        }
+
+        const expected = normalizeEtagHeader(req.headers["if-match"] ?? body.ifMatch)
+        if (expected && !body.force) {
+          const current = await loadProjectBoard(project)
+          if (!current.error && current.exists && current.etag !== expected) {
+            sendJson(res, 409, {
+              error: "kanban-board.json was modified externally.",
+              code: "conflict",
+              etag: current.etag,
+              board: current.board,
+            })
+            return
+          }
+        }
+
+        const normalized = scopeBoardToProject(normalizeBoard(candidate), projectKey(project.root, project.id), project.id)
+        const json = JSON.stringify(normalized, null, 2) + "\n"
+        const written = await writeBoardFile(project.root, json, "board")
+        if (!written.ok) {
+          sendJson(res, written.code === "invalid" ? 400 : 500, { error: written.message, code: written.code })
+          return
+        }
+        const etag = boardEtag(normalized)
+        watcher.markWritten(project.id, json, etag)
+        broadcast("board.changed", { projectID: project.id, etag, board: normalized, source: "api" })
+        sendJson(
+          res,
+          200,
+          { projectID: project.id, board: normalized, etag, path: written.path, backupPath: written.backupPath },
+          { ETag: `"${etag}"` },
+        )
+        return
+      }
+
+      if (method === "POST" && sub === "/board/backup") {
+        const loaded = await loadProjectBoard(project)
+        const body = await readJsonBody<{ board?: unknown }>(req, MAX_BOARD_BODY)
+        const source = body.board && isBoardLike(body.board) ? normalizeBoard(body.board) : loaded.board
+        const json = JSON.stringify(source, null, 2) + "\n"
+        const written = await writeBoardFile(project.root, json, "backup")
+        if (!written.ok) {
+          sendJson(res, 500, { error: written.message, code: written.code })
+          return
+        }
+        sendJson(res, 200, { path: written.path })
+        return
+      }
+
+      if (method === "POST" && sub === "/board/reload") {
+        const body = await readJsonBody<{ backup?: boolean; currentBoard?: unknown }>(req, MAX_BOARD_BODY)
+        if (body.backup && body.currentBoard && isBoardLike(body.currentBoard)) {
+          const current = normalizeBoard(body.currentBoard)
+          if (current.tasks.length > 0) {
+            const backup = await writeBoardFile(project.root, JSON.stringify(current, null, 2) + "\n", "backup")
+            if (!backup.ok) {
+              sendJson(res, 500, { error: `Backup failed: ${backup.message}`, code: "backup_failed" })
+              return
+            }
+          }
+        }
+        const loaded = await loadProjectBoard(project)
+        if (loaded.error) {
+          sendJson(res, 422, { error: loaded.error, code: loaded.code })
+          return
+        }
+        const raw = await readBoardFile(project.root)
+        if (raw.ok) watcher.markWritten(project.id, raw.json, loaded.etag)
+        broadcast("board.changed", { projectID: project.id, etag: loaded.etag, board: loaded.board, source: "reload" })
+        sendJson(
+          res,
+          200,
+          { projectID: project.id, board: loaded.board, etag: loaded.etag, exists: loaded.exists },
+          { ETag: `"${loaded.etag}"` },
+        )
+        return
+      }
+
+      if (method === "GET" && sub === "/vcs/branches") {
+        const branches = await listBranches(project.root)
+        sendJson(res, 200, branches)
+        return
+      }
+
+      if (method === "GET" && sub === "/vcs/changes") {
+        const taskId = url.searchParams.get("taskId")
+        let targetDir = project.root
+        if (taskId) {
+          const loaded = await loadProjectBoard(project)
+          const task = loaded.board.tasks.find((item) => item.id === taskId)
+          if (task) targetDir = task.directory ?? task.worktreePath ?? project.root
+        }
+        const summary = await getVcsChanges(targetDir)
+        if (!summary) {
+          sendJson(res, 200, { summary: null })
+          return
+        }
+        sendJson(res, 200, { summary })
+        return
+      }
+
+      if (method === "POST" && sub === "/worktrees") {
+        const body = await readJsonBody<{
+          branch?: string
+          baseBranch?: string
+          mode?: WorktreeMode
+          attachExisting?: boolean
+        }>(req)
+        if (!body.branch || typeof body.branch !== "string") {
+          sendJson(res, 400, { error: "Branch name is required." })
+          return
+        }
+        const prefs = registry.getPrefs()
+        const mode: WorktreeMode =
+          body.mode === "detached" || body.mode === "branch" ? body.mode : prefs.defaultWorktreeMode
+        const created = await createWorktree(project.root, {
+          branch: body.branch,
+          baseBranch: typeof body.baseBranch === "string" ? body.baseBranch : undefined,
+          mode,
+          dataDir: registry.dataDir,
+          worktreeBaseDir: project.worktreeBaseDir ?? prefs.worktreeBaseDir,
+          attachExisting: Boolean(body.attachExisting),
+        })
+        sendJson(res, 201, created)
+        return
+      }
+
+      if (method === "DELETE" && sub === "/worktrees") {
+        const body = await readJsonBody<{ worktreePath?: string; taskId?: string; force?: boolean }>(req)
+        let worktreePath = typeof body.worktreePath === "string" ? body.worktreePath : undefined
+        if (body.taskId) {
+          const loaded = await loadProjectBoard(project)
+          const task = loaded.board.tasks.find((item) => item.id === body.taskId)
+          if (task) {
+            if (!hasManagedWorktree(task)) {
+              sendJson(res, 400, { error: "Task does not have a managed git worktree." })
+              return
+            }
+            worktreePath = task.worktreePath
+          }
+        }
+        if (!worktreePath) {
+          sendJson(res, 400, { error: "worktreePath is required." })
+          return
+        }
+        await removeWorktree(project.root, worktreePath, Boolean(body.force))
+        sendJson(res, 200, { ok: true })
+        return
+      }
+    }
+
+    if (method === "GET" && path === "/api/live") {
+      const projectId = url.searchParams.get("projectId")
+      if (projectId) {
+        const project = registry.getProject(projectId)
+        if (!project) {
+          sendJson(res, 404, { error: "Project not found." })
+          return
+        }
+        const loaded = await loadProjectBoard(project)
+        sendJson(res, 200, live.snapshot(loaded.board))
+        return
+      }
+      const projects = registry.listProjects()
+      const byProject: Record<string, ReturnType<LiveAggregator["snapshot"]>> = {}
+      for (const project of projects) {
+        const loaded = await loadProjectBoard(project)
+        byProject[project.id] = live.snapshot(loaded.board)
+      }
+      sendJson(res, 200, { projects: byProject })
+      return
+    }
+
+    if (method === "POST" && path === "/api/agent/events") {
+      const body = await readJsonBody<AgentEventInput>(req)
+      if (!body || typeof body.status !== "string" || !["running", "idle", "none"].includes(body.status)) {
+        sendJson(res, 400, { error: "status must be 'running', 'idle', or 'none'." })
+        return
+      }
+      const projects = registry.listProjects()
+      const boards = new Map<string, Board>()
+      for (const project of projects) {
+        const loaded = await loadProjectBoard(project)
+        boards.set(project.id, loaded.board)
+      }
+      const result = live.ingest(body, projects, boards)
+      if (!result.matched) {
+        sendJson(res, 404, { matched: false, error: "No matching task found for event." })
+        return
+      }
+      sendJson(res, 200, result)
+      return
+    }
+
+    sendJson(res, 404, { error: `Unknown endpoint: ${method} ${path}` })
+  }
+
+  const server: Server = createServer((req, res) => {
+    void (async () => {
+      if (!isAllowedHost(req.headers.host)) {
+        sendJson(res, 403, { error: "Forbidden host." })
+        return
+      }
+      if (!isAllowedOrigin(req.headers.origin, req.headers.host)) {
+        sendJson(res, 403, { error: "Forbidden cross-origin request." })
+        return
+      }
+
+      const url = new URL(req.url ?? "/", `http://${req.headers.host ?? host}`)
+
+      if (url.pathname === "/" && url.searchParams.has("token")) {
+        const provided = url.searchParams.get("token") ?? ""
+        if (!safeEqual(provided, token)) {
+          sendText(res, 401, "Invalid session token.")
+          return
+        }
+        res.writeHead(302, {
+          Location: "/",
+          "Set-Cookie": `${TOKEN_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/`,
+          "Cache-Control": "no-store",
+        })
+        res.end()
+        return
+      }
+
+      if (url.pathname.startsWith("/api/")) {
+        await handleApi(req, res, url)
+        return
+      }
+
+      // Require cookie auth before serving index.html so unauthenticated browsers don't bootstrap.
+      if (url.pathname === "/" && !isAuthorized(req, token)) {
+        sendText(
+          res,
+          401,
+          "<!doctype html><html><body style='font-family:system-ui;padding:2rem'><h1>Authentication required</h1><p>Open the authenticated URL printed by <code>kanban-agent serve</code>.</p></body></html>",
+          "text/html; charset=utf-8",
+        )
+        return
+      }
+
+      await serveStatic(res, url.pathname)
+    })().catch((error: unknown) => {
+      if (error instanceof GitError) {
+        const status =
+          error.code === "dirty" || error.code === "branch_exists"
+            ? 409
+            : error.code === "invalid_branch" || error.code === "invalid_base" || error.code === "not_git" || error.code === "not_worktree"
+              ? 400
+              : 500
+        sendJson(res, status, { error: error.message, code: error.code })
+        return
+      }
+      const status = (error as { status?: number }).status ?? 500
+      const message = error instanceof Error ? error.message : String(error)
+      sendJson(res, status, { error: message })
+    })
+  })
+
+  await new Promise<void>((resolvePromise, rejectPromise) => {
+    server.once("error", rejectPromise)
+    server.listen(options.port ?? 4310, host, () => {
+      server.off("error", rejectPromise)
+      resolvePromise()
+    })
+  })
+
+  const address = server.address()
+  if (!address || typeof address === "string") {
+    throw new Error("Could not determine bound server port.")
+  }
+  const boundPort = address.port
+  const url = `http://${host}:${boundPort}`
+  const authUrl = `${url}/?token=${encodeURIComponent(token)}`
+
+  if (options.writeRuntimeFile !== false) {
+    await writeServerInfo(registry.configDir, {
+      url,
+      host,
+      port: boundPort,
+      pid: process.pid,
+      token,
+      startedAt: Date.now(),
+    })
+  }
+
+  // Quietly verify staticDir existence check isn't needed until requested
+  void existsSync(staticDir)
+
+  return {
+    url,
+    authUrl,
+    host,
+    port: boundPort,
+    token,
+    registry,
+    live,
+    async close() {
+      clearInterval(heartbeat)
+      for (const client of sseClients) client.end()
+      sseClients.clear()
+      watcher.close()
+      live.dispose()
+      if (options.writeRuntimeFile !== false) {
+        await removeServerInfo(registry.configDir)
+      }
+      await new Promise<void>((resolveClose) => server.close(() => resolveClose()))
+    },
+  }
+}

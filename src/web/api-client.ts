@@ -1,0 +1,216 @@
+import type {
+  Board,
+  LiveSnapshot,
+  Prefs,
+  RegisteredProject,
+  VcsSummary,
+  WorktreeMode,
+} from "../shared/types.ts"
+
+export type BranchList = {
+  isRepo: boolean
+  branches: string[]
+  base?: string
+  current?: string
+}
+
+export class ApiError extends Error {
+  readonly status: number
+  readonly code?: string
+  readonly data?: Record<string, unknown>
+
+  constructor(message: string, status: number, code?: string, data?: Record<string, unknown>) {
+    super(message)
+    this.name = "ApiError"
+    this.status = status
+    this.code = code
+    this.data = data
+  }
+}
+
+async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const res = await fetch(path, {
+    credentials: "same-origin",
+    headers: {
+      ...(init.body !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...init.headers,
+    },
+    ...init,
+  })
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>
+  if (!res.ok) {
+    throw new ApiError(
+      typeof data.error === "string" ? data.error : `HTTP ${res.status}`,
+      res.status,
+      typeof data.code === "string" ? data.code : undefined,
+      data,
+    )
+  }
+  return data as T
+}
+
+export const api = {
+  health: () => requestJson<{ ok: boolean; version: string; configDir: string; dataDir: string }>("/api/health"),
+
+  listProjects: () => requestJson<{ projects: RegisteredProject[] }>("/api/projects"),
+
+  addProject: (path: string, name?: string) =>
+    requestJson<{ project: RegisteredProject; created: boolean }>("/api/projects", {
+      method: "POST",
+      body: JSON.stringify({ path, name }),
+    }),
+
+  removeProject: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/projects/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  getPrefs: () => requestJson<Prefs>("/api/prefs"),
+
+  updatePrefs: (patch: Partial<Prefs>) =>
+    requestJson<Prefs>("/api/prefs", { method: "PUT", body: JSON.stringify(patch) }),
+
+  getBoard: (projectID: string) =>
+    requestJson<{ projectID: string; board: Board; etag: string; exists: boolean }>(
+      `/api/projects/${encodeURIComponent(projectID)}/board`,
+    ),
+
+  saveBoard: (projectID: string, board: Board, ifMatch?: string, force = false) =>
+    requestJson<{ projectID: string; board: Board; etag: string; path: string; backupPath?: string }>(
+      `/api/projects/${encodeURIComponent(projectID)}/board`,
+      {
+        method: "PUT",
+        headers: ifMatch && !force ? { "If-Match": ifMatch } : {},
+        body: JSON.stringify({ board, force }),
+      },
+    ),
+
+  backupBoard: (projectID: string, board: Board) =>
+    requestJson<{ path: string }>(`/api/projects/${encodeURIComponent(projectID)}/board/backup`, {
+      method: "POST",
+      body: JSON.stringify({ board }),
+    }),
+
+  reloadBoard: (projectID: string, currentBoard: Board, backup = true) =>
+    requestJson<{ projectID: string; board: Board; etag: string; exists: boolean }>(
+      `/api/projects/${encodeURIComponent(projectID)}/board/reload`,
+      {
+        method: "POST",
+        body: JSON.stringify({ currentBoard, backup }),
+      },
+    ),
+
+  listBranches: (projectID: string) =>
+    requestJson<BranchList>(`/api/projects/${encodeURIComponent(projectID)}/vcs/branches`),
+
+  vcsChanges: (projectID: string, taskId: string) =>
+    requestJson<{ summary: VcsSummary | null }>(
+      `/api/projects/${encodeURIComponent(projectID)}/vcs/changes?taskId=${encodeURIComponent(taskId)}`,
+    ),
+
+  createWorktree: (
+    projectID: string,
+    input: { branch: string; baseBranch?: string; mode: WorktreeMode; attachExisting?: boolean },
+  ) =>
+    requestJson<{ worktreePath: string; branch: string; mode: WorktreeMode; baseBranch?: string }>(
+      `/api/projects/${encodeURIComponent(projectID)}/worktrees`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    ),
+
+  removeWorktree: (projectID: string, input: { worktreePath?: string; taskId?: string; force?: boolean }) =>
+    requestJson<{ ok: boolean }>(`/api/projects/${encodeURIComponent(projectID)}/worktrees`, {
+      method: "DELETE",
+      body: JSON.stringify(input),
+    }),
+
+  getLive: (projectID: string) =>
+    requestJson<LiveSnapshot>(`/api/live?projectId=${encodeURIComponent(projectID)}`),
+}
+
+export type ConnectionState = "connected" | "reconnecting" | "offline"
+
+export type SseHandlers = {
+  onState(state: ConnectionState): void
+  onBoardChanged(payload: { projectID: string; etag: string; board: Board; source: string }): void
+  onLiveUpdated(payload: { projectID?: string; taskID?: string; updatedAt: number }): void
+  onTaskCompleted(payload: {
+    projectID: string
+    projectName: string
+    taskID: string
+    taskTitle: string
+    harness?: string
+    updatedAt: number
+  }): void
+  onProjectsChanged(payload: { projects: RegisteredProject[] }): void
+  onPrefsChanged(prefs: Prefs): void
+}
+
+export function subscribeEvents(handlers: SseHandlers): () => void {
+  let source: EventSource | undefined
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let closed = false
+
+  const connect = () => {
+    if (closed) return
+    source = new EventSource("/api/events", { withCredentials: true })
+
+    source.addEventListener("connected", () => {
+      handlers.onState("connected")
+    })
+    source.addEventListener("board.changed", (event) => {
+      try {
+        handlers.onBoardChanged(JSON.parse((event as MessageEvent<string>).data))
+      } catch {
+        // Ignore malformed payloads
+      }
+    })
+    source.addEventListener("live.updated", (event) => {
+      try {
+        handlers.onLiveUpdated(JSON.parse((event as MessageEvent<string>).data))
+      } catch {
+        // Ignore malformed payloads
+      }
+    })
+    source.addEventListener("task.completed", (event) => {
+      try {
+        handlers.onTaskCompleted(JSON.parse((event as MessageEvent<string>).data))
+      } catch {
+        // Ignore malformed payloads
+      }
+    })
+    source.addEventListener("projects.changed", (event) => {
+      try {
+        handlers.onProjectsChanged(JSON.parse((event as MessageEvent<string>).data))
+      } catch {
+        // Ignore malformed payloads
+      }
+    })
+    source.addEventListener("prefs.changed", (event) => {
+      try {
+        handlers.onPrefsChanged(JSON.parse((event as MessageEvent<string>).data))
+      } catch {
+        // Ignore malformed payloads
+      }
+    })
+    source.onerror = () => {
+      if (closed) return
+      source?.close()
+      source = undefined
+      handlers.onState("reconnecting")
+      if (!retryTimer) {
+        retryTimer = setTimeout(() => {
+          retryTimer = undefined
+          connect()
+        }, 2000)
+      }
+    }
+  }
+
+  connect()
+  return () => {
+    closed = true
+    if (retryTimer) clearTimeout(retryTimer)
+    source?.close()
+  }
+}

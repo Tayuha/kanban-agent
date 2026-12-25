@@ -1,0 +1,45 @@
+{
+  "name": "kanban-agent",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Browser-based, agent-agnostic kanban board for git worktrees and coding agents.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Tayuha/kanban-agent.git"
+  },
+  "bin": {
+    "kanban-agent": "./dist/server/cli.js"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "dev:web": "vite",
+    "dev:server": "npm run build:server && node dist/server/cli.js serve --no-open",
+    "build:web": "vite build",
+    "build:server": "tsc -p tsconfig.server.json && chmod +x dist/server/cli.js",
+    "build": "npm run build:web && npm run build:server",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@playwright/test": "^1.56.1",
+    "@types/node": "^22.18.0",
+    "solid-js": "1.9.17",
+    "typescript": "5.9.3",
+    "vite": "^7.3.8",
+    "vite-plugin-solid": "^2.11.17",
+    "vitest": "^4.1.12"
+  },
+  "overrides": {
+    "parse5": "^8.1.1"
+  }
+}

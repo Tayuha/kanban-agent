@@ -1,0 +1,403 @@
+import { For, Show, createSignal } from "solid-js"
+import {
+  COLORS,
+  categories,
+  deleteCategory,
+  hasManagedWorktree,
+  moveCategory,
+  moveTask,
+  taskTags,
+  tasksFor,
+  updateCategory,
+} from "../../shared/board.ts"
+import { baseName, formatCost } from "../../shared/format.ts"
+import { statusLabelKey, visibleTasks } from "../../shared/select.ts"
+import type { Board, LiveTask, Task, TaskStatus } from "../../shared/types.ts"
+import { useApp } from "../context.tsx"
+import { Icon } from "../ui/icons.tsx"
+import { Button, Menu } from "../ui/primitives.tsx"
+import { Empty, Progress, StatusDot } from "./common.tsx"
+
+type BoardViewProps = {
+  projectID: string
+  query: string
+  selectedID: string | undefined
+  tagIDs: readonly string[]
+  onToggleTag(tagID: string): void
+  onSelect(taskID: string | undefined): void
+  onNewTask(categoryID: string): void
+  onEdit(task: Task): void
+  onOpenDetail(task: Task): void
+}
+
+export function BoardView(props: BoardViewProps) {
+  const app = useApp()
+  const board = () => app.board(props.projectID)
+  const prefs = () => app.prefs()
+  const compact = () => prefs().density === "compact"
+  const [dragging, setDragging] = createSignal<string | undefined>()
+  const [over, setOver] = createSignal<string | undefined>()
+
+  const save = (next: Board) => void app.saveBoard(props.projectID, next)
+  const liveOf = (task: Task): LiveTask | undefined => app.live(props.projectID)?.tasks[task.id]
+  const columns = () => categories(board(), props.projectID)
+  const defaultCategory = () => {
+    const list = columns()
+    const preferred = prefs().defaultCategoryID
+    return list.find((category) => category.id === preferred)?.id ?? list[0]?.id ?? "todo"
+  }
+  const colorOf = (task: Task): string =>
+    columns().find((category) => category.id === task.categoryID)?.color ?? COLORS[0]!
+
+  const hasMatches = () =>
+    columns().some(
+      (category) =>
+        visibleTasks(board(), props.projectID, category.id, props.query, props.tagIDs).length > 0,
+    )
+
+  const emptyTitle = () => {
+    if (props.query.trim()) return app.t("board.empty.search")
+    if (props.tagIDs.length > 0) return app.t("board.empty.tags")
+    return app.t("board.empty.title")
+  }
+  const emptyBody = () => {
+    if (props.query.trim() || props.tagIDs.length > 0) return undefined
+    return app.t("board.empty.body")
+  }
+
+  const drop = (event: DragEvent, categoryID: string, index?: number) => {
+    event.preventDefault()
+    event.stopPropagation()
+    const id = event.dataTransfer?.getData("text/plain") || dragging()
+    setOver(undefined)
+    setDragging(undefined)
+    if (!id) return
+    save(moveTask(board(), id, categoryID, index ?? tasksFor(board(), props.projectID, categoryID, false).length))
+  }
+
+  const renameColumn = async (categoryID: string, current: string) => {
+    const name = await app.prompt({
+      title: app.t("column.rename"),
+      value: current,
+      submitLabel: app.t("action.save"),
+    })
+    if (name) save(updateCategory(board(), props.projectID, categoryID, { name }))
+  }
+
+  const recolorColumn = async (categoryID: string) => {
+    const color = await app.select<string>({
+      title: app.t("column.color"),
+      options: COLORS.map((value) => ({ title: value, value })),
+    })
+    if (color) save(updateCategory(board(), props.projectID, categoryID, { color }))
+  }
+
+  const removeColumn = async (categoryID: string, name: string) => {
+    if (columns().length <= 1) {
+      app.toast("error", app.t("columns.title"), app.t("column.last"))
+      return
+    }
+    const ok = await app.confirm({
+      title: app.t("column.delete.title"),
+      description: `${name}. ${app.t("column.delete.description")}`,
+      confirmLabel: app.t("action.delete"),
+      danger: true,
+    })
+    if (ok) save(deleteCategory(board(), props.projectID, categoryID))
+  }
+
+  const removeTask = async (task: Task) => {
+    let removeWorktree = false
+    if (hasManagedWorktree(task)) {
+      const choice = await app.select<"keep" | "remove">({
+        title: app.t("task.delete.title"),
+        description: app.t("task.delete.description", { title: task.title }),
+        options: [
+          {
+            value: "keep",
+            title: app.t("task.delete.keep"),
+            description: app.t("task.delete.keep.description"),
+          },
+          {
+            value: "remove",
+            title: app.t("task.delete.remove"),
+            description: app.t("task.delete.remove.description"),
+          },
+        ],
+      })
+      if (!choice) return
+      removeWorktree = choice === "remove"
+    } else {
+      const ok = await app.confirm({
+        title: app.t("task.delete.title"),
+        description: app.t("task.delete.description", { title: task.title }),
+        confirmLabel: app.t("action.delete"),
+        danger: true,
+      })
+      if (!ok) return
+    }
+    try {
+      await app.deleteTask(task, removeWorktree)
+    } catch (error) {
+      app.toast("error", app.t("task.error.deleteWorktree"), error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  return (
+    <Show
+      when={hasMatches()}
+      fallback={
+        <Empty title={emptyTitle()} body={emptyBody()}>
+          <Show when={!props.query.trim() && props.tagIDs.length === 0}>
+            <div>
+              <Button variant="contrast" size="small" icon="plus" onClick={() => props.onNewTask(defaultCategory())}>
+                {app.t("action.newTask")}
+              </Button>
+            </div>
+          </Show>
+        </Empty>
+      }
+    >
+      <div
+        class="kb-board"
+        data-align={prefs().alignment}
+        data-density={compact() ? "compact" : "comfortable"}
+        style={{ "--kb-col-width": `${prefs().columnWidth}px` }}
+        role="list"
+        aria-label={app.t("panel.title")}
+      >
+        <For each={columns()}>
+          {(category) => {
+            const tasks = () => visibleTasks(board(), props.projectID, category.id, props.query, props.tagIDs)
+            const index = () => columns().findIndex((item) => item.id === category.id)
+            return (
+              <section
+                class="kb-col"
+                style={{ "--kb-accent": category.color }}
+                data-over={over() === category.id ? "true" : undefined}
+                data-column-id={category.id}
+                role="listitem"
+                onDragOver={(event) => {
+                  event.preventDefault()
+                  if (event.dataTransfer) event.dataTransfer.dropEffect = "move"
+                  setOver(category.id)
+                }}
+                onDragLeave={() => {
+                  if (over() === category.id) setOver(undefined)
+                }}
+                onDrop={(event) => drop(event, category.id)}
+              >
+                <header class="kb-col-head">
+                  <span class="kb-col-dot" aria-hidden="true" />
+                  <span class="kb-col-title" title={category.name}>
+                    {category.name}
+                  </span>
+                  <span class="kb-col-count">{tasks().length}</span>
+                  <Menu
+                    label={category.name}
+                    items={[
+                      { label: app.t("column.rename"), icon: "edit", onSelect: () => void renameColumn(category.id, category.name) },
+                      { label: app.t("column.color"), icon: "palette", onSelect: () => void recolorColumn(category.id) },
+                      {
+                        label: app.t("action.moveUp"),
+                        icon: "arrow-up",
+                        disabled: index() === 0,
+                        onSelect: () => save(moveCategory(board(), props.projectID, category.id, -1)),
+                      },
+                      {
+                        label: app.t("action.moveDown"),
+                        icon: "arrow-down",
+                        disabled: index() === columns().length - 1,
+                        onSelect: () => save(moveCategory(board(), props.projectID, category.id, 1)),
+                      },
+                      { type: "separator" },
+                      {
+                        label: app.t("column.delete"),
+                        icon: "trash",
+                        danger: true,
+                        disabled: columns().length <= 1,
+                        onSelect: () => void removeColumn(category.id, category.name),
+                      },
+                    ]}
+                  />
+                  <button
+                    type="button"
+                    class="kb-col-add"
+                    aria-label={app.t("column.add", { column: category.name })}
+                    title={app.t("action.newTask")}
+                    onClick={() => props.onNewTask(category.id)}
+                  >
+                    +
+                  </button>
+                </header>
+
+                <div class="kb-col-body">
+                  <For each={tasks()}>
+                    {(task) => {
+                      const live = () => liveOf(task)
+                      const harnessLabel = () => live()?.harness ?? task.harness
+                      return (
+                        <div
+                          class="kb-card"
+                          style={{ "--kb-accent": colorOf(task) }}
+                          title={compact() ? `${task.title}\n${task.branch}` : undefined}
+                          draggable={true}
+                          data-task-id={task.id}
+                          data-selected={props.selectedID === task.id ? "true" : undefined}
+                          data-dragging={dragging() === task.id ? "true" : undefined}
+                          role="button"
+                          tabIndex={0}
+                          aria-pressed={props.selectedID === task.id}
+                          onDragStart={(event) => {
+                            setDragging(task.id)
+                            event.dataTransfer?.setData("text/plain", task.id)
+                            if (event.dataTransfer) event.dataTransfer.effectAllowed = "move"
+                          }}
+                          onDragEnd={() => {
+                            setDragging(undefined)
+                            setOver(undefined)
+                          }}
+                          onDragOver={(event) => event.preventDefault()}
+                          onDrop={(event) => {
+                            const full = tasksFor(board(), props.projectID, category.id, false)
+                            const at = full.findIndex((item) => item.id === task.id)
+                            drop(event, category.id, at < 0 ? full.length : at)
+                          }}
+                          onClick={() => props.onSelect(task.id)}
+                          onDblClick={() => {
+                            props.onSelect(task.id)
+                            void app.runHandoff(task)
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.target !== event.currentTarget) return
+                            if (event.key === "Enter") {
+                              event.preventDefault()
+                              props.onSelect(task.id)
+                              void app.runHandoff(task)
+                            }
+                            if (event.key === " ") {
+                              event.preventDefault()
+                              props.onSelect(task.id)
+                            }
+                          }}
+                        >
+                          <span class="kb-card-status">
+                            <StatusDot
+                              status={live()?.status ?? ("none" as TaskStatus)}
+                              label={app.t(statusLabelKey(live()?.status ?? "none"))}
+                            />
+                          </span>
+                          <div class="kb-card-head">
+                            <span class="kb-card-title">{task.title}</span>
+                            <span
+                              class="kb-card-menu"
+                              draggable={false}
+                              onDragStart={(event) => event.stopPropagation()}
+                              onClick={(event) => event.stopPropagation()}
+                            >
+                              <Menu
+                                label={task.title}
+                                items={[
+                                  { label: app.t("action.copyCommand"), icon: "terminal", onSelect: () => void app.copyCommand(task) },
+                                  { label: app.t("action.openEditor"), icon: "external", onSelect: () => app.openEditor(task) },
+                                  ...(task.prompt ? [{ label: app.t("action.copyPrompt"), icon: "prompt" as const, onSelect: () => void app.copyPrompt(task) }] : []),
+                                  { type: "separator" },
+                                  { label: app.t("view.detail"), icon: "expand", onSelect: () => props.onOpenDetail(task) },
+                                  { label: app.t("action.edit"), icon: "edit", onSelect: () => props.onEdit(task) },
+                                  { label: app.t("action.archive"), icon: "archive", onSelect: () => void app.archiveTask(task) },
+                                  { type: "separator" },
+                                  { label: app.t("action.delete"), icon: "trash", danger: true, onSelect: () => void removeTask(task) },
+                                ]}
+                              />
+                            </span>
+                          </div>
+
+                          <Show when={taskTags(board(), task).length > 0}>
+                            <div class="kb-card-tags">
+                              <For each={taskTags(board(), task).slice(0, 3)}>
+                                {(tag) => (
+                                  <button
+                                    type="button"
+                                    class="kb-tag"
+                                    style={{ "--kb-tag": tag.color }}
+                                    draggable={false}
+                                    data-active={props.tagIDs.includes(tag.id) ? "true" : undefined}
+                                    aria-pressed={props.tagIDs.includes(tag.id)}
+                                    onDragStart={(event) => event.stopPropagation()}
+                                    onClick={(event) => {
+                                      event.stopPropagation()
+                                      props.onToggleTag(tag.id)
+                                    }}
+                                  >
+                                    {tag.name}
+                                  </button>
+                                )}
+                              </For>
+                              <Show when={taskTags(board(), task).length > 3}>
+                                <span class="kb-tag kb-tag-more">+{taskTags(board(), task).length - 3}</span>
+                              </Show>
+                            </div>
+                          </Show>
+
+                          <div class="kb-card-line">
+                            <Icon name="branch" size="small" />
+                            <span class="kb-card-branch" title={task.branch}>
+                              {task.branch}
+                            </span>
+                            <Show when={task.worktreeMode === "detached"}>
+                              <span class="kb-badge">{app.t("card.detached")}</span>
+                            </Show>
+                          </div>
+
+                          <Show when={hasManagedWorktree(task)}>
+                            <div class="kb-card-line">
+                              <Icon name="worktree" size="small" />
+                              <span title={task.worktreePath}>{baseName(task.worktreePath)}</span>
+                            </div>
+                          </Show>
+
+                          <Show when={task.directory}>
+                            <div class="kb-card-line">
+                              <Icon name="folder" size="small" />
+                              <span title={task.directory}>{baseName(task.directory)}</span>
+                            </div>
+                          </Show>
+
+                          <div class="kb-card-foot">
+                            <StatusDot
+                              status={live()?.status ?? ("none" as TaskStatus)}
+                              label={app.t(statusLabelKey(live()?.status ?? "none"))}
+                            />
+                            <Show when={harnessLabel()}>
+                              <span class="kb-badge">{harnessLabel()}</span>
+                            </Show>
+                            <Show when={live()?.todos && live()!.todos!.total > 0}>
+                              <Progress todos={live()!.todos} />
+                            </Show>
+                            <Show when={(live()?.runningSubagents ?? 0) > 0}>
+                              <span class="kb-tone-warning">
+                                {app.t("card.runningSubagents", { count: live()!.runningSubagents })}
+                              </span>
+                            </Show>
+                            <span class="kb-foot-grow" />
+                            <Show when={(live()?.cost ?? 0) > 0}>
+                              <span>{formatCost(live()!.cost)}</span>
+                            </Show>
+                          </div>
+                        </div>
+                      )
+                    }}
+                  </For>
+
+                  <Show when={tasks().length === 0}>
+                    <div class="kb-col-empty">{app.t("column.empty")}</div>
+                  </Show>
+                </div>
+              </section>
+            )
+          }}
+        </For>
+      </div>
+    </Show>
+  )
+}

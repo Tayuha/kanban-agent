@@ -1,0 +1,202 @@
+/** Persisted task board types and live shapes derived from coding agents. */
+
+export type Category = {
+  id: string
+  name: string
+  color: string
+  position: number
+}
+
+export type Tag = {
+  id: string
+  name: string
+  color: string
+}
+
+export type WorktreeMode = "branch" | "detached"
+
+export type TodoItem = {
+  content: string
+  status: "pending" | "in_progress" | "completed"
+  completed: boolean
+}
+
+export type TodoSummary = {
+  items: TodoItem[]
+  total: number
+  done: number
+}
+
+export type Task = {
+  id: string
+  title: string
+  projectID: string
+  projectRoot: string
+  projectName: string
+  /** Optional server identifier preserved from legacy opencode-kanban-desktop boards. */
+  serverID?: string
+  branch: string
+  baseBranch?: string
+  worktreePath?: string
+  worktreeMode?: WorktreeMode
+  /** An existing folder chosen for the task; never removed by kanban-agent. */
+  directory?: string
+  categoryID: string
+  position: number
+  tagIDs?: readonly string[]
+  /** Optional linked session identifier (legacy or agent-reported). */
+  sessionID?: string
+  /** Optional agent/harness label (e.g. claude-code, codex, opencode, gemini). */
+  harness?: string
+  /** Optional task prompt kept on the card for one-click copy/handoff. */
+  prompt?: string
+  /** Optional external URL (PR, issue, or remote session link). */
+  externalUrl?: string
+  /** Optional persisted checklist used when no live agent reports todos. */
+  manualTodos?: readonly TodoItem[]
+  notes?: string
+  createdAt: number
+  updatedAt: number
+  archived: boolean
+  archivedAt?: number
+}
+
+export type Board = {
+  version: number
+  /** The project's tags. */
+  tags?: readonly Tag[]
+  /** Independent tag sets keyed by project id (accepted from legacy multi-project files). */
+  tagsByProject?: Readonly<Record<string, readonly Tag[]>>
+  /** The project's columns. */
+  categories: readonly Category[]
+  /** Independent column sets keyed by project id (accepted from legacy multi-project files). */
+  categoriesByProject?: Readonly<Record<string, readonly Category[]>>
+  tasks: readonly Task[]
+}
+
+/** Every project folder owns one board, keyed by its canonical project root. */
+export type BoardMap = Readonly<Record<string, Board>>
+
+export type BoardView = "board" | "detail" | "archive" | "help"
+export type Alignment = "fit" | "scroll"
+export type Density = "comfortable" | "compact"
+export type ThemeMode = "system" | "light" | "dark"
+export type HandoffEditor = "vscode" | "cursor" | "zed" | "custom"
+export type HandoffAction = "editor" | "copy-command" | "copy-prompt" | "url"
+
+export type Prefs = {
+  view: BoardView
+  alignment: Alignment
+  columnWidth: number
+  density: Density
+  theme: ThemeMode
+  notify: boolean
+  defaultCategoryID?: string
+  initialPrompt: string
+  defaultWorktreeMode: WorktreeMode
+  defaultHarness: string
+  handoffEditor: HandoffEditor
+  handoffCustomUri?: string
+  handoffCommandTemplate: string
+  defaultHandoffAction: HandoffAction
+  worktreeBaseDir?: string
+  lastProjectID?: string
+  lastBoardKey?: string
+}
+
+export type ProjectRow = {
+  id: string
+  name: string
+  root: string
+}
+
+export type RegisteredProject = ProjectRow & {
+  isGitRepo: boolean
+  hasBoardFile: boolean
+  defaultWorktreeMode?: WorktreeMode
+  defaultHarness?: string
+  worktreeBaseDir?: string
+  addedAt: number
+}
+
+/** A session reduced to the fields a board reads, kept completely SDK-free. */
+export type SessionRow = {
+  id: string
+  parentID?: string
+  projectID: string
+  directory: string
+  title?: string
+  cost: number
+  updated: number
+  running: boolean
+}
+
+export type TaskStatus = "none" | "idle" | "running"
+
+export type SubagentLive = {
+  id: string
+  title: string
+  status: TaskStatus
+  cost: number
+  updated: number
+  todos?: TodoSummary
+}
+
+export type LiveTask = {
+  taskID: string
+  status: TaskStatus
+  harness?: string
+  sessionID?: string
+  sessionTitle?: string
+  sessionUpdated?: number
+  cost: number
+  subagents: SubagentLive[]
+  runningSubagents: number
+  todos?: TodoSummary
+  updatedAt: number
+}
+
+export type LiveSnapshot = {
+  tasks: Record<string, LiveTask>
+  updatedAt: number
+}
+
+export type VcsFile = {
+  file: string
+  status: "added" | "deleted" | "modified" | "untracked"
+  additions: number
+  deletions: number
+}
+
+export type VcsSummary = {
+  branch?: string
+  base?: string
+  files: VcsFile[]
+  additions: number
+  deletions: number
+}
+
+export type AgentEventInput = {
+  status: TaskStatus
+  taskId?: string
+  projectId?: string
+  cwd?: string
+  harness?: string
+  sessionId?: string
+  sessionTitle?: string
+  cost?: number
+  todos?: readonly unknown[]
+  subagents?: readonly {
+    id: string
+    title?: string
+    status?: TaskStatus
+    cost?: number
+    updated?: number
+    todos?: readonly unknown[]
+  }[]
+  ttlMs?: number
+}
+
+export function emptyTodo(): TodoSummary {
+  return { items: [], total: 0, done: 0 }
+}
