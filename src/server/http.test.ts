@@ -79,6 +79,22 @@ describe("HTTP + SSE server", () => {
     })
     expect(badOrigin.status).toBe(403)
 
+    // Mismatched loopback port rejected
+    const badPortOrigin = await rawGet(`${server.url}/api/health`, {
+      Host: `127.0.0.1:${server.port}`,
+      Origin: "http://localhost:9999",
+      Authorization: `Bearer ${server.token}`,
+    })
+    expect(badPortOrigin.status).toBe(403)
+
+    // Same-port loopback alias allowed (localhost <-> 127.0.0.1)
+    const loopbackAlias = await rawGet(`${server.url}/api/health`, {
+      Host: `127.0.0.1:${server.port}`,
+      Origin: `http://localhost:${server.port}`,
+      Authorization: `Bearer ${server.token}`,
+    })
+    expect(loopbackAlias.status).toBe(200)
+
     // Cookie exchange strips token via 302 redirect
     const exchange = await rawGet(server.authUrl, {
       Host: `127.0.0.1:${server.port}`,

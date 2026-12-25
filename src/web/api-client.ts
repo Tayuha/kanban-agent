@@ -155,6 +155,9 @@ export function subscribeEvents(handlers: SseHandlers): () => void {
     if (closed) return
     source = new EventSource("/api/events", { withCredentials: true })
 
+    source.onopen = () => {
+      handlers.onState("connected")
+    }
     source.addEventListener("connected", () => {
       handlers.onState("connected")
     })

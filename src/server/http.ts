@@ -271,6 +271,7 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
         Connection: "keep-alive",
         "X-Accel-Buffering": "no",
       })
+      res.flushHeaders()
       res.write(`event: connected\ndata: ${JSON.stringify({ version: VERSION, at: Date.now() })}\n\n`)
       sseClients.add(res)
       req.on("close", () => {

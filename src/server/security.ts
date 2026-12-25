@@ -39,10 +39,13 @@ export function isAllowedOrigin(
   if (!originHeader) return true
   const origin = originHeader.trim()
   if (!ALLOWED_ORIGIN_RE.test(origin)) return false
-  if (!hostHeader) return false
+  if (!hostHeader || !isAllowedHost(hostHeader)) return false
   try {
-    const parsed = new URL(origin)
-    return parsed.host.toLowerCase() === hostHeader.trim().toLowerCase()
+    const parsedOrigin = new URL(origin)
+    const parsedHost = new URL(`http://${hostHeader.trim()}`)
+    const originPort = parsedOrigin.port || "80"
+    const hostPort = parsedHost.port || "80"
+    return originPort === hostPort
   } catch {
     return false
   }
