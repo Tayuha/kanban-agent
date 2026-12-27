@@ -23,6 +23,9 @@ const OTHER_MCP_SNIPPET = JSON.stringify(
   2,
 )
 const OTHER_CLI_SNIPPET = 'kanban-agent report --cwd "$PWD" --status running'
+const SKILL_INSTALL_CLAUDE_COMMAND = "kanban-agent skill install --target claude"
+const SKILL_INSTALL_PROJECT_COMMAND = "kanban-agent skill install --target project"
+const SKILL_PRINT_COMMAND = "kanban-agent skill print"
 
 function CopyBlock(props: { label: string; code: string; copyLabel: string; onCopy: () => void }) {
   return (
@@ -226,6 +229,36 @@ export function ServerDialog(props: { onClose(): void }) {
               copyLabel={app.t("action.copy")}
               onCopy={() => void app.copy(OTHER_CLI_SNIPPET, "toast.commandCopied")}
             />
+
+            <hr class="kb-divider" />
+
+            <div class="kb-form" data-server-skill="true">
+              <div class="kb-section">
+                <span class="kb-section-title">{app.t("server.agents.skill.title")}</span>
+                <span class="kb-note">{app.t("server.agents.skill.body")}</span>
+              </div>
+
+              <CopyBlock
+                label={app.t("server.agents.skill.claude")}
+                code={SKILL_INSTALL_CLAUDE_COMMAND}
+                copyLabel={app.t("action.copy")}
+                onCopy={() => void app.copy(SKILL_INSTALL_CLAUDE_COMMAND, "toast.commandCopied")}
+              />
+
+              <CopyBlock
+                label={app.t("server.agents.skill.universal")}
+                code={SKILL_INSTALL_PROJECT_COMMAND}
+                copyLabel={app.t("action.copy")}
+                onCopy={() => void app.copy(SKILL_INSTALL_PROJECT_COMMAND, "toast.commandCopied")}
+              />
+
+              <CopyBlock
+                label={app.t("server.agents.skill.preview")}
+                code={SKILL_PRINT_COMMAND}
+                copyLabel={app.t("action.copy")}
+                onCopy={() => void app.copy(SKILL_PRINT_COMMAND, "toast.commandCopied")}
+              />
+            </div>
           </div>
         </Show>
       </div>

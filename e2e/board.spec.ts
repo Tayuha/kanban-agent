@@ -661,6 +661,14 @@ test("phase 2: first-visit tour banner, 6-step guided onboarding tour, reopen fl
     await expect(serverDialog).toContainText('"mcpServers"')
     await expect(serverDialog).toContainText('"kanban-agent"')
     await expect(serverDialog).toContainText('"args"')
+
+    const skillSection = serverDialog.locator('[data-server-skill="true"]')
+    await expect(skillSection).toBeVisible()
+    await expect(skillSection).toContainText("Skill opcional para agentes")
+    await expect(skillSection).toContainText("kanban-agent skill install --target claude")
+    await expect(skillSection).toContainText("kanban-agent skill install --target project")
+    await expect(skillSection).toContainText("kanban-agent skill print")
+
     await maybeScreenshot(page, "server-dialog-agents-ptbr.png")
 
     await serverDialog.getByRole("button", { name: "Fechar" }).first().click()
