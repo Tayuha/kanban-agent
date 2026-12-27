@@ -39,6 +39,7 @@ export function IconButton(props: {
   busy?: boolean
   pressed?: boolean
   disabled?: boolean
+  "data-action"?: string
   onClick?: () => void
 }) {
   return (
@@ -47,6 +48,7 @@ export function IconButton(props: {
       class="kb-icon-btn"
       data-size={props.size ?? "normal"}
       data-pressed={props.pressed ? "true" : undefined}
+      data-action={props["data-action"]}
       aria-label={props.label}
       aria-pressed={props.pressed}
       title={props.label}

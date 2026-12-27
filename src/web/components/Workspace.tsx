@@ -12,6 +12,7 @@ import { CommandPalette, type PaletteCommand } from "./CommandPalette.tsx"
 import { DetailView } from "./DetailView.tsx"
 import { ColumnsDialog, TagsDialog, TaskDialog } from "./Dialogs.tsx"
 import { HelpView } from "./HelpView.tsx"
+import { MetricsDialog } from "./MetricsDialog.tsx"
 import { OnboardingTour } from "./OnboardingTour.tsx"
 import { ProjectManagerDialog } from "./ProjectManagerDialog.tsx"
 import { ScheduleView } from "./ScheduleView.tsx"
@@ -29,6 +30,7 @@ export function Workspace() {
   const [showSettings, setShowSettings] = createSignal(false)
   const [showServer, setShowServer] = createSignal(false)
   const [showSummary, setShowSummary] = createSignal(false)
+  const [showMetrics, setShowMetrics] = createSignal(false)
   const [showTour, setShowTour] = createSignal(false)
   const [tourBannerDismissed, setTourBannerDismissed] = createSignal(false)
   const [showPalette, setShowPalette] = createSignal(false)
@@ -196,6 +198,7 @@ export function Workspace() {
         showSettings() ||
         showServer() ||
         showSummary() ||
+        showMetrics() ||
         showTour() ||
         showPalette(),
     )
@@ -216,6 +219,7 @@ export function Workspace() {
       { id: "columns", label: app.t("command.columns"), icon: "sliders", disabled: !hasProject, run: () => setShowColumns(true) },
       { id: "tags", label: app.t("command.tags"), icon: "tags", disabled: !hasProject, run: () => setTagsProjectID(projectID()) },
       { id: "client-summary", label: app.t("command.clientSummary"), icon: "file-text", disabled: !hasProject, run: () => setShowSummary(true) },
+      { id: "metrics", label: app.t("command.metrics"), icon: "chart", disabled: !hasProject || simple, run: () => setShowMetrics(true) },
       { id: "settings", label: app.t("command.settings"), icon: "settings", run: () => setShowSettings(true) },
       { id: "server", label: app.t("command.server"), icon: "refresh", run: () => setShowServer(true) },
       { id: "tour", label: app.t("command.tour"), icon: "help", run: () => setShowTour(true) },
@@ -434,6 +438,17 @@ export function Workspace() {
             <Icon name="file-text" size="small" />
             <span>{app.t("action.clientSummary")}</span>
           </button>
+          <Show when={projectID() && !isSimple()}>
+            <Tooltip value={app.t("command.metrics")}>
+              <IconButton
+                icon="chart"
+                label={app.t("action.metrics")}
+                size="small"
+                data-action="metrics"
+                onClick={() => setShowMetrics(true)}
+              />
+            </Tooltip>
+          </Show>
           <Tooltip value={app.t("command.palette")}>
             <IconButton icon="command" label={app.t("command.palette")} size="small" onClick={() => setShowPalette(true)} />
           </Tooltip>
@@ -758,6 +773,12 @@ export function Workspace() {
           projectID={projectID()}
           tagIDs={selectedTagIDs()}
           onClose={() => setShowSummary(false)}
+        />
+      </Show>
+      <Show when={showMetrics() && projectID() && !isSimple()}>
+        <MetricsDialog
+          projectID={projectID()}
+          onClose={() => setShowMetrics(false)}
         />
       </Show>
       <Show when={showTour()}>

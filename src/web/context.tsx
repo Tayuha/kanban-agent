@@ -7,6 +7,7 @@ import {
   useContext,
   type JSX,
 } from "solid-js"
+import { applyAutomations } from "../shared/automations.ts"
 import {
   archiveTask as archiveTaskModel,
   createTask as createTaskModel,
@@ -682,19 +683,53 @@ export function AppProvider(props: { children: JSX.Element }) {
       manualTodos?: readonly TodoItem[]
     },
   ) => {
-    await saveBoard(task.projectID, updateTaskModel(board(task.projectID), task.id, patch))
+    let next = updateTaskModel(board(task.projectID), task.id, patch)
+    let automationApplied = false
+    if (
+      patch.manualTodos !== undefined &&
+      patch.manualTodos.length > 0 &&
+      patch.manualTodos.every((item) => item.completed === true)
+    ) {
+      const auto = applyAutomations(next, { kind: "all_manual_todos_done", taskID: task.id })
+      if (auto.appliedRuleIDs.length > 0) {
+        next = auto.board
+        automationApplied = true
+      }
+    }
+    const ok = await saveBoard(task.projectID, next)
+    if (ok && automationApplied) {
+      toast("success", t("toast.automationApplied"))
+    }
     void refreshLive(task.projectID)
   }
 
   const moveTask = async (task: Task, direction: "left" | "right" | "up" | "down") => {
     const current = board(task.projectID)
-    const next =
+    let next =
       direction === "left"
         ? moveTaskToCategory(current, task.id, -1)
         : direction === "right"
           ? moveTaskToCategory(current, task.id, 1)
           : moveTaskBy(current, task.id, direction === "up" ? -1 : 1)
-    await saveBoard(task.projectID, next)
+    let automationApplied = false
+    if (direction === "left" || direction === "right") {
+      const movedTask = next.tasks.find((item) => item.id === task.id)
+      if (movedTask && movedTask.categoryID !== task.categoryID) {
+        const auto = applyAutomations(next, {
+          kind: "moved_to_category",
+          taskID: task.id,
+          toCategoryID: movedTask.categoryID,
+        })
+        if (auto.appliedRuleIDs.length > 0) {
+          next = auto.board
+          automationApplied = true
+        }
+      }
+    }
+    const ok = await saveBoard(task.projectID, next)
+    if (ok && automationApplied) {
+      toast("success", t("toast.automationApplied"))
+    }
   }
 
   const archiveTask = async (task: Task) => {

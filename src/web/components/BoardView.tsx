@@ -1,4 +1,5 @@
 import { For, Show, createSignal } from "solid-js"
+import { applyAutomations } from "../../shared/automations.ts"
 import {
   COLORS,
   blockingTasks,
@@ -76,7 +77,31 @@ export function BoardView(props: BoardViewProps) {
     setOver(undefined)
     setDragging(undefined)
     if (!id) return
-    save(moveTask(board(), id, categoryID, index ?? tasksFor(board(), props.projectID, categoryID, false).length))
+    const current = board()
+    const prevTask = current.tasks.find((item) => item.id === id)
+    let next = moveTask(
+      current,
+      id,
+      categoryID,
+      index ?? tasksFor(current, props.projectID, categoryID, false).length,
+    )
+    let automationApplied = false
+    if (prevTask && prevTask.categoryID !== categoryID) {
+      const auto = applyAutomations(next, {
+        kind: "moved_to_category",
+        taskID: id,
+        toCategoryID: categoryID,
+      })
+      if (auto.appliedRuleIDs.length > 0) {
+        next = auto.board
+        automationApplied = true
+      }
+    }
+    void app.saveBoard(props.projectID, next).then((ok) => {
+      if (ok && automationApplied) {
+        app.toast("success", app.t("toast.automationApplied"))
+      }
+    })
   }
 
   const renameColumn = async (categoryID: string, current: string) => {

@@ -2,10 +2,12 @@ import { For, Index, Show, createEffect, createSignal, on } from "solid-js"
 import {
   DEFAULT_CATEGORIES,
   VALID_APPROVAL_STATUSES,
+  addAutomation,
   addCategory,
   addTag,
   applyBoardPreset,
   categories,
+  deleteAutomation,
   deleteCategory,
   deleteTag,
   generateBranch,
@@ -14,13 +16,22 @@ import {
   moveCategory,
   stageChecklistTemplate,
   tagsOf,
+  toggleAutomation,
   updateCategory,
   updateTag,
   validateBranch,
   wouldCreateCycle,
 } from "../../shared/board.ts"
 import { safeExternalUrl } from "../../shared/handoff.ts"
-import type { ApprovalStatus, BoardPreset, Task, TodoItem, WorktreeMode } from "../../shared/types.ts"
+import type {
+  ApprovalStatus,
+  AutomationTrigger,
+  BoardAutomationRule,
+  BoardPreset,
+  Task,
+  TodoItem,
+  WorktreeMode,
+} from "../../shared/types.ts"
 import type { BranchList } from "../api-client.ts"
 import { useApp } from "../context.tsx"
 import { Button, Dialog, Select, Switch, TextInput } from "../ui/primitives.tsx"
@@ -660,8 +671,130 @@ export function ColumnsDialog(props: { projectID: string; projectName?: string; 
   const app = useApp()
   const board = () => app.board(props.projectID)
   const columns = () => categories(board(), props.projectID)
+  const tags = () => tagsOf(board(), props.projectID)
+  const automations = () => board().automations ?? []
+  const isSimple = () => app.kanbanMode(props.projectID) === "simple"
   const [selectedPreset, setSelectedPreset] = createSignal<BoardPreset>("architecture")
+  const [autoTrigger, setAutoTrigger] = createSignal<AutomationTrigger>("all_manual_todos_done")
+  const [autoFromCol, setAutoFromCol] = createSignal("")
+  const [autoToCol, setAutoToCol] = createSignal("")
+  const [autoTagID, setAutoTagID] = createSignal("")
+  const [autoApproval, setAutoApproval] = createSignal<ApprovalStatus | "">("")
   const save = (next: ReturnType<typeof addCategory>) => void app.saveBoard(props.projectID, next)
+
+  const colName = (id: string | undefined) => {
+    if (!id) return app.t("automations.anyColumn")
+    return columns().find((c) => c.id === id)?.name ?? id
+  }
+  const tagName = (id: string | undefined) => {
+    if (!id) return ""
+    return tags().find((t) => t.id === id)?.name ?? id
+  }
+
+  const triggerOptions = () => {
+    const base: { value: AutomationTrigger; label: string }[] = []
+    if (!isSimple()) {
+      base.push({
+        value: "agent_idle_all_todos_done",
+        label: app.t("automations.trigger.agent_idle_all_todos_done"),
+      })
+    }
+    base.push(
+      { value: "all_manual_todos_done", label: app.t("automations.trigger.all_manual_todos_done") },
+      { value: "moved_to_category", label: app.t("automations.trigger.moved_to_category") },
+    )
+    return base
+  }
+
+  const effectiveToCol = () => {
+    const cols = columns()
+    const current = autoToCol()
+    if (current && cols.some((c) => c.id === current)) return current
+    return cols[cols.length - 1]?.id ?? ""
+  }
+
+  const effectiveMovedCol = () => {
+    const cols = columns()
+    const current = autoFromCol()
+    if (current && cols.some((c) => c.id === current)) return current
+    return cols[cols.length - 1]?.id ?? ""
+  }
+
+  const canAddRule = () => {
+    const cols = columns()
+    if (cols.length === 0) return false
+    if (autoTrigger() === "moved_to_category") {
+      return Boolean(effectiveMovedCol()) && (Boolean(autoTagID()) || Boolean(autoApproval()))
+    }
+    return Boolean(effectiveToCol())
+  }
+
+  const submitAutomation = () => {
+    if (!canAddRule()) return
+    const trigger = autoTrigger()
+    if (trigger === "moved_to_category") {
+      save(
+        addAutomation(board(), {
+          enabled: true,
+          trigger,
+          fromCategoryID: effectiveMovedCol(),
+          ...(autoTagID() ? { addTagID: autoTagID() } : {}),
+          ...(autoApproval() ? { setApprovalStatus: autoApproval() as ApprovalStatus } : {}),
+        }),
+      )
+      setAutoTagID("")
+      setAutoApproval("")
+      return
+    }
+    save(
+      addAutomation(board(), {
+        enabled: true,
+        trigger,
+        ...(autoFromCol() ? { fromCategoryID: autoFromCol() } : {}),
+        toCategoryID: effectiveToCol(),
+      }),
+    )
+    setAutoFromCol("")
+  }
+
+  const addAgentPreset = () => {
+    const cols = columns()
+    if (cols.length < 2) return
+    const fromCategoryID = cols.length >= 3 ? cols[1]!.id : cols[0]!.id
+    const toCategoryID = cols[cols.length - 1]!.id
+    save(
+      addAutomation(board(), {
+        enabled: true,
+        trigger: "agent_idle_all_todos_done",
+        fromCategoryID,
+        toCategoryID,
+      }),
+    )
+  }
+
+  const addChecklistPreset = () => {
+    const cols = columns()
+    if (cols.length === 0) return
+    const toCategoryID = cols[cols.length - 1]!.id
+    save(
+      addAutomation(board(), {
+        enabled: true,
+        trigger: "all_manual_todos_done",
+        toCategoryID,
+      }),
+    )
+  }
+
+  const describeRule = (rule: BoardAutomationRule): string => {
+    if (rule.trigger === "moved_to_category") {
+      const target = colName(rule.fromCategoryID ?? rule.toCategoryID)
+      const effects: string[] = []
+      if (rule.addTagID) effects.push(`+${tagName(rule.addTagID)}`)
+      if (rule.setApprovalStatus) effects.push(app.t(`approval.${rule.setApprovalStatus}`))
+      return `${target} → ${effects.join(", ")}`
+    }
+    return `${colName(rule.fromCategoryID)} → ${colName(rule.toCategoryID)}`
+  }
 
   const remove = async (id: string, name: string) => {
     if (columns().length <= 1) {
@@ -810,6 +943,155 @@ export function ColumnsDialog(props: { projectID: string; projectName?: string; 
           >
             {app.t("columns.applyPreset.button")}
           </Button>
+        </div>
+
+        <hr class="kb-divider" />
+        <div class="kb-automations" data-columns-automations="true">
+          <div class="kb-automations-head">
+            <span class="kb-field-label">{app.t("automations.title")}</span>
+            <span class="kb-field-hint">{app.t("automations.description")}</span>
+          </div>
+
+          <div class="kb-automations-presets">
+            <Show when={!isSimple()}>
+              <Button
+                variant="neutral"
+                size="small"
+                icon="plus"
+                disabled={columns().length < 2}
+                data-action="preset-auto-agent"
+                onClick={addAgentPreset}
+              >
+                {app.t("automations.preset.agentQa")}
+              </Button>
+            </Show>
+            <Button
+              variant="neutral"
+              size="small"
+              icon="plus"
+              disabled={columns().length === 0}
+              data-action="preset-auto-checklist"
+              onClick={addChecklistPreset}
+            >
+              {app.t("automations.preset.checklistDone")}
+            </Button>
+          </div>
+
+          <Show
+            when={automations().length > 0}
+            fallback={<span class="kb-field-hint">{app.t("automations.empty")}</span>}
+          >
+            <div class="kb-automations-list">
+              <For each={automations()}>
+                {(rule) => (
+                  <div class="kb-automation-row" data-automation-id={rule.id} data-enabled={rule.enabled ? "true" : "false"}>
+                    <Switch
+                      label={app.t(`automations.trigger.${rule.trigger}`)}
+                      checked={rule.enabled}
+                      onChange={(enabled) => save(toggleAutomation(board(), rule.id, enabled))}
+                    />
+                    <div class="kb-automation-info">
+                      <span class="kb-automation-trigger">{app.t(`automations.trigger.${rule.trigger}`)}</span>
+                      <span class="kb-automation-detail kb-mono">{describeRule(rule)}</span>
+                    </div>
+                    <button
+                      type="button"
+                      class="kb-icon-button"
+                      aria-label={app.t("action.delete")}
+                      onClick={() => save(deleteAutomation(board(), rule.id))}
+                    >
+                      ×
+                    </button>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
+
+          <div class="kb-automations-form">
+            <Select<AutomationTrigger>
+              label={app.t("automations.title")}
+              data-field="auto-trigger"
+              options={triggerOptions()}
+              value={
+                isSimple() && autoTrigger() === "agent_idle_all_todos_done"
+                  ? "all_manual_todos_done"
+                  : autoTrigger()
+              }
+              onChange={(value) => {
+                setAutoTrigger(value)
+                setAutoFromCol("")
+                setAutoTagID("")
+                setAutoApproval("")
+              }}
+            />
+
+            <Show when={autoTrigger() === "moved_to_category"}>
+              <Select
+                label={app.t("automations.toColumn")}
+                data-field="auto-from"
+                options={columns().map((c) => ({ value: c.id, label: c.name }))}
+                value={effectiveMovedCol()}
+                onChange={setAutoFromCol}
+              />
+              <Select
+                label={app.t("automations.addTag")}
+                data-field="auto-tag"
+                options={[
+                  { value: "", label: `— ${app.t("automations.addTag")} —` },
+                  ...tags().map((t) => ({ value: t.id, label: t.name })),
+                ]}
+                value={autoTagID()}
+                onChange={setAutoTagID}
+              />
+              <Select<ApprovalStatus | "">
+                label={app.t("automations.setApproval")}
+                data-field="auto-approval"
+                options={[
+                  { value: "", label: `— ${app.t("automations.setApproval")} —` },
+                  ...VALID_APPROVAL_STATUSES.map((status) => ({
+                    value: status,
+                    label: app.t(`approval.${status}`),
+                  })),
+                ]}
+                value={autoApproval()}
+                onChange={setAutoApproval}
+              />
+            </Show>
+
+            <Show when={autoTrigger() !== "moved_to_category"}>
+              <Select
+                label={app.t("automations.fromColumn")}
+                data-field="auto-from"
+                options={[
+                  { value: "", label: app.t("automations.anyColumn") },
+                  ...columns().map((c) => ({ value: c.id, label: c.name })),
+                ]}
+                value={autoFromCol()}
+                onChange={setAutoFromCol}
+              />
+              <Select
+                label={app.t("automations.toColumn")}
+                data-field="auto-to"
+                options={columns().map((c) => ({ value: c.id, label: c.name }))}
+                value={effectiveToCol()}
+                onChange={setAutoToCol}
+              />
+            </Show>
+
+            <div class="kb-automations-form-actions">
+              <Button
+                variant="neutral"
+                size="small"
+                icon="plus"
+                disabled={!canAddRule()}
+                data-action="add-automation"
+                onClick={submitAutomation}
+              >
+                {app.t("automations.add")}
+              </Button>
+            </div>
+          </div>
         </div>
       </div>
     </Dialog>

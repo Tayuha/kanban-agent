@@ -1220,3 +1220,174 @@ test("v1.3: execution profiles, portable brief copy, and live task claims over S
     await rm(repo, { recursive: true, force: true }).catch(() => undefined)
   }
 })
+
+test("v1.4: declarative automation preset (checklist -> done), run history in DetailView, and Model Metrics dialog", async ({
+  page,
+}) => {
+  const configDir = await mkdtemp(join(tmpdir(), "ka-e2e-v14-cfg-"))
+  const dataDir = await mkdtemp(join(tmpdir(), "ka-e2e-v14-data-"))
+  const repo = await mkdtemp(join(tmpdir(), "ka-e2e-v14-repo-"))
+
+  await execFileAsync("git", ["init", "-b", "main"], { cwd: repo })
+  await execFileAsync("git", ["config", "user.email", "e2e@example.com"], { cwd: repo })
+  await execFileAsync("git", ["config", "user.name", "E2E"], { cwd: repo })
+  await writeFile(join(repo, "README.md"), "# v1.4 Repo\n", "utf8")
+  await execFileAsync("git", ["add", "README.md"], { cwd: repo })
+  await execFileAsync("git", ["commit", "-m", "initial"], { cwd: repo })
+
+  const server = await startServerProcess(configDir, dataDir)
+  const consoleErrors: string[] = []
+  const pageErrors: string[] = []
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text())
+  })
+  page.on("pageerror", (error) => pageErrors.push(error.message))
+
+  try {
+    await page.emulateMedia({ colorScheme: "light" })
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.goto(server.authUrl, { waitUntil: "networkidle" })
+
+    // Dismiss first-visit tour banner
+    const dismissBanner = page.locator('[data-tour-banner="true"]').getByRole("button", { name: "Not now" })
+    if ((await dismissBanner.count()) > 0) {
+      await dismissBanner.click()
+    }
+
+    // Register git repo in full mode
+    await page.getByRole("button", { name: "Add project" }).click()
+    const projectsDialog = page.getByRole("dialog", { name: "Projects" })
+    await projectsDialog.getByLabel("Local directory path").fill(repo)
+    await projectsDialog.getByRole("button", { name: "Add project" }).click()
+    await expect(projectsDialog.getByText("Git repo")).toBeVisible()
+    await projectsDialog.getByRole("button", { name: "Close" }).first().click()
+
+    // 1. Add the 1-click all_manual_todos_done automation preset in ColumnsDialog
+    await page.getByRole("button", { name: "Columns", exact: true }).click()
+    const columnsDialog = page.getByRole("dialog", { name: "Columns" })
+    const automations = columnsDialog.locator('[data-columns-automations="true"]')
+    await expect(automations).toBeVisible()
+    await automations.locator('[data-action="preset-auto-checklist"]').click()
+    await expect(automations.locator(".kb-automation-row")).toHaveCount(1)
+    await expect(automations.locator(".kb-automation-row")).toContainText("All checklist items completed")
+    await expect(automations.locator(".kb-automation-row")).toContainText("Any column → Done")
+    await columnsDialog.getByRole("button", { name: "Close" }).first().click()
+
+    // 2. Verify MetricsDialog initially shows empty state
+    await page.locator('[data-action="metrics"]').click()
+    const metricsEmptyDialog = page.locator('[data-metrics-dialog="true"]')
+    await expect(metricsEmptyDialog).toBeVisible()
+    await expect(metricsEmptyDialog.locator('[data-metrics-empty="true"]')).toBeVisible()
+    await page.getByRole("dialog", { name: "Model & Harness Metrics" }).getByRole("button", { name: "Close" }).first().click()
+
+    // 3. Create a task in "todo"
+    await page.getByRole("button", { name: "New task" }).first().click()
+    const taskDialog = page.getByRole("dialog", { name: "New task" })
+    await taskDialog.getByLabel("Title").fill("Ship v1.4 metrics UI")
+    await taskDialog.getByLabel("Branch name").fill("feature/v14-metrics-ui")
+    await taskDialog.getByRole("button", { name: "Create task" }).click()
+
+    const todoCol = page.locator('[data-column-id="todo"]')
+    const doneCol = page.locator('[data-column-id="done"]')
+    await expect(todoCol.locator(".kb-card", { hasText: "Ship v1.4 metrics UI" })).toBeVisible()
+
+    // Add 1 manual checklist item in DetailView and check it off -> card auto-moves to "done"
+    await todoCol.locator(".kb-card", { hasText: "Ship v1.4 metrics UI" }).locator(".kb-card-title").click()
+    const drawer = page.locator("aside.kb-drawer")
+    await expect(drawer).toBeVisible()
+    await drawer.getByPlaceholder("Add checklist item…").fill("Verify metrics table")
+    await drawer.getByRole("button", { name: "Add", exact: true }).click()
+    await expect(drawer.getByRole("checkbox", { name: "Verify metrics table" })).toBeVisible()
+    await drawer.getByRole("checkbox", { name: "Verify metrics table" }).check()
+
+    await expect(page.locator(".kb-toast", { hasText: "Automation rule applied." })).toBeVisible()
+    await expect(doneCol.locator(".kb-card", { hasText: "Ship v1.4 metrics UI" })).toBeVisible()
+    await expect(todoCol.locator(".kb-card", { hasText: "Ship v1.4 metrics UI" })).toHaveCount(0)
+
+    const boardPath = join(repo, "kanban-board.json")
+    const savedBoard = JSON.parse(await readFile(boardPath, "utf8")) as {
+      tasks: { id: string; categoryID: string }[]
+    }
+    const taskID = savedBoard.tasks[0]!.id
+    expect(savedBoard.tasks[0]!.categoryID).toBe("done")
+
+    // 4. Report running -> idle via POST /api/agent/events with cost/harness/model
+    const runRes = await fetch(`${server.url}/api/agent/events`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${server.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        taskId: taskID,
+        status: "running",
+        harness: "claude-code",
+        model: "claude-opus-5-6",
+        cost: 0.42,
+      }),
+    })
+    expect(runRes.status).toBe(200)
+
+    await page.waitForTimeout(120)
+
+    const idleRes = await fetch(`${server.url}/api/agent/events`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${server.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        taskId: taskID,
+        status: "idle",
+        harness: "claude-code",
+        model: "claude-opus-5-6",
+        cost: 0.42,
+      }),
+    })
+    expect(idleRes.status).toBe(200)
+
+    // Verify TaskRunRecord is visible in DetailView ([data-detail="runs"])
+    const runsSection = drawer.locator('[data-detail="runs"]')
+    await expect(runsSection).toBeVisible()
+    await expect(runsSection.locator(".kb-run-row")).toHaveCount(1)
+    await expect(runsSection).toContainText("claude-code")
+    await expect(runsSection).toContainText("claude-opus-5-6")
+    await expect(runsSection).toContainText("$0.42")
+    await expect(runsSection).toContainText("Completed")
+
+    // 5. Open MetricsDialog and verify KPIs & comparison row
+    await page.locator('[data-action="metrics"]').click()
+    const metricsDialog = page.locator('[data-metrics-dialog="true"]')
+    await expect(metricsDialog).toBeVisible()
+    await expect(metricsDialog.locator('[data-kpi="totalRuns"]')).toContainText("1")
+    await expect(metricsDialog.locator('[data-kpi="totalCost"]')).toContainText("$0.42")
+    const metricRow = metricsDialog.locator('[data-metric-row="claude-code::claude-opus-5-6"]')
+    await expect(metricRow).toBeVisible()
+    await expect(metricRow).toContainText("claude-code")
+    await expect(metricRow).toContainText("claude-opus-5-6")
+    await expect(metricRow).toContainText("$0.42")
+    await page.getByRole("dialog", { name: "Model & Harness Metrics" }).getByRole("button", { name: "Close" }).first().click()
+
+    // 6. Simple mode hides Metrics button and Run History, keeps Automations visible in ColumnsDialog
+    const modeSwitch = page.locator(".kb-mode-switch")
+    await modeSwitch.locator('[data-mode-option="simple"]').click()
+    await expect(page.locator('[data-action="metrics"]')).toHaveCount(0)
+    await expect(drawer.locator('[data-detail="runs"]')).toHaveCount(0)
+    await page.getByRole("button", { name: "Columns", exact: true }).click()
+    const simpleColsDialog = page.getByRole("dialog", { name: "Columns" })
+    const simpleAutos = simpleColsDialog.locator('[data-columns-automations="true"]')
+    await expect(simpleAutos).toBeVisible()
+    await expect(simpleAutos.locator('[data-action="preset-auto-agent"]')).toHaveCount(0)
+    await expect(simpleAutos.locator('[data-action="preset-auto-checklist"]')).toBeVisible()
+    await simpleColsDialog.getByRole("button", { name: "Close" }).first().click()
+
+    expect(consoleErrors).toEqual([])
+    expect(pageErrors).toEqual([])
+  } finally {
+    server.proc.kill("SIGTERM")
+    await new Promise((r) => setTimeout(r, 300))
+    await rm(configDir, { recursive: true, force: true }).catch(() => undefined)
+    await rm(dataDir, { recursive: true, force: true }).catch(() => undefined)
+    await rm(repo, { recursive: true, force: true }).catch(() => undefined)
+  }
+})

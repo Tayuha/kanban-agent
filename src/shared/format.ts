@@ -4,6 +4,18 @@ export function formatCost(value: number | undefined): string {
   return `$${value.toFixed(2)}`
 }
 
+export function formatDuration(ms: number | undefined): string {
+  if (ms === undefined || !Number.isFinite(ms) || ms <= 0) return "0ms"
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  const seconds = ms / 1000
+  if (seconds < 60) {
+    return `${seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)}s`
+  }
+  const minutes = Math.floor(seconds / 60)
+  const remainingSeconds = Math.round(seconds % 60)
+  return remainingSeconds > 0 ? `${minutes}m ${remainingSeconds}s` : `${minutes}m`
+}
+
 export function shortID(value: string | undefined): string {
   if (!value) return "—"
   return value.length > 8 ? value.slice(0, 8) : value

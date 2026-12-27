@@ -9,7 +9,7 @@ import {
   taskDirectory,
   taskTags,
 } from "../../shared/board.ts"
-import { baseName, daysInStage, formatCost, shortID, timeAgo } from "../../shared/format.ts"
+import { baseName, daysInStage, formatCost, formatDuration, shortID, timeAgo } from "../../shared/format.ts"
 import { safeExternalUrl } from "../../shared/handoff.ts"
 import { statusLabelKey } from "../../shared/select.ts"
 import { normalizeTodos } from "../../shared/todo.ts"
@@ -580,6 +580,39 @@ export function DetailView(props: DetailViewProps) {
             </Show>
 
             {renderChecklistSection(task())}
+
+            <Show when={(task().runs?.length ?? 0) > 0}>
+              <div class="kb-section" data-detail="runs">
+                <div class="kb-section-head">
+                  <span class="kb-section-title">{app.t("detail.runs")}</span>
+                  <span class="kb-section-detail">{task().runs!.length}</span>
+                </div>
+                <div class="kb-runs-list">
+                  <For each={[...(task().runs ?? [])].sort((a, b) => b.finishedAt - a.finishedAt)}>
+                    {(run) => (
+                      <div class="kb-run-row" data-run-id={run.id} data-outcome={run.outcome}>
+                        <div class="kb-run-badges">
+                          <Show when={run.harness}>
+                            <span class="kb-badge" data-badge="harness">{run.harness}</span>
+                          </Show>
+                          <Show when={run.model}>
+                            <span class="kb-badge kb-badge-model" data-badge="model">{run.model}</span>
+                          </Show>
+                          <Show when={!run.harness && !run.model}>
+                            <span class="kb-note">unknown</span>
+                          </Show>
+                        </div>
+                        <span class="kb-run-meta kb-mono">{formatDuration(run.durationMs)}</span>
+                        <span class="kb-run-meta kb-mono">{formatCost(run.cost)}</span>
+                        <span class="kb-badge kb-run-outcome" data-outcome={run.outcome}>
+                          {app.t(`detail.runs.outcome.${run.outcome}`)}
+                        </span>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </div>
+            </Show>
 
             <Show when={(live()?.subagents.length ?? 0) > 0}>
               <div class="kb-section">
