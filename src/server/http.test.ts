@@ -112,6 +112,13 @@ describe("HTTP + SSE server", () => {
       Cookie: cookiePair,
     })
     expect(authed.status).toBe(200)
+    const health = JSON.parse(authed.body) as Record<string, unknown>
+    expect(health.ok).toBe(true)
+    expect(health.url).toBe(server.url)
+    expect(health.port).toBe(server.port)
+    expect(health.pid).toBe(process.pid)
+    expect("token" in health).toBe(false)
+    expect(authed.body).not.toContain(server.token)
   })
 
   it("handles project registration, ETag conflict protection, agent events, and SSE broadcast", async () => {
@@ -220,7 +227,7 @@ describe("HTTP + SSE server", () => {
     sseAbort.abort()
   })
 
-  it("persists defaultKanbanMode and locale prefs via PUT /api/prefs", async () => {
+  it("persists defaultKanbanMode, locale, and tourCompleted prefs via PUT /api/prefs", async () => {
     const configDir = await makeTempDir("ka-cfg-")
     const dataDir = await makeTempDir("ka-data-")
     const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
@@ -230,31 +237,50 @@ describe("HTTP + SSE server", () => {
       "Content-Type": "application/json",
     }
 
+    const initialRes = await fetch(`${server.url}/api/prefs`, { headers: authHeaders })
+    const initial = (await initialRes.json()) as { tourCompleted: boolean }
+    expect(initial.tourCompleted).toBe(false)
+
     const putRes = await fetch(`${server.url}/api/prefs`, {
       method: "PUT",
       headers: authHeaders,
-      body: JSON.stringify({ defaultKanbanMode: "simple", locale: "pt-BR" }),
+      body: JSON.stringify({ defaultKanbanMode: "simple", locale: "pt-BR", tourCompleted: true }),
     })
     expect(putRes.status).toBe(200)
-    const updated = (await putRes.json()) as { defaultKanbanMode: string; locale: string }
+    const updated = (await putRes.json()) as {
+      defaultKanbanMode: string
+      locale: string
+      tourCompleted: boolean
+    }
     expect(updated.defaultKanbanMode).toBe("simple")
     expect(updated.locale).toBe("pt-BR")
+    expect(updated.tourCompleted).toBe(true)
 
     // Invalid values fall back to persisted valid values
     const badRes = await fetch(`${server.url}/api/prefs`, {
       method: "PUT",
       headers: authHeaders,
-      body: JSON.stringify({ defaultKanbanMode: "invalid", locale: "xx-YY" }),
+      body: JSON.stringify({ defaultKanbanMode: "invalid", locale: "xx-YY", tourCompleted: "yes" }),
     })
     expect(badRes.status).toBe(200)
-    const afterBad = (await badRes.json()) as { defaultKanbanMode: string; locale: string }
+    const afterBad = (await badRes.json()) as {
+      defaultKanbanMode: string
+      locale: string
+      tourCompleted: boolean
+    }
     expect(afterBad.defaultKanbanMode).toBe("simple")
     expect(afterBad.locale).toBe("pt-BR")
+    expect(afterBad.tourCompleted).toBe(true)
 
     const getRes = await fetch(`${server.url}/api/prefs`, { headers: authHeaders })
-    const fetched = (await getRes.json()) as { defaultKanbanMode: string; locale: string }
+    const fetched = (await getRes.json()) as {
+      defaultKanbanMode: string
+      locale: string
+      tourCompleted: boolean
+    }
     expect(fetched.defaultKanbanMode).toBe("simple")
     expect(fetched.locale).toBe("pt-BR")
+    expect(fetched.tourCompleted).toBe(true)
   })
 
   it("initializes engineering preset on POST /api/projects without overwriting existing boards", async () => {

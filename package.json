@@ -20,6 +20,7 @@
     "node": ">=22.0.0"
   },
   "scripts": {
+    "start": "npm run build && node dist/server/cli.js open",
     "dev:web": "vite",
     "dev:server": "npm run build:server && node dist/server/cli.js serve --no-open",
     "build:web": "vite build",

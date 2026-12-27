@@ -82,6 +82,7 @@ export function sanitizePrefs(raw: unknown, base: Prefs = DEFAULT_PREFS): Prefs 
     ? (input.locale as LocalePref)
     : base.locale
   const defaultKanbanMode = normalizeKanbanMode(input.defaultKanbanMode) ?? base.defaultKanbanMode
+  const tourCompleted = typeof input.tourCompleted === "boolean" ? input.tourCompleted : base.tourCompleted
   const notify = typeof input.notify === "boolean" ? input.notify : base.notify
   const defaultCategoryID =
     input.defaultCategoryID === null || input.defaultCategoryID === ""
@@ -140,6 +141,7 @@ export function sanitizePrefs(raw: unknown, base: Prefs = DEFAULT_PREFS): Prefs 
     theme,
     locale,
     defaultKanbanMode,
+    tourCompleted,
     notify,
     ...(defaultCategoryID ? { defaultCategoryID } : {}),
     initialPrompt,

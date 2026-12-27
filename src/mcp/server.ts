@@ -48,6 +48,12 @@ export type McpServerOptions = {
 
 export const MCP_TOOLS = [
   {
+    name: "get_server_status",
+    description:
+      "Check whether the local kanban-agent web server is running and return its URL, port, project count, and start command.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
     name: "list_projects",
     description: "List local projects registered in kanban-agent.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
@@ -194,6 +200,7 @@ async function callServer<T>(
   path: string,
   body?: unknown,
   extraHeaders?: Record<string, string>,
+  timeoutMs = 8000,
 ): Promise<{ ok: true; data: T } | { ok: false; offline: boolean; error: string }> {
   if (!info) return { ok: false, offline: true, error: "Server is not running." }
   try {
@@ -205,7 +212,7 @@ async function callServer<T>(
         ...extraHeaders,
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(timeoutMs),
     })
     const payload = (await res.json().catch(() => ({}))) as { error?: string }
     if (!res.ok) {
@@ -294,6 +301,42 @@ export class KanbanMcpHandler {
 
   async callTool(name: string, args: Record<string, unknown> = {}): Promise<unknown> {
     switch (name) {
+      case "get_server_status": {
+        const info = await this.runtimeInfo()
+        let running = false
+        let url: string | null = null
+        let port: number | null = null
+        if (info) {
+          const health = await callServer<{ ok?: boolean; url?: string; port?: number }>(
+            info,
+            "GET",
+            "/api/health",
+            undefined,
+            undefined,
+            1500,
+          )
+          if (health.ok && health.data.ok === true) {
+            running = true
+            url = typeof health.data.url === "string" ? health.data.url : info.url
+            port = typeof health.data.port === "number" ? health.data.port : info.port
+          }
+        }
+        let projectCount: number
+        if (running) {
+          const remote = await callServer<{ projects: RegisteredProject[] }>(info, "GET", "/api/projects")
+          projectCount = remote.ok ? remote.data.projects.length : (await this.loadRegistry()).listProjects().length
+        } else {
+          projectCount = (await this.loadRegistry()).listProjects().length
+        }
+        return {
+          running,
+          url,
+          port,
+          projectCount,
+          startCommand: "kanban-agent open",
+        }
+      }
+
       case "list_projects": {
         const projects = await this.getProjects()
         return { projects }

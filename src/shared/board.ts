@@ -41,6 +41,7 @@ export const DEFAULT_PREFS: Prefs = {
   theme: "system",
   locale: "auto",
   defaultKanbanMode: "full",
+  tourCompleted: false,
   notify: true,
   initialPrompt: "",
   defaultWorktreeMode: "branch",

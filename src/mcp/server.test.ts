@@ -88,7 +88,7 @@ describe("MCP stdio server", () => {
     expect((initRes?.result as { protocolVersion: string }).protocolVersion).toBe("2025-03-26")
 
     const listToolsRes = await waitFor(2)
-    expect((listToolsRes?.result as { tools: unknown[] }).tools).toHaveLength(8)
+    expect((listToolsRes?.result as { tools: unknown[] }).tools).toHaveLength(9)
 
     const createRes = await waitFor(4)
     const createdText = (createRes?.result as { content: [{ text: string }] }).content[0].text
@@ -188,5 +188,40 @@ describe("MCP stdio server", () => {
       taskId: fullCreated.task.id,
     })) as { changes: { files: unknown[] } | null }
     expect(fullDetail.changes).not.toBeNull()
+  })
+
+  it("reports server status without exposing the auth token", async () => {
+    const configDir = await makeTempDir("ka-mcp-status-cfg-")
+    const dataDir = await makeTempDir("ka-mcp-status-data-")
+    const projectDir = await makeTempDir("ka-mcp-status-proj-")
+
+    const handler = new KanbanMcpHandler({ configDir, dataDir })
+
+    // Offline before server starts
+    const offline = (await handler.callTool("get_server_status", {})) as Record<string, unknown>
+    expect(offline).toEqual({
+      running: false,
+      url: null,
+      port: null,
+      projectCount: 0,
+      startCommand: "kanban-agent open",
+    })
+    expect("token" in offline).toBe(false)
+
+    // Online after server starts with one project registered
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: true })
+    servers.push(server)
+    await server.registry.addProject(projectDir, { checkGit: isGitRepo })
+
+    const online = (await handler.callTool("get_server_status", {})) as Record<string, unknown>
+    expect(online).toEqual({
+      running: true,
+      url: server.url,
+      port: server.port,
+      projectCount: 1,
+      startCommand: "kanban-agent open",
+    })
+    expect("token" in online).toBe(false)
+    expect(JSON.stringify(online)).not.toContain(server.token)
   })
 })

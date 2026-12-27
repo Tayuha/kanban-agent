@@ -47,16 +47,58 @@ function openBrowser(url: string): void {
   const cmd =
     process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open"
   const args = process.platform === "win32" ? ["/c", "start", "", url] : [url]
-  execFile(cmd, args, () => {
+  const child = execFile(cmd, args, () => {
     // Ignore failures on headless machines.
   })
+  child.unref()
+}
+
+function parseProjectOptions(flags: Map<string, string | true>): {
+  kanbanMode?: KanbanMode
+  preset?: BoardPreset
+} {
+  const modeRaw = flagString(flags, "mode")
+  let kanbanMode: KanbanMode | undefined
+  if (modeRaw !== undefined) {
+    kanbanMode = normalizeKanbanMode(modeRaw)
+    if (!kanbanMode) throw new Error("--mode must be 'full' or 'simple'.")
+  }
+  const presetRaw = flagString(flags, "preset")
+  let preset: BoardPreset | undefined
+  if (presetRaw !== undefined) {
+    preset = normalizeBoardPreset(presetRaw)
+    if (!preset) throw new Error("--preset must be 'default' or 'engineering'.")
+  }
+  return { kanbanMode, preset }
+}
+
+async function applyInitialPreset(
+  registry: ProjectRegistry,
+  project: { root: string; kanbanMode?: KanbanMode; hasBoardFile: boolean },
+  preset: BoardPreset | undefined,
+): Promise<void> {
+  if (!preset || existsSync(join(project.root, BOARD_FILE))) return
+  const locale = resolveLocale(registry.getPrefs().locale)
+  const initialBoard: Board = {
+    ...defaultBoard(),
+    mode: project.kanbanMode,
+    categories: presetCategories(preset, locale),
+  }
+  const written = await writeBoardFile(
+    project.root,
+    JSON.stringify(initialBoard, null, 2) + "\n",
+    "board",
+  )
+  if (!written.ok) throw new Error(written.message)
+  project.hasBoardFile = true
 }
 
 function printHelp(): void {
   console.log(`kanban-agent — browser-based, agent-agnostic kanban board
 
 Usage:
-  kanban-agent serve [--port 4310] [--host 127.0.0.1] [--project <dir>] [--no-open]
+  kanban-agent open [--port 4310] [--host 127.0.0.1] [--project <dir>] [--mode <full|simple>] [--preset <default|engineering>] [--no-open]
+  kanban-agent serve [--port 4310] [--host 127.0.0.1] [--project <dir>] [--mode <full|simple>] [--preset <default|engineering>] [--no-open]
   kanban-agent mcp
   kanban-agent report --status <running|idle|none> [--task <id>] [--cwd <dir>] [--project <id>]
                       [--harness <name>] [--session <id>] [--title <str>] [--cost <num>] [--todos-json <json>]
@@ -78,10 +120,12 @@ async function cmdServe(flags: Map<string, string | true>): Promise<void> {
   const host = flagString(flags, "host") ?? "127.0.0.1"
   const projectDir = flagString(flags, "project")
   const noOpen = flags.has("no-open")
+  const { kanbanMode, preset } = parseProjectOptions(flags)
 
   const server = await startKanbanServer({ host, port })
   if (projectDir) {
-    const added = await server.registry.addProject(resolve(projectDir), { checkGit: isGitRepo })
+    const added = await server.registry.addProject(resolve(projectDir), { kanbanMode, checkGit: isGitRepo })
+    await applyInitialPreset(server.registry, added.project, preset)
     console.error(`Registered project: ${added.project.name} (${added.project.id}) -> ${added.project.root}`)
   }
 
@@ -98,6 +142,64 @@ async function cmdServe(flags: Map<string, string | true>): Promise<void> {
   }
   process.once("SIGINT", () => void shutdown())
   process.once("SIGTERM", () => void shutdown())
+}
+
+async function isServerReachable(url: string, token: string): Promise<boolean> {
+  try {
+    const res = await fetch(`${url}/api/health`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(1500),
+    })
+    if (!res.ok) return false
+    const payload = (await res.json().catch(() => null)) as { ok?: unknown } | null
+    return payload?.ok === true
+  } catch {
+    return false
+  }
+}
+
+async function cmdOpen(flags: Map<string, string | true>): Promise<void> {
+  const projectDir = flagString(flags, "project")
+  const noOpen = flags.has("no-open")
+  const { kanbanMode, preset } = parseProjectOptions(flags)
+
+  const info = await readServerInfo(resolveConfigDir())
+  if (info && (await isServerReachable(info.url, info.token))) {
+    if (projectDir) {
+      const res = await fetch(`${info.url}/api/projects`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${info.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          path: resolve(projectDir),
+          ...(kanbanMode ? { kanbanMode } : {}),
+          ...(preset ? { preset } : {}),
+        }),
+      })
+      const payload = (await res.json().catch(() => ({}))) as {
+        error?: string
+        project?: { name: string; id: string; root: string }
+      }
+      if (!res.ok) {
+        throw new Error(payload.error || `HTTP ${res.status}`)
+      }
+      if (payload.project) {
+        console.error(
+          `Registered project: ${payload.project.name} (${payload.project.id}) -> ${payload.project.root}`,
+        )
+      }
+    }
+
+    const authUrl = `${info.url}/?token=${encodeURIComponent(info.token)}`
+    console.log(`kanban-agent is already running on ${info.url}`)
+    console.log(`Open in browser: ${authUrl}`)
+    if (!noOpen) openBrowser(authUrl)
+    return
+  }
+
+  await cmdServe(flags)
 }
 
 async function cmdReport(flags: Map<string, string | true>): Promise<void> {
@@ -158,38 +260,13 @@ async function cmdProjects(sub: string | undefined, rest: string[], flags: Map<s
     if (!dir) {
       throw new Error("Usage: kanban-agent projects add <dir> [--name <name>] [--mode <full|simple>] [--preset <default|engineering>]")
     }
-    const modeRaw = flagString(flags, "mode")
-    let kanbanMode: KanbanMode | undefined
-    if (modeRaw !== undefined) {
-      kanbanMode = normalizeKanbanMode(modeRaw)
-      if (!kanbanMode) throw new Error("--mode must be 'full' or 'simple'.")
-    }
-    const presetRaw = flagString(flags, "preset")
-    let preset: BoardPreset | undefined
-    if (presetRaw !== undefined) {
-      preset = normalizeBoardPreset(presetRaw)
-      if (!preset) throw new Error("--preset must be 'default' or 'engineering'.")
-    }
+    const { kanbanMode, preset } = parseProjectOptions(flags)
     const added = await registry.addProject(dir, {
       name: flagString(flags, "name"),
       kanbanMode,
       checkGit: isGitRepo,
     })
-    if (preset && !existsSync(join(added.project.root, BOARD_FILE))) {
-      const locale = resolveLocale(registry.getPrefs().locale)
-      const initialBoard: Board = {
-        ...defaultBoard(),
-        mode: added.project.kanbanMode,
-        categories: presetCategories(preset, locale),
-      }
-      const written = await writeBoardFile(
-        added.project.root,
-        JSON.stringify(initialBoard, null, 2) + "\n",
-        "board",
-      )
-      if (!written.ok) throw new Error(written.message)
-      added.project.hasBoardFile = true
-    }
+    await applyInitialPreset(registry, added.project, preset)
     console.log(JSON.stringify(added, null, 2))
     return
   }
@@ -256,6 +333,9 @@ async function main(): Promise<void> {
     return
   }
   switch (command) {
+    case "open":
+      await cmdOpen(flags)
+      return
     case "serve":
       await cmdServe(flags)
       return

@@ -98,6 +98,7 @@ export type Prefs = {
   theme: ThemeMode
   locale: LocalePref
   defaultKanbanMode: KanbanMode
+  tourCompleted: boolean
   notify: boolean
   defaultCategoryID?: string
   initialPrompt: string

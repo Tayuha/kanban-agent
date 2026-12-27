@@ -187,6 +187,8 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
   const staticDir = resolve(options.staticDir ?? defaultStaticDir())
   const registry = new ProjectRegistry({ configDir: options.configDir, dataDir: options.dataDir })
   await registry.load()
+  let boundPort = 0
+  let boundUrl = `http://${host}`
 
   const sseClients = new Set<ServerResponse>()
   const broadcast = (event: string, data: unknown) => {
@@ -273,6 +275,9 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
       sendJson(res, 200, {
         ok: true,
         version: VERSION,
+        url: boundUrl,
+        port: boundPort,
+        pid: process.pid,
         configDir: registry.configDir,
         dataDir: registry.dataDir,
       })
@@ -705,9 +710,10 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
   if (!address || typeof address === "string") {
     throw new Error("Could not determine bound server port.")
   }
-  const boundPort = address.port
-  const url = `http://${host}:${boundPort}`
-  const authUrl = `${url}/?token=${encodeURIComponent(token)}`
+  boundPort = address.port
+  boundUrl = `http://${host}:${boundPort}`
+  const url = boundUrl
+  const authUrl = `${boundUrl}/?token=${encodeURIComponent(token)}`
 
   if (options.writeRuntimeFile !== false) {
     await writeServerInfo(registry.configDir, {
