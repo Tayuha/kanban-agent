@@ -15,6 +15,7 @@ type ArchiveViewProps = {
 export function ArchiveView(props: ArchiveViewProps) {
   const app = useApp()
   const board = () => app.board(props.projectID)
+  const isSimple = () => app.kanbanMode(props.projectID) === "simple"
   const tasks = () => visibleArchive(board(), props.projectID, props.query, props.tagIDs)
   const locationOf = (task: Task) =>
     task.directory ?? (hasManagedWorktree(task) ? task.worktreePath : undefined)
@@ -59,7 +60,9 @@ export function ArchiveView(props: ArchiveViewProps) {
                   {locationOf(task) ? baseName(locationOf(task)!) : task.projectName} ·{" "}
                   {app.t("archive.archivedAt", { time: timeAgo(task.archivedAt ?? task.updatedAt) })}
                 </span>
-                <span class="kb-archive-meta kb-mono">{task.branch}</span>
+                <Show when={!isSimple() && task.branch}>
+                  <span class="kb-archive-meta kb-mono">{task.branch}</span>
+                </Show>
                 <Show when={taskTags(board(), task).length > 0}>
                   <div class="kb-card-tags">
                     <For each={taskTags(board(), task)}>

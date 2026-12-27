@@ -12,7 +12,8 @@ import {
 } from "../../shared/board.ts"
 import { baseName, formatCost } from "../../shared/format.ts"
 import { statusLabelKey, visibleTasks } from "../../shared/select.ts"
-import type { Board, LiveTask, Task, TaskStatus } from "../../shared/types.ts"
+import { normalizeTodos } from "../../shared/todo.ts"
+import type { Board, LiveTask, Task, TaskStatus, TodoSummary } from "../../shared/types.ts"
 import { useApp } from "../context.tsx"
 import { Icon } from "../ui/icons.tsx"
 import { Button, Menu } from "../ui/primitives.tsx"
@@ -35,6 +36,7 @@ export function BoardView(props: BoardViewProps) {
   const board = () => app.board(props.projectID)
   const prefs = () => app.prefs()
   const compact = () => prefs().density === "compact"
+  const isSimple = () => app.kanbanMode(props.projectID) === "simple"
   const [dragging, setDragging] = createSignal<string | undefined>()
   const [over, setOver] = createSignal<string | undefined>()
 
@@ -62,7 +64,7 @@ export function BoardView(props: BoardViewProps) {
   }
   const emptyBody = () => {
     if (props.query.trim() || props.tagIDs.length > 0) return undefined
-    return app.t("board.empty.body")
+    return isSimple() ? app.t("board.empty.body.simple") : app.t("board.empty.body")
   }
 
   const drop = (event: DragEvent, categoryID: string, index?: number) => {
@@ -235,12 +237,24 @@ export function BoardView(props: BoardViewProps) {
                   <For each={tasks()}>
                     {(task) => {
                       const live = () => liveOf(task)
+                      const status = (): TaskStatus => live()?.status ?? "none"
                       const harnessLabel = () => live()?.harness ?? task.harness
+                      const cardTodos = (): TodoSummary | undefined => {
+                        const manual = normalizeTodos(task.manualTodos)
+                        const liveTodos = live()?.todos && live()!.todos!.total > 0 ? live()!.todos : undefined
+                        if (isSimple()) return manual ?? liveTodos
+                        return liveTodos ?? manual
+                      }
+                      const showFoot = () =>
+                        !isSimple() ||
+                        Boolean(cardTodos() && cardTodos()!.total > 0) ||
+                        status() !== "none" ||
+                        (live()?.runningSubagents ?? 0) > 0
                       return (
                         <div
                           class="kb-card"
                           style={{ "--kb-accent": colorOf(task) }}
-                          title={compact() ? `${task.title}\n${task.branch}` : undefined}
+                          title={compact() ? (isSimple() || !task.branch ? task.title : `${task.title}\n${task.branch}`) : undefined}
                           draggable={true}
                           data-task-id={task.id}
                           data-selected={props.selectedID === task.id ? "true" : undefined}
@@ -266,14 +280,16 @@ export function BoardView(props: BoardViewProps) {
                           onClick={() => props.onSelect(task.id)}
                           onDblClick={() => {
                             props.onSelect(task.id)
-                            void app.runHandoff(task)
+                            if (isSimple()) props.onOpenDetail(task)
+                            else void app.runHandoff(task)
                           }}
                           onKeyDown={(event) => {
                             if (event.target !== event.currentTarget) return
                             if (event.key === "Enter") {
                               event.preventDefault()
                               props.onSelect(task.id)
-                              void app.runHandoff(task)
+                              if (isSimple()) props.onOpenDetail(task)
+                              else void app.runHandoff(task)
                             }
                             if (event.key === " ") {
                               event.preventDefault()
@@ -281,12 +297,14 @@ export function BoardView(props: BoardViewProps) {
                             }
                           }}
                         >
-                          <span class="kb-card-status">
-                            <StatusDot
-                              status={live()?.status ?? ("none" as TaskStatus)}
-                              label={app.t(statusLabelKey(live()?.status ?? "none"))}
-                            />
-                          </span>
+                          <Show when={!isSimple() || status() !== "none"}>
+                            <span class="kb-card-status">
+                              <StatusDot
+                                status={status()}
+                                label={app.t(statusLabelKey(status()))}
+                              />
+                            </span>
+                          </Show>
                           <div class="kb-card-head">
                             <span class="kb-card-title">{task.title}</span>
                             <span
@@ -298,10 +316,16 @@ export function BoardView(props: BoardViewProps) {
                               <Menu
                                 label={task.title}
                                 items={[
-                                  { label: app.t("action.copyCommand"), icon: "terminal", onSelect: () => void app.copyCommand(task) },
-                                  { label: app.t("action.openEditor"), icon: "external", onSelect: () => app.openEditor(task) },
-                                  ...(task.prompt ? [{ label: app.t("action.copyPrompt"), icon: "prompt" as const, onSelect: () => void app.copyPrompt(task) }] : []),
-                                  { type: "separator" },
+                                  ...(isSimple()
+                                    ? []
+                                    : [
+                                        { label: app.t("action.copyCommand"), icon: "terminal" as const, onSelect: () => void app.copyCommand(task) },
+                                        { label: app.t("action.openEditor"), icon: "external" as const, onSelect: () => app.openEditor(task) },
+                                        ...(task.prompt
+                                          ? [{ label: app.t("action.copyPrompt"), icon: "prompt" as const, onSelect: () => void app.copyPrompt(task) }]
+                                          : []),
+                                        { type: "separator" as const },
+                                      ]),
                                   { label: app.t("view.detail"), icon: "expand", onSelect: () => props.onOpenDetail(task) },
                                   { label: app.t("action.edit"), icon: "edit", onSelect: () => props.onEdit(task) },
                                   { label: app.t("action.archive"), icon: "archive", onSelect: () => void app.archiveTask(task) },
@@ -339,17 +363,19 @@ export function BoardView(props: BoardViewProps) {
                             </div>
                           </Show>
 
-                          <div class="kb-card-line">
-                            <Icon name="branch" size="small" />
-                            <span class="kb-card-branch" title={task.branch}>
-                              {task.branch}
-                            </span>
-                            <Show when={task.worktreeMode === "detached"}>
-                              <span class="kb-badge">{app.t("card.detached")}</span>
-                            </Show>
-                          </div>
+                          <Show when={!isSimple() && task.branch}>
+                            <div class="kb-card-line">
+                              <Icon name="branch" size="small" />
+                              <span class="kb-card-branch" title={task.branch}>
+                                {task.branch}
+                              </span>
+                              <Show when={task.worktreeMode === "detached"}>
+                                <span class="kb-badge">{app.t("card.detached")}</span>
+                              </Show>
+                            </div>
+                          </Show>
 
-                          <Show when={hasManagedWorktree(task)}>
+                          <Show when={!isSimple() && hasManagedWorktree(task)}>
                             <div class="kb-card-line">
                               <Icon name="worktree" size="small" />
                               <span title={task.worktreePath}>{baseName(task.worktreePath)}</span>
@@ -363,27 +389,33 @@ export function BoardView(props: BoardViewProps) {
                             </div>
                           </Show>
 
-                          <div class="kb-card-foot">
-                            <StatusDot
-                              status={live()?.status ?? ("none" as TaskStatus)}
-                              label={app.t(statusLabelKey(live()?.status ?? "none"))}
-                            />
-                            <Show when={harnessLabel()}>
-                              <span class="kb-badge">{harnessLabel()}</span>
-                            </Show>
-                            <Show when={live()?.todos && live()!.todos!.total > 0}>
-                              <Progress todos={live()!.todos} />
-                            </Show>
-                            <Show when={(live()?.runningSubagents ?? 0) > 0}>
-                              <span class="kb-tone-warning">
-                                {app.t("card.runningSubagents", { count: live()!.runningSubagents })}
-                              </span>
-                            </Show>
-                            <span class="kb-foot-grow" />
-                            <Show when={(live()?.cost ?? 0) > 0}>
-                              <span>{formatCost(live()!.cost)}</span>
-                            </Show>
-                          </div>
+                          <Show when={showFoot()}>
+                            <div class="kb-card-foot">
+                              <Show when={!isSimple() || status() !== "none"}>
+                                <StatusDot
+                                  status={status()}
+                                  label={app.t(statusLabelKey(status()))}
+                                />
+                              </Show>
+                              <Show when={!isSimple() && harnessLabel()}>
+                                <span class="kb-badge">{harnessLabel()}</span>
+                              </Show>
+                              <Show when={cardTodos() && cardTodos()!.total > 0}>
+                                <Progress todos={cardTodos()} />
+                              </Show>
+                              <Show when={(live()?.runningSubagents ?? 0) > 0}>
+                                <span class="kb-tone-warning">
+                                  {app.t("card.runningSubagents", { count: live()!.runningSubagents })}
+                                </span>
+                              </Show>
+                              <Show when={!isSimple()}>
+                                <span class="kb-foot-grow" />
+                                <Show when={(live()?.cost ?? 0) > 0}>
+                                  <span>{formatCost(live()!.cost)}</span>
+                                </Show>
+                              </Show>
+                            </div>
+                          </Show>
                         </div>
                       )
                     }}

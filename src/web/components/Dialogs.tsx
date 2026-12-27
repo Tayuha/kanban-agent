@@ -3,6 +3,7 @@ import {
   DEFAULT_CATEGORIES,
   addCategory,
   addTag,
+  applyBoardPreset,
   categories,
   deleteCategory,
   deleteTag,
@@ -15,7 +16,7 @@ import {
   validateBranch,
 } from "../../shared/board.ts"
 import { safeExternalUrl } from "../../shared/handoff.ts"
-import type { Task, WorktreeMode } from "../../shared/types.ts"
+import type { Task, TodoItem, WorktreeMode } from "../../shared/types.ts"
 import type { BranchList } from "../api-client.ts"
 import { useApp } from "../context.tsx"
 import { Button, Dialog, Select, Switch, TextInput } from "../ui/primitives.tsx"
@@ -56,7 +57,9 @@ export function TaskDialog(props: {
   const [notes, setNotes] = createSignal(props.task?.notes ?? "")
   const [prompt, setPrompt] = createSignal(props.task?.prompt ?? app.prefs().initialPrompt)
   const [tagIDs, setTagIDs] = createSignal<string[]>(props.task?.tagIDs ? [...props.task.tagIDs] : [])
-  const [makeWorktree, setMakeWorktree] = createSignal(!editing())
+  const [manualTodos, setManualTodos] = createSignal<TodoItem[]>(props.task?.manualTodos ? [...props.task.manualTodos] : [])
+  const [newTodo, setNewTodo] = createSignal("")
+  const [makeWorktree, setMakeWorktree] = createSignal(!editing() && app.kanbanMode(initialProjectID) !== "simple")
   const [worktreeMode, setWorktreeMode] = createSignal<WorktreeMode>(app.prefs().defaultWorktreeMode)
   const [attachExisting, setAttachExisting] = createSignal(false)
   const [branches, setBranches] = createSignal<BranchList>({ isRepo: false, branches: [] })
@@ -65,14 +68,33 @@ export function TaskDialog(props: {
   const [error, setError] = createSignal<string | undefined>()
   let branchRequest = 0
 
+  const isSimple = () => app.kanbanMode(projectID()) === "simple"
   const project = () => app.projects().find((row) => row.id === projectID())
   const currentBranch = () => branch().trim() || suggested
 
+  const addChecklistItem = () => {
+    const content = newTodo().trim()
+    if (!content) return
+    setManualTodos((items) => [...items, { content, status: "pending", completed: false }])
+    setNewTodo("")
+  }
+
+  const removeChecklistItem = (index: number) => {
+    setManualTodos((items) => items.filter((_, i) => i !== index))
+  }
+
   createEffect(
-    on(projectID, () => {
+    on([projectID, isSimple], () => {
       const row = project()
       if (!row || editing()) return
       const token = ++branchRequest
+      if (isSimple()) {
+        setChecking(false)
+        setBranches({ isRepo: false, branches: [] })
+        setMakeWorktree(false)
+        setAttachExisting(false)
+        return
+      }
       setChecking(true)
       setBase("")
       void app
@@ -114,11 +136,15 @@ export function TaskDialog(props: {
     if (!categories(boardFor(projectID()), projectID()).some((category) => category.id === categoryID())) {
       return app.t("task.validation.category")
     }
-    if (!title().trim() && !branch().trim()) return app.t("task.validation.title")
-    if (!editing()) {
-      const value = currentBranch()
-      if (validateBranch(value)) return app.t("task.validation.branch")
-      if (hasBranch(boardFor(projectID()), projectID(), value)) return app.t("task.validation.duplicate")
+    if (isSimple()) {
+      if (!title().trim()) return app.t("task.validation.title")
+    } else {
+      if (!title().trim() && !branch().trim()) return app.t("task.validation.title")
+      if (!editing()) {
+        const value = currentBranch()
+        if (validateBranch(value)) return app.t("task.validation.branch")
+        if (hasBranch(boardFor(projectID()), projectID(), value)) return app.t("task.validation.duplicate")
+      }
     }
     if (externalUrl().trim() && !safeExternalUrl(externalUrl())) {
       return app.t("task.validation.url")
@@ -139,8 +165,12 @@ export function TaskDialog(props: {
       await app.updateTask(props.task!, {
         title: title().trim(),
         notes: notes().trim(),
-        prompt: prompt().trim(),
-        harness: harness().trim(),
+        ...(isSimple()
+          ? {}
+          : {
+              prompt: prompt().trim(),
+              harness: harness().trim(),
+            }),
         externalUrl: externalUrl().trim(),
         categoryID: categoryID(),
         tagIDs: tagIDs(),
@@ -151,21 +181,37 @@ export function TaskDialog(props: {
 
     setBusy(true)
     try {
-      await app.createTask({
-        projectID: projectID(),
-        title: title().trim(),
-        branch: currentBranch(),
-        baseBranch: base().trim() || undefined,
-        categoryID: categoryID(),
-        tagIDs: tagIDs(),
-        notes: notes().trim() || undefined,
-        prompt: prompt().trim() || undefined,
-        harness: harness().trim() || undefined,
-        externalUrl: externalUrl().trim() || undefined,
-        makeWorktree: branches().isRepo && makeWorktree(),
-        worktreeMode: worktreeMode(),
-        attachExisting: attachExisting(),
-      })
+      if (isSimple()) {
+        await app.createTask({
+          projectID: projectID(),
+          title: title().trim(),
+          branch: "",
+          categoryID: categoryID(),
+          tagIDs: tagIDs(),
+          notes: notes().trim() || undefined,
+          externalUrl: externalUrl().trim() || undefined,
+          manualTodos: manualTodos().length > 0 ? manualTodos() : undefined,
+          makeWorktree: false,
+          worktreeMode: worktreeMode(),
+          attachExisting: false,
+        })
+      } else {
+        await app.createTask({
+          projectID: projectID(),
+          title: title().trim(),
+          branch: currentBranch(),
+          baseBranch: base().trim() || undefined,
+          categoryID: categoryID(),
+          tagIDs: tagIDs(),
+          notes: notes().trim() || undefined,
+          prompt: prompt().trim() || undefined,
+          harness: harness().trim() || undefined,
+          externalUrl: externalUrl().trim() || undefined,
+          makeWorktree: branches().isRepo && makeWorktree(),
+          worktreeMode: worktreeMode(),
+          attachExisting: attachExisting(),
+        })
+      }
       props.onClose()
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : app.t("task.error.create"))
@@ -177,7 +223,15 @@ export function TaskDialog(props: {
   return (
     <Dialog
       title={editing() ? app.t("task.edit.title") : app.t("task.new.title")}
-      description={editing() ? app.t("task.edit.description") : app.t("task.new.description")}
+      description={
+        editing()
+          ? isSimple()
+            ? app.t("task.edit.description.simple")
+            : app.t("task.edit.description")
+          : isSimple()
+            ? app.t("task.new.description.simple")
+            : app.t("task.new.description")
+      }
       size="large"
       onClose={props.onClose}
       footer={
@@ -196,7 +250,9 @@ export function TaskDialog(props: {
           <TextInput
             label={app.t("task.field.title")}
             value={title()}
-            placeholder={app.t("task.field.title.placeholder")}
+            placeholder={
+              isSimple() ? app.t("task.field.title.placeholder.simple") : app.t("task.field.title.placeholder")
+            }
             onInput={setTitle}
             onSubmit={() => void submit()}
             size="large"
@@ -215,77 +271,93 @@ export function TaskDialog(props: {
             />
           </Field>
 
-          <Field
-            label={app.t("task.field.branch")}
-            hint={
-              branches().isRepo
-                ? branch().trim()
-                  ? undefined
-                  : app.t("task.generate.branch")
-                : app.t("task.worktree.unavailable")
-            }
-          >
-            <div class="kb-field-row">
-              <TextInput
-                label={app.t("task.field.branch")}
-                value={branch()}
-                placeholder={suggested}
-                onInput={setBranch}
-              />
-              <Button variant="neutral" size="small" onClick={() => setBranch(generateBranch())}>
-                {app.t("task.field.branch.generate")}
-              </Button>
-            </div>
-          </Field>
+          <Show when={!isSimple()}>
+            <Field
+              label={app.t("task.field.branch")}
+              hint={
+                branches().isRepo
+                  ? branch().trim()
+                    ? undefined
+                    : app.t("task.generate.branch")
+                  : app.t("task.worktree.unavailable")
+              }
+            >
+              <div class="kb-field-row">
+                <TextInput
+                  label={app.t("task.field.branch")}
+                  value={branch()}
+                  placeholder={suggested}
+                  onInput={setBranch}
+                />
+                <Button variant="neutral" size="small" onClick={() => setBranch(generateBranch())}>
+                  {app.t("task.field.branch.generate")}
+                </Button>
+              </div>
+            </Field>
 
-          <Show when={makeWorktree() && branches().isRepo}>
-            <div class="kb-two-col">
-              <Field label={app.t("task.worktree.mode")}>
-                <Select
-                  label={app.t("task.worktree.mode")}
-                  options={[
-                    { value: "branch" as WorktreeMode, label: app.t("task.worktree.mode.branch") },
-                    { value: "detached" as WorktreeMode, label: app.t("task.worktree.mode.detached") },
-                  ]}
-                  value={worktreeMode()}
-                  onChange={setWorktreeMode}
-                  disabled={busy()}
-                />
-              </Field>
-              <Field label={app.t("task.field.base")}>
-                <Select
-                  label={app.t("task.field.base")}
-                  options={[
-                    { value: DEFAULT_BASE, label: app.t("task.field.base.auto") },
-                    ...branches().branches.map((value) => ({ value, label: value })),
-                  ]}
-                  value={base().trim() || DEFAULT_BASE}
-                  onChange={(value) => setBase(value === DEFAULT_BASE ? "" : value)}
-                  disabled={busy()}
-                />
-              </Field>
-            </div>
+            <Show when={makeWorktree() && branches().isRepo}>
+              <div class="kb-two-col">
+                <Field label={app.t("task.worktree.mode")}>
+                  <Select
+                    label={app.t("task.worktree.mode")}
+                    options={[
+                      { value: "branch" as WorktreeMode, label: app.t("task.worktree.mode.branch") },
+                      { value: "detached" as WorktreeMode, label: app.t("task.worktree.mode.detached") },
+                    ]}
+                    value={worktreeMode()}
+                    onChange={setWorktreeMode}
+                    disabled={busy()}
+                  />
+                </Field>
+                <Field label={app.t("task.field.base")}>
+                  <Select
+                    label={app.t("task.field.base")}
+                    options={[
+                      { value: DEFAULT_BASE, label: app.t("task.field.base.auto") },
+                      ...branches().branches.map((value) => ({ value, label: value })),
+                    ]}
+                    value={base().trim() || DEFAULT_BASE}
+                    onChange={(value) => setBase(value === DEFAULT_BASE ? "" : value)}
+                    disabled={busy()}
+                  />
+                </Field>
+              </div>
+            </Show>
           </Show>
         </Show>
 
-        <div class="kb-two-col">
-          <Field label={app.t("task.field.category")}>
-            <Select
-              label={app.t("task.field.category")}
-              options={categories(boardFor(projectID()), projectID()).map((c) => ({ value: c.id, label: c.name }))}
-              value={categoryID()}
-              onChange={setCategoryID}
-            />
-          </Field>
-          <Field label={app.t("task.field.harness")}>
-            <TextInput
-              label={app.t("task.field.harness")}
-              value={harness()}
-              placeholder={app.t("task.field.harness.placeholder")}
-              onInput={setHarness}
-            />
-          </Field>
-        </div>
+        <Show
+          when={!isSimple()}
+          fallback={
+            <Field label={app.t("task.field.category")}>
+              <Select
+                label={app.t("task.field.category")}
+                options={categories(boardFor(projectID()), projectID()).map((c) => ({ value: c.id, label: c.name }))}
+                value={categoryID()}
+                onChange={setCategoryID}
+              />
+            </Field>
+          }
+        >
+          <div class="kb-two-col">
+            <Field label={app.t("task.field.category")}>
+              <Select
+                label={app.t("task.field.category")}
+                options={categories(boardFor(projectID()), projectID()).map((c) => ({ value: c.id, label: c.name }))}
+                value={categoryID()}
+                onChange={setCategoryID}
+              />
+            </Field>
+            <Field label={app.t("task.field.harness")}>
+              <TextInput
+                label={app.t("task.field.harness")}
+                value={harness()}
+                placeholder={app.t("task.field.harness.placeholder")}
+                onInput={setHarness}
+              />
+            </Field>
+          </div>
+        </Show>
 
         <Field label={app.t("task.field.tags")}>
           <div class="kb-tag-picker">
@@ -312,27 +384,70 @@ export function TaskDialog(props: {
           </div>
         </Field>
 
-        <Show when={editing()}>
+        <Show when={editing() && !isSimple()}>
           <Field label={app.t("task.field.branch")} hint={app.t("task.branchLocked")}>
             <span class="kb-mono">{props.task?.branch}</span>
           </Field>
         </Show>
 
-        <Field label={app.t("task.field.prompt")}>
-          <textarea
-            class="kb-textarea"
-            aria-label={app.t("task.field.prompt")}
-            placeholder={app.t("task.field.prompt.placeholder")}
-            value={prompt()}
-            onInput={(event) => setPrompt(event.currentTarget.value)}
-          />
-        </Field>
+        <Show when={!editing() && isSimple()}>
+          <Field label={app.t("task.field.checklist")}>
+            <Show when={manualTodos().length > 0}>
+              <div class="kb-list">
+                <For each={manualTodos()}>
+                  {(item, index) => (
+                    <div class="kb-row kb-todo">
+                      <span class="kb-row-icon" aria-hidden="true">○</span>
+                      <span class="kb-row-main" title={item.content}>
+                        {item.content}
+                      </span>
+                      <button
+                        type="button"
+                        class="kb-icon-button"
+                        aria-label={app.t("action.remove")}
+                        onClick={() => removeChecklistItem(index())}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+            <div class="kb-field-row">
+              <TextInput
+                label={app.t("task.field.checklist")}
+                value={newTodo()}
+                placeholder={app.t("task.field.checklist.placeholder")}
+                onInput={setNewTodo}
+                onSubmit={addChecklistItem}
+              />
+              <Button variant="neutral" size="small" onClick={addChecklistItem}>
+                {app.t("task.field.checklist.add")}
+              </Button>
+            </div>
+          </Field>
+        </Show>
+
+        <Show when={!isSimple()}>
+          <Field label={app.t("task.field.prompt")}>
+            <textarea
+              class="kb-textarea"
+              aria-label={app.t("task.field.prompt")}
+              placeholder={app.t("task.field.prompt.placeholder")}
+              value={prompt()}
+              onInput={(event) => setPrompt(event.currentTarget.value)}
+            />
+          </Field>
+        </Show>
 
         <Field label={app.t("task.field.notes")}>
           <textarea
             class="kb-textarea"
             aria-label={app.t("task.field.notes")}
-            placeholder={app.t("task.field.notes.placeholder")}
+            placeholder={
+              isSimple() ? app.t("task.field.notes.placeholder.simple") : app.t("task.field.notes.placeholder")
+            }
             value={notes()}
             onInput={(event) => setNotes(event.currentTarget.value)}
           />
@@ -343,12 +458,14 @@ export function TaskDialog(props: {
             label={app.t("task.field.url")}
             type="url"
             value={externalUrl()}
-            placeholder={app.t("task.field.url.placeholder")}
+            placeholder={
+              isSimple() ? app.t("task.field.url.placeholder.simple") : app.t("task.field.url.placeholder")
+            }
             onInput={setExternalUrl}
           />
         </Field>
 
-        <Show when={!editing()}>
+        <Show when={!editing() && !isSimple()}>
           <SwitchRow label={app.t("task.worktree")} description={app.t("task.worktree.description")}>
             <Switch
               label={app.t("task.worktree")}
@@ -400,6 +517,22 @@ export function ColumnsDialog(props: { projectID: string; projectName?: string; 
       danger: true,
     })
     if (ok) save(deleteCategory(board(), props.projectID, id))
+  }
+
+  const applyEngineering = async () => {
+    const ok = await app.confirm({
+      title: app.t("columns.applyPreset.confirm.title"),
+      description: app.t("columns.applyPreset.confirm.body"),
+      confirmLabel: app.t("action.save"),
+    })
+    if (!ok) return
+    const saved = await app.saveBoard(
+      props.projectID,
+      applyBoardPreset(board(), props.projectID, "engineering", app.locale()),
+    )
+    if (saved) {
+      app.toast("success", app.t("toast.presetApplied", { preset: app.t("preset.engineering") }))
+    }
   }
 
   return (
@@ -472,9 +605,12 @@ export function ColumnsDialog(props: { projectID: string; projectName?: string; 
             </div>
           )}
         </Index>
-        <div>
+        <div class="kb-field-row">
           <Button variant="neutral" size="small" icon="plus" onClick={() => save(addCategory(board(), props.projectID, "New column"))}>
             {app.t("columns.add")}
+          </Button>
+          <Button variant="ghost" size="small" icon="sliders" onClick={() => void applyEngineering()}>
+            {app.t("columns.applyEngineeringPreset")}
           </Button>
         </div>
       </div>
