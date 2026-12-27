@@ -298,6 +298,15 @@ export function DetailView(props: DetailViewProps) {
             <Button variant={isSimple() && !externalUrl() ? "neutral" : "ghost"} size="small" icon="edit" onClick={() => props.onEdit(task())}>
               {app.t("action.edit")}
             </Button>
+            <Button
+              variant="ghost"
+              size="small"
+              icon="copy"
+              data-action="save-template"
+              onClick={() => void app.saveTaskTemplate(task())}
+            >
+              {app.t("template.saveFromTask")}
+            </Button>
             <Button variant="ghost" size="small" icon="archive" onClick={() => props.onArchive(task())}>
               {app.t("action.archive")}
             </Button>

@@ -384,6 +384,7 @@ export function BoardView(props: BoardViewProps) {
                                       ]),
                                   { label: app.t("view.detail"), icon: "expand", onSelect: () => props.onOpenDetail(task) },
                                   { label: app.t("action.edit"), icon: "edit", onSelect: () => props.onEdit(task) },
+                                  { label: app.t("template.saveFromTask"), icon: "copy", onSelect: () => void app.saveTaskTemplate(task) },
                                   { label: app.t("action.archive"), icon: "archive", onSelect: () => void app.archiveTask(task) },
                                   { type: "separator" },
                                   { label: app.t("action.delete"), icon: "trash", danger: true, onSelect: () => void removeTask(task) },

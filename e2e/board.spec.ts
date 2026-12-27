@@ -249,6 +249,7 @@ test("full browser workflow: project register, real worktree, move, SSE live age
   }
 })
 
+
 test("simplified architecture & engineering v1.1: non-Git folders, PT-BR, NBR 16636-2 preset, stage checklists, revision, dueDate, lossless mode switch, ColumnsDialog preset", async ({
   page,
 }) => {
@@ -1221,6 +1222,7 @@ test("v1.3: execution profiles, portable brief copy, and live task claims over S
   }
 })
 
+
 test("v1.4: declarative automation preset (checklist -> done), run history in DetailView, and Model Metrics dialog", async ({
   page,
 }) => {
@@ -1389,5 +1391,230 @@ test("v1.4: declarative automation preset (checklist -> done), run history in De
     await rm(configDir, { recursive: true, force: true }).catch(() => undefined)
     await rm(dataDir, { recursive: true, force: true }).catch(() => undefined)
     await rm(repo, { recursive: true, force: true }).catch(() => undefined)
+  }
+})
+
+test("v1.5: reusable task templates and multi-project OverviewView (PT-BR)", async ({
+  page,
+}) => {
+  const configDir = await mkdtemp(join(tmpdir(), "ka-e2e-v15-cfg-"))
+  const dataDir = await mkdtemp(join(tmpdir(), "ka-e2e-v15-data-"))
+  const archFolder = await mkdtemp(join(tmpdir(), "ka-e2e-v15-arch-"))
+  const gitRepo = await mkdtemp(join(tmpdir(), "ka-e2e-v15-git-"))
+
+  await execFileAsync("git", ["init", "-b", "main"], { cwd: gitRepo })
+  await execFileAsync("git", ["config", "user.email", "e2e@example.com"], { cwd: gitRepo })
+  await execFileAsync("git", ["config", "user.name", "E2E"], { cwd: gitRepo })
+  await writeFile(join(gitRepo, "README.md"), "# v1.5 Git Repo\n", "utf8")
+  await execFileAsync("git", ["add", "README.md"], { cwd: gitRepo })
+  await execFileAsync("git", ["commit", "-m", "initial"], { cwd: gitRepo })
+
+  const formatLocalIso = (daysFromNow: number): string => {
+    const d = new Date()
+    d.setDate(d.getDate() + daysFromNow)
+    const y = d.getFullYear()
+    const m = String(d.getMonth() + 1).padStart(2, "0")
+    const day = String(d.getDate()).padStart(2, "0")
+    return `${y}-${m}-${day}`
+  }
+  const overdueDate = formatLocalIso(-3)
+
+  const server = await startServerProcess(configDir, dataDir)
+  const consoleErrors: string[] = []
+  const pageErrors: string[] = []
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text())
+  })
+  page.on("pageerror", (error) => pageErrors.push(error.message))
+
+  try {
+    await page.emulateMedia({ colorScheme: "light" })
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.goto(server.authUrl, { waitUntil: "networkidle" })
+
+    // Switch language to Português (BR)
+    await page.getByRole("button", { name: "Settings" }).click()
+    const settingsDialog = page.getByRole("dialog", { name: "Settings" })
+    await settingsDialog.getByLabel("Language").selectOption("pt-BR")
+    const settingsPt = page.getByRole("dialog", { name: "Configurações" })
+    await expect(settingsPt).toBeVisible()
+    await settingsPt.getByRole("button", { name: "Fechar" }).first().click()
+
+    // Dismiss first-visit tour banner
+    const dismissBanner = page.locator('[data-tour-banner="true"]').getByRole("button", { name: "Agora não" })
+    if ((await dismissBanner.count()) > 0) {
+      await dismissBanner.click()
+    }
+
+    // 1. Register Simple Architecture project
+    await page.getByRole("button", { name: "Adicionar projeto" }).click()
+    const projectsDialog = page.getByRole("dialog", { name: "Projetos" })
+    await projectsDialog.getByLabel("Caminho da pasta local").fill(archFolder)
+    await projectsDialog.getByLabel("Nome de exibição (opcional)").fill("Residencial Jardins")
+    await projectsDialog.getByLabel("Tipo de Kanban").selectOption("simple")
+    await projectsDialog.getByLabel("Modelo de etapas").selectOption("architecture")
+    await projectsDialog.getByRole("button", { name: "Adicionar projeto" }).click()
+    await expect(projectsDialog.locator('.kb-badge[data-mode="simple"]')).toHaveText("Simplificado")
+    await projectsDialog.getByRole("button", { name: "Fechar" }).first().click()
+
+    // Create a source card with tags, revision R00, assignee, overdue date, notes, and checklist items
+    await page.getByRole("button", { name: "Nova tarefa" }).first().click()
+    const sourceDialog = page.getByRole("dialog", { name: "Nova tarefa" })
+    await sourceDialog.getByLabel("Título").fill("Projeto Legal — Torre A")
+    await sourceDialog.getByLabel("Coluna").selectOption("projeto-legal")
+    await sourceDialog.locator('[data-field="revision"]').fill("R00")
+    await sourceDialog.locator('[data-field="assignee"]').fill("Ana Silva")
+    await sourceDialog.locator('[data-field="dueDate"]').fill(overdueDate)
+    await sourceDialog.getByRole("button", { name: "Legal / Prefeitura", exact: true }).click()
+    await sourceDialog.getByLabel("Notas").fill("Checklist padrão de protocolo municipal.")
+    await sourceDialog.getByLabel("Checklist passo a passo").fill("Conferir quadro de áreas")
+    await sourceDialog.getByRole("button", { name: "Adicionar etapa" }).click()
+    await sourceDialog.getByLabel("Checklist passo a passo").fill("Emitir RRT municipal")
+    await sourceDialog.getByRole("button", { name: "Adicionar etapa" }).click()
+    await sourceDialog.getByRole("button", { name: "Criar tarefa" }).click()
+
+    const cardA = page.locator(".kb-card", { hasText: "Projeto Legal — Torre A" })
+    await expect(cardA).toBeVisible()
+    await expect(cardA.locator('[data-badge="revision"]')).toHaveText("R00")
+    await expect(cardA.locator('[data-badge="dueDate"]')).toHaveAttribute("data-due", "overdue")
+
+    // Open DetailView, mark 1 checklist item done, and save card as a reusable template
+    await cardA.locator(".kb-card-title").click()
+    const drawer = page.locator("aside.kb-drawer")
+    await expect(drawer).toBeVisible()
+    await drawer.getByRole("checkbox", { name: "Conferir quadro de áreas" }).check()
+    await expect(cardA).toContainText("1/2")
+
+    await drawer.locator('[data-action="save-template"]').click()
+    const promptDialog = page.getByRole("dialog", { name: "Nome do modelo de cartão" })
+    await expect(promptDialog).toBeVisible()
+    await promptDialog.getByLabel("Nome do modelo de cartão").fill("Modelo Protocolo Legal")
+    await promptDialog.getByRole("button", { name: "Salvar" }).click()
+    await expect(page.locator(".kb-toast", { hasText: "Modelo “Modelo Protocolo Legal” salvo." })).toBeVisible()
+
+    // Open New Task dialog, select template, verify pre-filled fields & pending checklist items
+    await page.getByRole("button", { name: "Nova tarefa" }).first().click()
+    const tplDialog = page.getByRole("dialog", { name: "Nova tarefa" })
+    const templateSelect = tplDialog.locator('[data-field="taskTemplate"]')
+    await expect(templateSelect).toBeVisible()
+    const templateOptionValue = await templateSelect.locator("option", { hasText: "Modelo Protocolo Legal" }).getAttribute("value")
+    expect(templateOptionValue).toBeTruthy()
+    await templateSelect.selectOption(templateOptionValue!)
+
+    await expect(page.locator(".kb-toast", { hasText: "Modelo “Modelo Protocolo Legal” aplicado." })).toBeVisible()
+    await expect(tplDialog.getByLabel("Coluna")).toHaveValue("projeto-legal")
+    await expect(tplDialog.locator('[data-field="revision"]')).toHaveValue("R00")
+    await expect(tplDialog.locator('[data-field="assignee"]')).toHaveValue("Ana Silva")
+    await expect(tplDialog.getByLabel("Notas")).toHaveValue("Checklist padrão de protocolo municipal.")
+    await expect(tplDialog.getByRole("button", { name: "Legal / Prefeitura", exact: true })).toHaveAttribute("aria-pressed", "true")
+    await expect(tplDialog).toContainText("Conferir quadro de áreas")
+    await expect(tplDialog).toContainText("Emitir RRT municipal")
+    await expect(tplDialog.locator(".kb-todo")).toHaveCount(2)
+
+    await tplDialog.getByLabel("Título").fill("Projeto Legal — Torre B")
+    await tplDialog.getByRole("button", { name: "Criar tarefa" }).click()
+
+    const cardB = page.locator(".kb-card", { hasText: "Projeto Legal — Torre B" })
+    await expect(cardB).toBeVisible()
+    await expect(cardB.locator('[data-badge="revision"]')).toHaveText("R00")
+    await expect(cardB).toContainText("0/2")
+
+    const archBoardPath = join(archFolder, "kanban-board.json")
+    const archBoard = JSON.parse(await readFile(archBoardPath, "utf8")) as {
+      taskTemplates?: { name: string }[]
+      tasks: { title: string; manualTodos?: { completed: boolean; status: string }[] }[]
+    }
+    expect(archBoard.taskTemplates?.map((t) => t.name)).toEqual(["Modelo Protocolo Legal"])
+    const createdCardB = archBoard.tasks.find((t) => t.title === "Projeto Legal — Torre B")
+    expect(createdCardB?.manualTodos?.every((item) => item.completed === false && item.status === "pending")).toBe(true)
+
+    // 2. Register Full Git project and report a running agent
+    await page.getByRole("button", { name: "Projetos" }).click()
+    const projectsDialog2 = page.getByRole("dialog", { name: "Projetos" })
+    await projectsDialog2.getByLabel("Caminho da pasta local").fill(gitRepo)
+    await projectsDialog2.getByLabel("Nome de exibição (opcional)").fill("App Backend")
+    await projectsDialog2.getByLabel("Tipo de Kanban").selectOption("full")
+    await projectsDialog2.getByRole("button", { name: "Adicionar projeto" }).click()
+    await projectsDialog2.locator(`[title="${gitRepo}"]`).waitFor({ state: "visible" })
+    await projectsDialog2.getByRole("button", { name: "Fechar" }).first().click()
+
+    await page.getByRole("button", { name: "Nova tarefa" }).first().click()
+    const gitTaskDialog = page.getByRole("dialog", { name: "Nova tarefa" })
+    await gitTaskDialog.getByLabel("Título").fill("Implementar API v2")
+    await gitTaskDialog.getByLabel("Nome da branch").fill("feature/api-v2")
+    await gitTaskDialog.getByLabel("Criar uma worktree git").click()
+    await gitTaskDialog.getByRole("button", { name: "Criar tarefa" }).click()
+    await expect(page.locator(".kb-card", { hasText: "Implementar API v2" })).toBeVisible()
+
+    const gitBoardPath = join(gitRepo, "kanban-board.json")
+    const gitBoard = JSON.parse(await readFile(gitBoardPath, "utf8")) as {
+      tasks: { id: string }[]
+    }
+    const gitTaskID = gitBoard.tasks[0]!.id
+
+    const runRes = await fetch(`${server.url}/api/agent/events`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${server.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        taskId: gitTaskID,
+        status: "running",
+        harness: "claude-code",
+        model: "claude-opus-5-6",
+      }),
+    })
+    expect(runRes.status).toBe(200)
+
+    // 3. Switch to Visão geral (OverviewView) and verify both projects + attention items
+    await page.locator(".kb-subbar .kb-switch").getByRole("button", { name: "Visão geral", exact: true }).click()
+    const overview = page.locator('[data-overview-view="true"]')
+    await expect(overview).toBeVisible()
+
+    const projectsGrid = overview.locator('[data-overview-projects="true"]')
+    await expect(projectsGrid).toBeVisible()
+    await expect(projectsGrid.locator(".kb-overview-card")).toHaveCount(2)
+    const archProjCard = projectsGrid.locator(".kb-overview-card", { hasText: "Residencial Jardins" })
+    const gitProjCard = projectsGrid.locator(".kb-overview-card", { hasText: "App Backend" })
+    await expect(archProjCard).toContainText("Simplificado")
+    await expect(archProjCard).toContainText("1 atrasada(s)")
+    await expect(gitProjCard).toContainText("Completo (Git)")
+    await expect(gitProjCard).toContainText("1 rodando")
+
+    const attentionList = overview.locator('[data-overview-attention="true"]')
+    await expect(attentionList).toBeVisible()
+    const archAttention = attentionList.locator(".kb-overview-attention-item", { hasText: "Projeto Legal — Torre A" })
+    const gitAttention = attentionList.locator(".kb-overview-attention-item", { hasText: "Implementar API v2" })
+    await expect(archAttention).toBeVisible()
+    await expect(archAttention).toContainText("Residencial Jardins")
+    await expect(archAttention.locator('[data-badge="revision"]')).toHaveText("R00")
+    await expect(archAttention.locator('[data-badge="dueDate"]')).toHaveAttribute("data-due", "overdue")
+    await expect(gitAttention).toBeVisible()
+    await expect(gitAttention).toContainText("App Backend")
+    await expect(gitAttention.locator('[data-badge="running"]')).toContainText("Em execução")
+
+    await page.waitForTimeout(150)
+    // Dismiss any visible toast before capturing the screenshot
+    const toastClose = page.locator(".kb-toast button")
+    for (let i = 0; i < 10 && (await toastClose.count()) > 0; i++) {
+      await toastClose.first().click({ timeout: 1000 }).catch(() => undefined)
+    }
+    await maybeScreenshot(page, "overview-multi-project-ptbr.png")
+
+    // Clicking an attention item navigates cleanly into the other project's task detail
+    await archAttention.click()
+    await expect(page.locator(".kb-detail-title")).toHaveText("Projeto Legal — Torre A")
+    await expect(page.locator('[data-detail="revision"]')).toHaveText("R00")
+
+    expect(consoleErrors).toEqual([])
+    expect(pageErrors).toEqual([])
+  } finally {
+    server.proc.kill("SIGTERM")
+    await new Promise((r) => setTimeout(r, 300))
+    await rm(configDir, { recursive: true, force: true }).catch(() => undefined)
+    await rm(dataDir, { recursive: true, force: true }).catch(() => undefined)
+    await rm(archFolder, { recursive: true, force: true }).catch(() => undefined)
+    await rm(gitRepo, { recursive: true, force: true }).catch(() => undefined)
   }
 })

@@ -9,11 +9,14 @@ import {
 } from "solid-js"
 import { applyAutomations } from "../shared/automations.ts"
 import {
+  addTaskTemplate,
   archiveTask as archiveTaskModel,
   createTask as createTaskModel,
+  createTemplateFromTask,
   DEFAULT_PREFS,
   defaultBoard,
   deleteTask as deleteTaskModel,
+  deleteTaskTemplate as deleteTaskTemplateModel,
   effectiveKanbanMode,
   hasManagedWorktree,
   moveTaskBy,
@@ -181,6 +184,8 @@ type AppContextValue = {
   archiveTask(task: Task): Promise<void>
   restoreTask(task: Task): Promise<void>
   deleteTask(task: Task, removeWorktree: boolean): Promise<void>
+  saveTaskTemplate(task: Task): Promise<void>
+  deleteTaskTemplate(projectID: string, templateID: string): Promise<void>
   branches(projectID: string): Promise<BranchList>
   copy(text: string, messageKey?: string, params?: Record<string, string | number>): Promise<void>
   commandFor(task: Task): string
@@ -783,6 +788,33 @@ export function AppProvider(props: { children: JSX.Element }) {
     }
   }
 
+  const saveTaskTemplate = async (task: Task): Promise<void> => {
+    const name = await prompt({
+      title: t("template.save.prompt"),
+      value: task.title,
+      submitLabel: t("action.save"),
+    })
+    const trimmed = name?.trim()
+    if (!trimmed) return
+    const current = board(task.projectID)
+    const next = addTaskTemplate(current, createTemplateFromTask(task, trimmed))
+    if (next === current) return
+    const ok = await saveBoard(task.projectID, next)
+    if (ok) {
+      toast("success", t("template.saved", { name: trimmed }))
+    }
+  }
+
+  const deleteTaskTemplate = async (projectID: string, templateID: string): Promise<void> => {
+    const current = board(projectID)
+    const next = deleteTaskTemplateModel(current, templateID)
+    if (next === current) return
+    const ok = await saveBoard(projectID, next)
+    if (ok) {
+      toast("success", t("template.deleted"))
+    }
+  }
+
   const confirm = (opts: { title: string; description: string; confirmLabel?: string; danger?: boolean }) =>
     new Promise<boolean>((resolvePromise) => {
       setModal({
@@ -972,6 +1004,8 @@ export function AppProvider(props: { children: JSX.Element }) {
     archiveTask,
     restoreTask,
     deleteTask,
+    saveTaskTemplate,
+    deleteTaskTemplate,
     branches: api.listBranches,
     copy,
     commandFor,

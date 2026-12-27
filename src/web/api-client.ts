@@ -3,6 +3,7 @@ import type {
   BoardPreset,
   KanbanMode,
   LiveSnapshot,
+  OverviewSnapshot,
   Prefs,
   RegisteredProject,
   TaskClaim,
@@ -153,6 +154,8 @@ export const api = {
 
   getLive: (projectID: string) =>
     requestJson<LiveSnapshot>(`/api/live?projectId=${encodeURIComponent(projectID)}`),
+
+  getOverview: () => requestJson<OverviewSnapshot>("/api/overview"),
 
   listClaims: (projectID: string) =>
     requestJson<{ claims: TaskClaim[] }>(

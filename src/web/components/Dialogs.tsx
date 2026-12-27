@@ -34,7 +34,7 @@ import type {
 } from "../../shared/types.ts"
 import type { BranchList } from "../api-client.ts"
 import { useApp } from "../context.tsx"
-import { Button, Dialog, Select, Switch, TextInput } from "../ui/primitives.tsx"
+import { Button, Dialog, IconButton, Select, Switch, TextInput } from "../ui/primitives.tsx"
 import { Field, SwitchRow } from "./common.tsx"
 
 const DEFAULT_BASE = "__kanban_agent_default__"
@@ -81,6 +81,7 @@ export function TaskDialog(props: {
   const [tagIDs, setTagIDs] = createSignal<string[]>(props.task?.tagIDs ? [...props.task.tagIDs] : [])
   const [manualTodos, setManualTodos] = createSignal<TodoItem[]>(props.task?.manualTodos ? [...props.task.manualTodos] : [])
   const [newTodo, setNewTodo] = createSignal("")
+  const [selectedTemplateID, setSelectedTemplateID] = createSignal("")
   const [makeWorktree, setMakeWorktree] = createSignal(!editing() && app.kanbanMode(initialProjectID) !== "simple")
   const [worktreeMode, setWorktreeMode] = createSignal<WorktreeMode>(app.prefs().defaultWorktreeMode)
   const [attachExisting, setAttachExisting] = createSignal(false)
@@ -93,6 +94,38 @@ export function TaskDialog(props: {
   const isSimple = () => app.kanbanMode(projectID()) === "simple"
   const project = () => app.projects().find((row) => row.id === projectID())
   const currentBranch = () => branch().trim() || suggested
+  const templates = () => boardFor(projectID()).taskTemplates ?? []
+
+  const applyTemplate = (templateID: string) => {
+    setSelectedTemplateID(templateID)
+    if (!templateID) return
+    const currentBoard = boardFor(projectID())
+    const tpl = currentBoard.taskTemplates?.find((item) => item.id === templateID)
+    if (!tpl) return
+    const validCategories = categories(currentBoard, projectID())
+    if (tpl.defaultCategoryID && validCategories.some((c) => c.id === tpl.defaultCategoryID)) {
+      setCategoryID(tpl.defaultCategoryID)
+    }
+    const validTags = new Set(tagsOf(currentBoard, projectID()).map((tag) => tag.id))
+    setTagIDs((tpl.tagIDs ?? []).filter((tagID) => validTags.has(tagID)))
+    setNotes(tpl.notes ?? "")
+    setManualTodos(
+      (tpl.manualTodos ?? []).map((item) => ({
+        content: item.content,
+        status: "pending" as const,
+        completed: false,
+      })),
+    )
+    setRevision(tpl.revision ?? "")
+    setAssignee(tpl.assignee ?? "")
+    setApprovalStatus(tpl.approvalStatus ?? "")
+    if (!isSimple()) {
+      setHarness(tpl.harness ?? app.prefs().defaultHarness)
+      setModel(tpl.model ?? app.prefs().defaultModel)
+      setPrompt(tpl.prompt ?? app.prefs().initialPrompt)
+    }
+    app.toast("success", app.t("template.applied", { name: tpl.name }))
+  }
 
   const addChecklistItem = () => {
     const content = newTodo().trim()
@@ -162,6 +195,10 @@ export function TaskDialog(props: {
           .map((item) => item.id),
       )
       setBlockedBy((ids) => ids.filter((depID) => validDeps.has(depID)))
+      const validTemplates = new Set((boardFor(id).taskTemplates ?? []).map((item) => item.id))
+      if (selectedTemplateID() && !validTemplates.has(selectedTemplateID())) {
+        setSelectedTemplateID("")
+      }
     }),
   )
 
@@ -275,6 +312,7 @@ export function TaskDialog(props: {
           assignee: assignee().trim() || undefined,
           approvalStatus: approvalStatus() || undefined,
           blockedBy: blockedBy().length > 0 ? blockedBy() : undefined,
+          manualTodos: manualTodos().length > 0 ? manualTodos() : undefined,
           makeWorktree: branches().isRepo && makeWorktree(),
           worktreeMode: worktreeMode(),
           attachExisting: attachExisting(),
@@ -314,6 +352,38 @@ export function TaskDialog(props: {
       }
     >
       <div class="kb-form">
+        <Show when={!editing() && templates().length > 0}>
+          <Field label={app.t("template.picker.label")}>
+            <div class="kb-template-picker">
+              <Select
+                label={app.t("template.picker.label")}
+                data-field="taskTemplate"
+                options={[
+                  { value: "", label: app.t("template.picker.none") },
+                  ...templates().map((item) => ({ value: item.id, label: item.name })),
+                ]}
+                value={selectedTemplateID()}
+                onChange={applyTemplate}
+                disabled={busy()}
+              />
+              <Show when={selectedTemplateID()}>
+                <IconButton
+                  icon="trash"
+                  label={app.t("action.remove")}
+                  size="small"
+                  data-action="delete-template"
+                  onClick={() => {
+                    const id = selectedTemplateID()
+                    if (!id) return
+                    setSelectedTemplateID("")
+                    void app.deleteTaskTemplate(projectID(), id)
+                  }}
+                />
+              </Show>
+            </div>
+          </Field>
+        </Show>
+
         <Field label={app.t("task.field.title")}>
           <TextInput
             label={app.t("task.field.title")}
