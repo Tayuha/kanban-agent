@@ -10,6 +10,12 @@ import { isGitRepo } from "./git.ts"
 import { startKanbanServer } from "./http.ts"
 import { ProjectRegistry, resolveConfigDir } from "./registry.ts"
 import { readServerInfo } from "./security.ts"
+import {
+  installKanbanSkill,
+  isSkillTarget,
+  renderKanbanSkill,
+  VALID_SKILL_TARGETS,
+} from "./skill-template.ts"
 import type { AgentEventInput, Board, BoardPreset, KanbanMode } from "../shared/types.ts"
 
 function parseArgs(argv: string[]): { positionals: string[]; flags: Map<string, string | true> } {
@@ -108,6 +114,8 @@ Usage:
   kanban-agent tasks list --project <id> [--column <id>] [--query <text>]
   kanban-agent tasks create --project <id> --title <title> [--branch <name>] [--worktree] [--detached] [--prompt <text>] [--harness <name>]
   kanban-agent tasks move --project <id> --task <id> --column <id>
+  kanban-agent skill print
+  kanban-agent skill install [--target <project|claude|agents|path>] [--dir <path>] [--force]
 `)
 }
 
@@ -325,6 +333,29 @@ async function cmdTasks(sub: string | undefined, flags: Map<string, string | tru
   throw new Error(`Unknown tasks command: ${sub}`)
 }
 
+async function cmdSkill(sub: string | undefined, flags: Map<string, string | true>): Promise<void> {
+  if (sub === "print") {
+    process.stdout.write(renderKanbanSkill())
+    return
+  }
+  if (sub === "install") {
+    const rawTarget = flagString(flags, "target") ?? "project"
+    if (!isSkillTarget(rawTarget)) {
+      throw new Error(`--target must be one of: ${VALID_SKILL_TARGETS.join(", ")}.`)
+    }
+    const result = await installKanbanSkill({
+      target: rawTarget,
+      dir: flagString(flags, "dir"),
+      force: flags.has("force"),
+    })
+    console.log(JSON.stringify(result, null, 2))
+    return
+  }
+  throw new Error(
+    "Usage: kanban-agent skill <print|install> [--target <project|claude|agents|path>] [--dir <path>] [--force]",
+  )
+}
+
 async function main(): Promise<void> {
   const { positionals, flags } = parseArgs(process.argv.slice(2))
   const [command, sub, ...rest] = positionals
@@ -350,6 +381,9 @@ async function main(): Promise<void> {
       return
     case "tasks":
       await cmdTasks(sub, flags)
+      return
+    case "skill":
+      await cmdSkill(sub, flags)
       return
     default:
       throw new Error(`Unknown command: ${command}`)

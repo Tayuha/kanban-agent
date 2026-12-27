@@ -349,6 +349,11 @@ export const messages: Record<string, string> = {
   "server.agents.claude.prompt": "Example prompt for Claude Code",
   "server.agents.other.title": "Other harnesses (Codex, Gemini CLI, OpenCode, Cursor)",
   "server.agents.other.body": "Any MCP-compatible agent can connect over stdio (`kanban-agent mcp`) and call `get_server_status`, or send live updates with the CLI hook (`kanban-agent report`).",
+  "server.agents.skill.title": "Optional agent skill",
+  "server.agents.skill.body": "Not required for direct or non-AI use. Install this optional portable skill so Claude Code or other harnesses can open the server and manage boards automatically.",
+  "server.agents.skill.claude": "Claude Code (skill + /kanban-open)",
+  "server.agents.skill.universal": "Universal (.agents/skills — Codex, Gemini CLI, OpenCode, Antigravity)",
+  "server.agents.skill.preview": "Print full SKILL.md",
 
   "tour.banner.title": "New here? Take a quick guided tour",
   "tour.banner.body": "Learn how the local server, projects, Kanban modes, custom columns/tags, checklists, and shortcuts work in 6 short steps.",
@@ -807,6 +812,11 @@ export const messagesPtBR: Record<string, string> = {
   "server.agents.claude.prompt": "Exemplo de prompt para o Claude Code",
   "server.agents.other.title": "Outros harnesses (Codex, Gemini CLI, OpenCode, Cursor)",
   "server.agents.other.body": "Qualquer agente compatível com MCP pode conectar via stdio (`kanban-agent mcp`) e chamar `get_server_status`, ou enviar atualizações ao vivo via CLI (`kanban-agent report`).",
+  "server.agents.skill.title": "Skill opcional para agentes",
+  "server.agents.skill.body": "Não é necessária para uso direto sem IA. Instale esta skill opcional e portável para que o Claude Code ou outros harnesses abram o servidor e gerenciem quadros automaticamente.",
+  "server.agents.skill.claude": "Claude Code (skill + /kanban-open)",
+  "server.agents.skill.universal": "Universal (.agents/skills — Codex, Gemini CLI, OpenCode, Antigravity)",
+  "server.agents.skill.preview": "Visualizar SKILL.md completo",
 
   "tour.banner.title": "Primeira vez aqui? Faça um tour guiado rápido",
   "tour.banner.body": "Aprenda como funcionam o servidor local, projetos, tipos de Kanban, colunas/tags personalizadas, checklists e atalhos em 6 passos curtos.",
