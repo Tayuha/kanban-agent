@@ -146,6 +146,53 @@ describe("i18n", () => {
       "summary.col.progress",
       "summary.untagged",
       "summary.md.title",
+      "summary.kpi.blocked",
+      "view.schedule",
+      "command.scheduleView",
+      "schedule.title",
+      "schedule.empty",
+      "schedule.sort.label",
+      "schedule.sort.dueDate",
+      "schedule.sort.stage",
+      "schedule.sort.assignee",
+      "schedule.sort.age",
+      "schedule.filter.assignee",
+      "schedule.filter.allAssignees",
+      "schedule.filter.approval",
+      "schedule.filter.allApprovals",
+      "schedule.col.task",
+      "schedule.col.stage",
+      "schedule.col.assignee",
+      "schedule.col.approval",
+      "schedule.col.due",
+      "schedule.col.age",
+      "schedule.col.checklist",
+      "schedule.noDueDate",
+      "schedule.unassigned",
+      "task.field.assignee",
+      "task.field.assignee.placeholder",
+      "task.field.approval",
+      "detail.assignee",
+      "detail.approval",
+      "approval.none",
+      "approval.internal",
+      "approval.waiting_client",
+      "approval.waiting_agency",
+      "approval.changes_requested",
+      "approval.approved",
+      "task.field.blockedBy",
+      "task.field.blockedBy.empty",
+      "task.field.blockedBy.hint",
+      "card.blocked",
+      "detail.blockedBy",
+      "detail.blocks",
+      "columns.wipLimit",
+      "columns.wipLimit.placeholder",
+      "column.wipExceeded",
+      "card.stageAge",
+      "detail.stageAge",
+      "detail.stageAge.today",
+      "detail.stageAge.days",
     ]) {
       expect(messages[key], key).toBeTruthy()
     }
@@ -190,6 +237,10 @@ describe("i18n", () => {
     expect(t("summary.md.title", { project: "Casa Jardim" }, "pt-BR")).toBe("Casa Jardim — Resumo para Reunião com Cliente")
     expect(t("summary.activeFilter", { tags: "Estrutural, Elétrico" }, "pt-BR")).toBe("Filtrado por: Estrutural, Elétrico")
     expect(t("summary.generatedAt", { date: "2026-05-15" })).toBe("Date: 2026-05-15")
+    expect(t("card.blocked", { count: 2 })).toBe("Blocked (2)")
+    expect(t("card.blocked", { count: 2 }, "pt-BR")).toBe("Bloqueado (2)")
+    expect(t("column.wipExceeded", { count: 4, limit: 3 }, "pt-BR")).toBe("Limite WIP excedido (4/3)")
+    expect(t("detail.stageAge.days", { days: 5 }, "pt-BR")).toBe("há 5d na etapa")
     expect(t("missing.key")).toBe("missing.key")
     expect(t("missing.key", undefined, "pt-BR")).toBe("missing.key")
   })

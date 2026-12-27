@@ -10,8 +10,10 @@ import {
   isBoardLike,
   moveTask,
   newID,
+  normalizeApprovalStatus,
   restoreTask,
   updateTask,
+  VALID_APPROVAL_STATUSES,
 } from "../shared/board.ts"
 import { matchesQuery, matchesTags } from "../shared/select.ts"
 import type {
@@ -105,6 +107,9 @@ export const MCP_TOOLS = [
         externalUrl: { type: "string" },
         revision: { type: "string", description: "Optional revision label (e.g. R00, R01, As Built)." },
         dueDate: { type: "string", description: "Optional due date in YYYY-MM-DD format." },
+        assignee: { type: "string", description: "Optional person or team responsible for this task." },
+        approvalStatus: { type: "string", enum: [...VALID_APPROVAL_STATUSES], description: "Optional approval status." },
+        blockedBy: { type: "array", items: { type: "string" }, description: "Optional same-project task IDs that must reach the final stage first." },
         directory: { type: "string", description: "Optional existing project files folder (never deleted)." },
         tagIds: { type: "array", items: { type: "string" } },
         makeWorktree: { type: "boolean" },
@@ -117,7 +122,7 @@ export const MCP_TOOLS = [
   {
     name: "update_task",
     description:
-      "Update a task's title, notes, prompt, harness, model, link, revision, dueDate, directory, column, tags, or manualTodos.",
+      "Update a task's title, notes, prompt, harness, model, link, revision, dueDate, assignee, approvalStatus, blockedBy, directory, column, tags, or manualTodos.",
     inputSchema: {
       type: "object",
       properties: {
@@ -131,6 +136,9 @@ export const MCP_TOOLS = [
         externalUrl: { type: "string" },
         revision: { type: "string", description: "Optional revision label (e.g. R00, R01, As Built)." },
         dueDate: { type: "string", description: "Optional due date in YYYY-MM-DD format." },
+        assignee: { type: "string", description: "Optional person or team responsible for this task." },
+        approvalStatus: { type: "string", enum: ["", ...VALID_APPROVAL_STATUSES], description: "Optional approval status; pass empty string to clear." },
+        blockedBy: { type: "array", items: { type: "string" }, description: "Optional same-project task IDs that must reach the final stage first." },
         directory: { type: "string", description: "Optional existing project files folder (never deleted)." },
         categoryId: { type: "string" },
         tagIds: { type: "array", items: { type: "string" } },
@@ -462,6 +470,9 @@ export class KanbanMcpHandler {
           externalUrl: typeof args.externalUrl === "string" ? args.externalUrl : undefined,
           revision: typeof args.revision === "string" ? args.revision : undefined,
           dueDate: typeof args.dueDate === "string" ? args.dueDate : undefined,
+          assignee: typeof args.assignee === "string" ? args.assignee : undefined,
+          approvalStatus: normalizeApprovalStatus(args.approvalStatus),
+          blockedBy: Array.isArray(args.blockedBy) ? args.blockedBy.filter((item): item is string => typeof item === "string") : undefined,
           directory: typeof args.directory === "string" ? args.directory : undefined,
           tagIDs: Array.isArray(args.tagIds) ? args.tagIds.filter((t): t is string => typeof t === "string") : undefined,
         })
@@ -486,6 +497,12 @@ export class KanbanMcpHandler {
           externalUrl: typeof args.externalUrl === "string" ? args.externalUrl : undefined,
           revision: typeof args.revision === "string" ? args.revision : undefined,
           dueDate: typeof args.dueDate === "string" ? args.dueDate : undefined,
+          assignee: typeof args.assignee === "string" ? args.assignee : undefined,
+          approvalStatus:
+            args.approvalStatus === ""
+              ? ""
+              : normalizeApprovalStatus(args.approvalStatus),
+          blockedBy: Array.isArray(args.blockedBy) ? args.blockedBy.filter((item): item is string => typeof item === "string") : undefined,
           directory: typeof args.directory === "string" ? args.directory : undefined,
           categoryID: typeof args.categoryId === "string" ? args.categoryId : undefined,
           tagIDs: Array.isArray(args.tagIds) ? args.tagIds.filter((t): t is string => typeof t === "string") : undefined,

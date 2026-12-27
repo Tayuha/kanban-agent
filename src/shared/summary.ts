@@ -1,7 +1,7 @@
-import { categories, dueDateState, slugify, tagsOf, taskTags } from "./board.ts"
+import { blockingTasks, categories, dueDateState, slugify, tagsOf, taskTags } from "./board.ts"
 import { t } from "./i18n.ts"
 import { matchesTags } from "./select.ts"
-import type { Board, KanbanMode, Locale, Tag, Task, TodoItem } from "./types.ts"
+import type { ApprovalStatus, Board, KanbanMode, Locale, Tag, Task, TodoItem } from "./types.ts"
 
 export type ClientSummaryOptions = {
   projectName: string
@@ -23,6 +23,9 @@ export type TaskSummaryRow = {
   revision?: string
   dueDate?: string
   dueState?: "overdue" | "soon" | "ok"
+  assignee?: string
+  approvalStatus?: ApprovalStatus
+  blockedByCount: number
   directory?: string
   externalUrl?: string
   tags: Tag[]
@@ -68,6 +71,7 @@ export type ClientSummaryReport = {
   pendingTasks: number
   overdueCount: number
   soonCount: number
+  blockedCount: number
   checklistDone: number
   checklistTotal: number
   checklistPercent: number
@@ -157,6 +161,7 @@ export function buildClientSummary(
   let pendingTasks = 0
   let overdueCount = 0
   let soonCount = 0
+  let blockedCount = 0
   let overallChecklistDone = 0
   let overallChecklistTotal = 0
 
@@ -177,6 +182,7 @@ export function buildClientSummary(
       const checklistDone = items.filter(isItemDone).length
       const tags = taskTags(board, task)
       const dueState = dueDateState(task.dueDate, now)
+      const blockedByCount = blockingTasks(board, task).length
 
       totalTasks += 1
       if (isFinal) completedStageTasks += 1
@@ -185,6 +191,7 @@ export function buildClientSummary(
       if (!isFinal) {
         if (dueState === "overdue") overdueCount += 1
         else if (dueState === "soon") soonCount += 1
+        if (blockedByCount > 0) blockedCount += 1
       }
 
       overallChecklistDone += checklistDone
@@ -225,6 +232,9 @@ export function buildClientSummary(
         ...(task.revision ? { revision: task.revision } : {}),
         ...(task.dueDate ? { dueDate: task.dueDate } : {}),
         ...(dueState ? { dueState } : {}),
+        ...(task.assignee ? { assignee: task.assignee } : {}),
+        ...(task.approvalStatus ? { approvalStatus: task.approvalStatus } : {}),
+        blockedByCount,
         ...(task.directory ? { directory: task.directory } : {}),
         ...(task.externalUrl ? { externalUrl: task.externalUrl } : {}),
         tags,
@@ -289,6 +299,7 @@ export function buildClientSummary(
     pendingTasks,
     overdueCount,
     soonCount,
+    blockedCount,
     checklistDone: overallChecklistDone,
     checklistTotal: overallChecklistTotal,
     checklistPercent: percent(overallChecklistDone, overallChecklistTotal),
@@ -335,6 +346,9 @@ export function renderClientSummaryMarkdown(
   }
   if (report.soonCount > 0) {
     lines.push(`- **${t("summary.kpi.soon", undefined, locale)}:** ${report.soonCount}`)
+  }
+  if (report.blockedCount > 0) {
+    lines.push(`- **${t("summary.kpi.blocked", undefined, locale)}:** ${report.blockedCount}`)
   }
 
   if (report.disciplines.length > 0) {
@@ -387,6 +401,15 @@ export function renderClientSummaryMarkdown(
         } else {
           badges.push(task.dueDate)
         }
+      }
+      if (task.assignee) {
+        badges.push(task.assignee)
+      }
+      if (task.approvalStatus) {
+        badges.push(t(`approval.${task.approvalStatus}`, undefined, locale))
+      }
+      if (!stage.isFinal && task.blockedByCount > 0) {
+        badges.push(t("card.blocked", { count: task.blockedByCount }, locale))
       }
       if (task.tags.length > 0) {
         badges.push(task.tags.map((tag) => tag.name).join(", "))

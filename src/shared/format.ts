@@ -46,6 +46,20 @@ export function formatClock(then: number, locale = "en"): string {
   return new Date(then).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", hour12: false })
 }
 
+import type { Task } from "./types.ts"
+
 export function formatDelta(additions: number, deletions: number): string {
   return `+${additions} −${deletions}`
+}
+
+/** Whole non-negative days elapsed since the task entered its current column. */
+export function daysInStage(
+  task: Pick<Task, "stageEnteredAt" | "updatedAt" | "createdAt">,
+  now = Date.now(),
+): number {
+  const since = task.stageEnteredAt ?? task.updatedAt ?? task.createdAt
+  if (!Number.isFinite(since) || !Number.isFinite(now)) return 0
+  const diff = now - since
+  if (diff <= 0) return 0
+  return Math.floor(diff / 86_400_000)
 }

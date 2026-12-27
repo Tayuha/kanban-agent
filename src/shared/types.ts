@@ -1,10 +1,18 @@
 /** Persisted task board types and live shapes derived from coding agents. */
 
+export type ApprovalStatus =
+  | "internal"
+  | "waiting_client"
+  | "waiting_agency"
+  | "changes_requested"
+  | "approved"
+
 export type Category = {
   id: string
   name: string
   color: string
   position: number
+  wipLimit?: number
 }
 
 export type Tag = {
@@ -60,6 +68,14 @@ export type Task = {
   dueDate?: string
   /** Optional persisted checklist used when no live agent reports todos. */
   manualTodos?: readonly TodoItem[]
+  /** Optional IDs of same-project tasks that must reach the final stage first. */
+  blockedBy?: readonly string[]
+  /** Optional person or team responsible for this task. */
+  assignee?: string
+  /** Optional approval / review status. */
+  approvalStatus?: ApprovalStatus
+  /** Optional epoch ms timestamp when the task entered its current column. */
+  stageEnteredAt?: number
   notes?: string
   createdAt: number
   updatedAt: number
@@ -85,7 +101,7 @@ export type Board = {
 /** Every project folder owns one board, keyed by its canonical project root. */
 export type BoardMap = Readonly<Record<string, Board>>
 
-export type BoardView = "board" | "detail" | "archive" | "help"
+export type BoardView = "board" | "schedule" | "detail" | "archive" | "help"
 export type Alignment = "fit" | "scroll"
 export type Density = "comfortable" | "compact"
 export type ThemeMode = "system" | "light" | "dark"

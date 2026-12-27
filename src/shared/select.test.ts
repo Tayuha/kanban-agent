@@ -42,6 +42,7 @@ describe("search", () => {
     expect(matchesQuery(task, "repo")).toBe(true)
     expect(matchesQuery(task, "missing")).toBe(false)
     expect(matchesQuery({ ...task, revision: "R02" }, "r02")).toBe(true)
+    expect(matchesQuery({ ...task, assignee: "Ana Silva" }, "silva")).toBe(true)
     expect(matchesQuery({ ...task, notes: "urgent" }, "urgen")).toBe(true)
     expect(matchesQuery({ ...task, harness: "antigravity" }, "ANTIGRAV")).toBe(true)
     expect(matchesQuery({ ...task, model: "gemini-helium-high" }, "HELIUM")).toBe(true)

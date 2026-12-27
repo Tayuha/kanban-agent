@@ -1,4 +1,5 @@
 import type {
+  ApprovalStatus,
   Board,
   BoardPreset,
   Category,
@@ -152,6 +153,28 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function normalizeWorktreeMode(value: unknown): WorktreeMode | undefined {
   return value === "branch" || value === "detached" ? value : undefined
+}
+
+export const VALID_APPROVAL_STATUSES: readonly ApprovalStatus[] = [
+  "internal",
+  "waiting_client",
+  "waiting_agency",
+  "changes_requested",
+  "approved",
+]
+
+export function normalizeApprovalStatus(value: unknown): ApprovalStatus | undefined {
+  return typeof value === "string" && (VALID_APPROVAL_STATUSES as readonly string[]).includes(value)
+    ? (value as ApprovalStatus)
+    : undefined
+}
+
+export function normalizeWipLimit(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || !Number.isInteger(value)) {
+    return undefined
+  }
+  if (value < 1 || value > 999) return undefined
+  return value
 }
 
 export function normalizeKanbanMode(value: unknown): KanbanMode | undefined {
@@ -825,6 +848,87 @@ export function categoryPosition(board: Board, projectID: string, categoryID: st
   return sortedCategories(categorySet(board, projectID)).findIndex((category) => category.id === categoryID)
 }
 
+/** Returns true if adding `taskID` blocked by `depID` creates a self-loop or transitive cycle. */
+export function wouldCreateCycle(board: Board, taskID: string, depID: string): boolean {
+  if (!taskID || !depID) return false
+  if (taskID === depID) return true
+  const byID = new Map(board.tasks.map((item) => [item.id, item]))
+  const visited = new Set<string>()
+  const stack = [depID]
+  while (stack.length > 0) {
+    const current = stack.pop()!
+    if (current === taskID) return true
+    if (visited.has(current)) continue
+    visited.add(current)
+    const currentTask = byID.get(current)
+    if (!currentTask?.blockedBy) continue
+    for (const next of currentTask.blockedBy) {
+      if (!visited.has(next)) stack.push(next)
+    }
+  }
+  return false
+}
+
+/** Non-archived same-project dependencies that have not reached the final stage. */
+export function blockingTasks(board: Board, task: Task): Task[] {
+  if (!task.blockedBy || task.blockedBy.length === 0) return []
+  const cols = sortedCategories(categorySet(board, task.projectID))
+  const finalCategoryID = cols.length > 1 ? cols[cols.length - 1]!.id : undefined
+  const byID = new Map(board.tasks.map((item) => [item.id, item]))
+  const seen = new Set<string>()
+  const result: Task[] = []
+  for (const depID of task.blockedBy) {
+    if (seen.has(depID) || depID === task.id) continue
+    seen.add(depID)
+    const dep = byID.get(depID)
+    if (!dep || dep.projectID !== task.projectID || dep.archived) continue
+    if (finalCategoryID && dep.categoryID === finalCategoryID) continue
+    result.push(dep)
+  }
+  return result
+}
+
+/** Non-archived same-project tasks whose `blockedBy` includes `task.id`. */
+export function dependentTasks(board: Board, task: Task): Task[] {
+  return board.tasks.filter(
+    (item) =>
+      item.id !== task.id &&
+      item.projectID === task.projectID &&
+      !item.archived &&
+      Boolean(item.blockedBy?.includes(task.id)),
+  )
+}
+
+function sanitizeBlockedBy(
+  board: Board,
+  projectID: string,
+  taskID: string,
+  rawIDs: readonly string[] | undefined,
+  enforceCycleCheck: boolean,
+): string[] | undefined {
+  if (!rawIDs || rawIDs.length === 0) return undefined
+  const byID = new Map(board.tasks.map((item) => [item.id, item]))
+  const accepted: string[] = []
+  const seen = new Set<string>()
+  for (const depID of rawIDs) {
+    if (typeof depID !== "string" || !depID || depID === taskID || seen.has(depID)) continue
+    const dep = byID.get(depID)
+    if (!dep || dep.projectID !== projectID) continue
+    if (enforceCycleCheck) {
+      const trialBoard: Board = {
+        ...board,
+        tasks: board.tasks.map((item) =>
+          item.id === taskID ? { ...item, blockedBy: accepted.length ? accepted : undefined } : item,
+        ),
+      }
+      if (wouldCreateCycle(trialBoard, taskID, depID)) continue
+    }
+    seen.add(depID)
+    accepted.push(depID)
+  }
+  return accepted.length > 0 ? accepted : undefined
+}
+
 export type CreateTaskInput = {
   title: string
   branch?: string
@@ -846,6 +950,9 @@ export type CreateTaskInput = {
   revision?: string
   dueDate?: string
   manualTodos?: readonly TodoItem[]
+  blockedBy?: readonly string[]
+  assignee?: string
+  approvalStatus?: ApprovalStatus
   notes?: string
   tagIDs?: string[]
   now?: number
@@ -862,13 +969,15 @@ export function createTask(board: Board, input: CreateTaskInput): Board {
   if (!category) throw new Error("category-required")
 
   const now = input.now ?? Date.now()
+  const id = input.id ?? newID("task")
   const position = groupOf(board.tasks, input.projectID, category.id, input.serverID).length
-  const tagIDs = [...new Set(input.tagIDs ?? [])].filter((id) =>
-    tagsOf(board, input.projectID).some((tag) => tag.id === id),
+  const tagIDs = [...new Set(input.tagIDs ?? [])].filter((tagID) =>
+    tagsOf(board, input.projectID).some((tag) => tag.id === tagID),
   )
   const manualTodos = normalizeManualTodos(input.manualTodos)
+  const blockedBy = sanitizeBlockedBy(board, input.projectID, id, input.blockedBy, false)
   const task: Task = {
-    id: input.id ?? newID("task"),
+    id,
     title: title || branch,
     projectID: input.projectID,
     projectRoot: input.projectRoot,
@@ -890,6 +999,10 @@ export function createTask(board: Board, input: CreateTaskInput): Board {
     revision: normalizeRevision(input.revision),
     dueDate: normalizeDueDate(input.dueDate),
     manualTodos,
+    blockedBy,
+    assignee: input.assignee?.trim() || undefined,
+    approvalStatus: normalizeApprovalStatus(input.approvalStatus),
+    stageEnteredAt: now,
     notes: input.notes?.trim() || undefined,
     createdAt: now,
     updatedAt: now,
@@ -927,6 +1040,9 @@ export type UpdateTaskPatch = {
   revision?: string
   dueDate?: string
   manualTodos?: readonly TodoItem[]
+  blockedBy?: string[]
+  assignee?: string
+  approvalStatus?: ApprovalStatus | ""
 }
 
 export function updateTask(board: Board, taskID: string, patch: UpdateTaskPatch, now = Date.now()): Board {
@@ -942,6 +1058,11 @@ export function updateTask(board: Board, taskID: string, patch: UpdateTaskPatch,
     patch.tagIDs === undefined
       ? undefined
       : [...new Set(patch.tagIDs)].filter((id) => tagsOf(moved, task.projectID).some((tag) => tag.id === id))
+
+  const blockedBy =
+    patch.blockedBy === undefined
+      ? undefined
+      : sanitizeBlockedBy(moved, task.projectID, taskID, patch.blockedBy, true)
 
   return {
     ...moved,
@@ -959,6 +1080,14 @@ export function updateTask(board: Board, taskID: string, patch: UpdateTaskPatch,
             revision: patch.revision === undefined ? item.revision : normalizeRevision(patch.revision),
             dueDate: patch.dueDate === undefined ? item.dueDate : normalizeDueDate(patch.dueDate),
             manualTodos: patch.manualTodos === undefined ? item.manualTodos : normalizeManualTodos(patch.manualTodos),
+            blockedBy: patch.blockedBy === undefined ? item.blockedBy : blockedBy,
+            assignee: patch.assignee === undefined ? item.assignee : patch.assignee.trim() || undefined,
+            approvalStatus:
+              patch.approvalStatus === undefined
+                ? item.approvalStatus
+                : patch.approvalStatus === ""
+                  ? undefined
+                  : normalizeApprovalStatus(patch.approvalStatus),
             tagIDs: patch.tagIDs === undefined ? item.tagIDs : tagIDs?.length ? tagIDs : undefined,
             updatedAt: now,
           }
@@ -1007,13 +1136,19 @@ export function moveTask(
     return board
   }
 
+  const changedCategory = categoryID !== task.categoryID
   const source = groupOf(board.tasks, task.projectID, task.categoryID, task.serverID).filter((item) => item.id !== taskID)
-  const target = categoryID === task.categoryID
+  const target = !changedCategory
     ? source
     : groupOf(board.tasks, task.projectID, categoryID, task.serverID).filter((item) => item.id !== taskID)
 
   const insertAt = Math.max(0, Math.min(index, target.length))
-  target.splice(insertAt, 0, { ...task, categoryID, updatedAt: now })
+  target.splice(insertAt, 0, {
+    ...task,
+    categoryID,
+    updatedAt: now,
+    ...(changedCategory ? { stageEnteredAt: now } : {}),
+  })
 
   const positions = new Map<string, number>()
   source.forEach((item, position) => positions.set(item.id, position))
@@ -1026,7 +1161,15 @@ export function moveTask(
       if (item.categoryID !== task.categoryID && item.categoryID !== categoryID) return item
       const position = positions.get(item.id)
       if (position === undefined) return item
-      if (item.id === taskID) return { ...item, categoryID, position, updatedAt: now }
+      if (item.id === taskID) {
+        return {
+          ...item,
+          categoryID,
+          position,
+          updatedAt: now,
+          ...(changedCategory ? { stageEnteredAt: now } : {}),
+        }
+      }
       return { ...item, position }
     }),
   }
@@ -1076,7 +1219,13 @@ export function restoreTask(board: Board, taskID: string, now = Date.now()): Boa
 export function deleteTask(board: Board, taskID: string): Board {
   const task = board.tasks.find((item) => item.id === taskID)
   if (!task) return board
-  const tasks = board.tasks.filter((item) => item.id !== taskID)
+  const tasks = board.tasks
+    .filter((item) => item.id !== taskID)
+    .map((item) => {
+      if (!item.blockedBy?.includes(taskID)) return item
+      const nextBlockedBy = item.blockedBy.filter((id) => id !== taskID)
+      return { ...item, blockedBy: nextBlockedBy.length ? nextBlockedBy : undefined }
+    })
   return {
     ...board,
     tasks: renumberGroup(tasks, task.projectID, task.categoryID, task.serverID),
@@ -1187,22 +1336,29 @@ export function updateCategory(
   board: Board,
   projectID: string,
   categoryID: string,
-  patch: { name?: string; color?: string },
+  patch: { name?: string; color?: string; wipLimit?: number | null },
 ): Board {
   const current = sortedCategories(categorySet(board, projectID))
   if (!current.some((category) => category.id === categoryID)) return board
   return writeCategories(
     board,
     projectID,
-    current.map((category) =>
-      category.id === categoryID
-        ? {
-            ...category,
-            name: patch.name?.trim() || category.name,
-            color: patch.color ? safeColor(patch.color, category.color) : category.color,
-          }
-        : category,
-    ),
+    current.map((category) => {
+      if (category.id !== categoryID) return category
+      const { wipLimit: _oldWip, ...rest } = category
+      const wipLimit =
+        patch.wipLimit === undefined
+          ? category.wipLimit
+          : patch.wipLimit === null
+            ? undefined
+            : normalizeWipLimit(patch.wipLimit)
+      return {
+        ...rest,
+        name: patch.name?.trim() || category.name,
+        color: patch.color ? safeColor(patch.color, category.color) : category.color,
+        ...(wipLimit !== undefined ? { wipLimit } : {}),
+      }
+    }),
   )
 }
 
@@ -1247,11 +1403,13 @@ function normalizeCategoryList(input: unknown): Category[] {
   for (const raw of rawList) {
     if (!raw || typeof raw.id !== "string" || !raw.id || seen.has(raw.id)) continue
     seen.add(raw.id)
+    const wipLimit = normalizeWipLimit(raw.wipLimit)
     categories.push({
       id: raw.id,
       name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : "Column",
       color: safeColor(raw.color, COLORS[categories.length % COLORS.length]!),
       position: typeof raw.position === "number" && Number.isFinite(raw.position) ? raw.position : categories.length,
+      ...(wipLimit !== undefined ? { wipLimit } : {}),
     })
   }
   return renumberCategories(categories)
@@ -1365,6 +1523,15 @@ export function normalizeBoard(input: Partial<Board> | undefined): Board {
       revision: normalizeRevision(raw.revision),
       dueDate: normalizeDueDate(raw.dueDate),
       manualTodos: normalizeManualTodos(raw.manualTodos),
+      blockedBy: Array.isArray(raw.blockedBy)
+        ? (raw.blockedBy as unknown[]).filter((id): id is string => typeof id === "string" && id.length > 0)
+        : undefined,
+      assignee: typeof raw.assignee === "string" && raw.assignee.trim() ? raw.assignee.trim() : undefined,
+      approvalStatus: normalizeApprovalStatus(raw.approvalStatus),
+      stageEnteredAt:
+        typeof raw.stageEnteredAt === "number" && Number.isFinite(raw.stageEnteredAt)
+          ? raw.stageEnteredAt
+          : undefined,
       notes: typeof raw.notes === "string" ? raw.notes : undefined,
       createdAt,
       updatedAt: typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) ? raw.updatedAt : createdAt,
@@ -1373,8 +1540,37 @@ export function normalizeBoard(input: Partial<Board> | undefined): Board {
     })
   }
 
-  let renumbered = tasks
-  for (const projectID of new Set(tasks.map((task) => task.projectID))) {
+  // Sanitize blockedBy references (same-project, existing IDs, deduped, no self-reference, acyclic).
+  const taskByID = new Map(tasks.map((task) => [task.id, task]))
+  const acceptedBlockedBy = new Map<string, string[]>()
+  const dagView: Board = { version: BOARD_VERSION, categories: orderedCategories, tasks: tasks.map((task) => ({ ...task, blockedBy: undefined })) }
+  const dagTaskIndex = new Map(dagView.tasks.map((task, idx) => [task.id, idx]))
+  const dagTasks = [...dagView.tasks]
+  for (const task of tasks) {
+    if (!task.blockedBy || task.blockedBy.length === 0) continue
+    const accepted: string[] = []
+    const seenDeps = new Set<string>()
+    for (const depID of task.blockedBy) {
+      if (depID === task.id || seenDeps.has(depID)) continue
+      const dep = taskByID.get(depID)
+      if (!dep || dep.projectID !== task.projectID) continue
+      const trial: Board = { version: BOARD_VERSION, categories: orderedCategories, tasks: dagTasks }
+      if (wouldCreateCycle(trial, task.id, depID)) continue
+      seenDeps.add(depID)
+      accepted.push(depID)
+      const idx = dagTaskIndex.get(task.id)
+      if (idx !== undefined) {
+        dagTasks[idx] = { ...dagTasks[idx]!, blockedBy: [...accepted] }
+      }
+    }
+    if (accepted.length > 0) acceptedBlockedBy.set(task.id, accepted)
+  }
+
+  let renumbered: Task[] = tasks.map((task) => ({
+    ...task,
+    blockedBy: acceptedBlockedBy.get(task.id),
+  }))
+  for (const projectID of new Set(renumbered.map((task) => task.projectID))) {
     for (const category of byProject[projectID] ?? orderedCategories) {
       renumbered = renumberGroup(renumbered, projectID, category.id)
     }

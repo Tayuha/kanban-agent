@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { baseName, formatClock, formatCost, formatCount, formatDelta, shortID, timeAgo } from "./format.ts"
+import { baseName, daysInStage, formatClock, formatCost, formatCount, formatDelta, shortID, timeAgo } from "./format.ts"
 
 describe("formatCost", () => {
   it("shows two decimals, more for sub-cent values, and a zero fallback", () => {
@@ -52,5 +52,17 @@ describe("formatClock and formatDelta", () => {
   it("renders a fixed clock and a diff summary", () => {
     expect(formatClock(Date.UTC(2026, 0, 1, 9, 5), "en-GB")).toMatch(/^\d{2}:\d{2}$/)
     expect(formatDelta(3, 1)).toBe("+3 −1")
+  })
+})
+
+describe("daysInStage", () => {
+  const day = 86_400_000
+  const now = 10 * day
+  it("computes whole non-negative days with stageEnteredAt > updatedAt > createdAt fallback", () => {
+    expect(daysInStage({ stageEnteredAt: now - 3 * day - 1000, updatedAt: now, createdAt: now }, now)).toBe(3)
+    expect(daysInStage({ stageEnteredAt: now - day + 1, updatedAt: now, createdAt: now }, now)).toBe(0)
+    expect(daysInStage({ updatedAt: now - 2 * day, createdAt: now - 5 * day }, now)).toBe(2)
+    expect(daysInStage({ stageEnteredAt: now + day, updatedAt: now, createdAt: now }, now)).toBe(0)
+    expect(daysInStage({ stageEnteredAt: Number.NaN, updatedAt: now, createdAt: now }, now)).toBe(0)
   })
 })

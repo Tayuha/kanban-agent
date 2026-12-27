@@ -61,6 +61,9 @@ function makeArchitectureBoard(): {
     categoryID: "estudo-preliminar",
     revision: "R01",
     dueDate: "2026-05-17",
+    assignee: "Ana Silva",
+    approvalStatus: "waiting_client",
+    blockedBy: ["t1"],
     tagIDs: [tagIds.est],
     manualTodos: [
       { content: "Lançar eixos", status: "completed", completed: true },
@@ -151,9 +154,15 @@ describe("client summary", () => {
     expect(report.pendingTasks).toBe(3)
     expect(report.overdueCount).toBe(1)
     expect(report.soonCount).toBe(1)
+    expect(report.blockedCount).toBe(1)
     expect(report.checklistDone).toBe(5)
     expect(report.checklistTotal).toBe(7)
     expect(report.checklistPercent).toBe(71)
+    expect(report.stages[1]?.tasks[0]).toMatchObject({
+      assignee: "Ana Silva",
+      approvalStatus: "waiting_client",
+      blockedByCount: 1,
+    })
 
     expect(report.stages).toHaveLength(6)
     expect(report.stages[0]?.isFinal).toBe(false)
@@ -291,6 +300,10 @@ describe("client summary", () => {
     expect(mdPt).toContain("- **Checklists:** 5/7 (71%)")
     expect(mdPt).toContain("- **Atrasadas:** 1")
     expect(mdPt).toContain("- **Prazo próximo:** 1")
+    expect(mdPt).toContain("- **Bloqueadas:** 1")
+    expect(mdPt).toContain("Ana Silva")
+    expect(mdPt).toContain("Aguardando cliente")
+    expect(mdPt).toContain("Bloqueado (1)")
     expect(mdPt).toContain("| Disciplina / Tag | Tarefas | Etapa final | Checklist | Progresso |")
     expect(mdPt).toContain("## Briefing / Levantamento (1)")
     expect(mdPt).toContain("`R00`")
@@ -327,6 +340,9 @@ describe("client summary", () => {
     expect(mdEn).toContain("claude-opus-5-6")
     expect(mdEn).toContain("2026-05-10 (Overdue)")
     expect(mdEn).toContain("2026-05-17 (Due soon)")
+    expect(mdEn).toContain("- **Blocked:** 1")
+    expect(mdEn).toContain("Waiting client")
+    expect(mdEn).toContain("Blocked (1)")
     expect(mdEn).not.toContain("No tasks in this stage.")
     expect(mdEn).not.toContain("## Anteprojeto (AP)")
     expect(mdEn).not.toContain("  - [x] Receber matrícula")

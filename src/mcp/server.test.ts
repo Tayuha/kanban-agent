@@ -275,4 +275,46 @@ describe("MCP stdio server", () => {
     expect("token" in online).toBe(false)
     expect(JSON.stringify(online)).not.toContain(server.token)
   })
+
+  it("supports assignee, approvalStatus, and cycle-safe blockedBy on create_task and update_task", async () => {
+    const configDir = await makeTempDir("ka-mcp-v12-cfg-")
+    const dataDir = await makeTempDir("ka-mcp-v12-data-")
+    const projectDir = await makeTempDir("ka-mcp-v12-proj-")
+
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: true })
+    servers.push(server)
+    const { project } = await server.registry.addProject(projectDir, { kanbanMode: "simple", checkGit: isGitRepo })
+    const handler = new KanbanMcpHandler({ configDir, dataDir })
+
+    const t1 = (await handler.callTool("create_task", {
+      projectId: project.id,
+      title: "Base task",
+      assignee: "Ana Silva",
+      approvalStatus: "waiting_client",
+    })) as {
+      task: { id: string; assignee?: string; approvalStatus?: string; blockedBy?: string[]; stageEnteredAt?: number }
+    }
+    expect(t1.task.assignee).toBe("Ana Silva")
+    expect(t1.task.approvalStatus).toBe("waiting_client")
+    expect(typeof t1.task.stageEnteredAt).toBe("number")
+
+    const t2 = (await handler.callTool("create_task", {
+      projectId: project.id,
+      title: "Dependent task",
+      blockedBy: [t1.task.id],
+    })) as { task: { id: string; blockedBy?: string[] } }
+    expect(t2.task.blockedBy).toEqual([t1.task.id])
+
+    // Attempt cycle t1 -> t2 (must be rejected silently by sanitizeBlockedBy)
+    const t1Updated = (await handler.callTool("update_task", {
+      projectId: project.id,
+      taskId: t1.task.id,
+      assignee: "Carlos",
+      approvalStatus: "",
+      blockedBy: [t2.task.id],
+    })) as { task: { assignee?: string; approvalStatus?: string; blockedBy?: string[] } }
+    expect(t1Updated.task.assignee).toBe("Carlos")
+    expect(t1Updated.task.approvalStatus).toBeUndefined()
+    expect(t1Updated.task.blockedBy).toBeUndefined()
+  })
 })

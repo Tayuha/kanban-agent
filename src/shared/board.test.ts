@@ -7,6 +7,7 @@ import {
   archiveTask,
   archivedTasks,
   bindSession,
+  blockingTasks,
   boardKey,
   claimTask,
   categories,
@@ -16,6 +17,7 @@ import {
   deleteCategory,
   deleteTag,
   deleteTask,
+  dependentTasks,
   dueDateState,
   effectiveKanbanMode,
   generateBranch,
@@ -29,11 +31,13 @@ import {
   taskTags,
   moveTaskBy,
   moveTaskToCategory,
+  normalizeApprovalStatus,
   normalizeBoard,
   normalizeBoardPreset,
   normalizeDueDate,
   normalizeKanbanMode,
   normalizeRevision,
+  normalizeWipLimit,
   presetCategories,
   presetTags,
   projectTaskCounts,
@@ -49,7 +53,9 @@ import {
   updateCategory,
   updateTag,
   updateTask,
+  VALID_APPROVAL_STATUSES,
   validateBranch,
+  wouldCreateCycle,
 } from "./board.ts"
 import type { CreateTaskInput } from "./board.ts"
 import type { Board } from "./types.ts"
@@ -1201,5 +1207,188 @@ describe("kanban modes and presets", () => {
     expect(() =>
       createTask(defaultBoard(), input({ title: "No branch", branch: undefined })),
     ).toThrow("branch-required")
+  })
+})
+
+describe("v1.2 dependencies, assignee, approval, WIP limits, and stage age", () => {
+  it("normalizes approvalStatus and wipLimit strictly", () => {
+    expect(VALID_APPROVAL_STATUSES).toEqual([
+      "internal",
+      "waiting_client",
+      "waiting_agency",
+      "changes_requested",
+      "approved",
+    ])
+    for (const status of VALID_APPROVAL_STATUSES) {
+      expect(normalizeApprovalStatus(status)).toBe(status)
+    }
+    expect(normalizeApprovalStatus("")).toBeUndefined()
+    expect(normalizeApprovalStatus("pending")).toBeUndefined()
+    expect(normalizeApprovalStatus(null)).toBeUndefined()
+
+    expect(normalizeWipLimit(1)).toBe(1)
+    expect(normalizeWipLimit(10)).toBe(10)
+    expect(normalizeWipLimit(999)).toBe(999)
+    expect(normalizeWipLimit(0)).toBeUndefined()
+    expect(normalizeWipLimit(-3)).toBeUndefined()
+    expect(normalizeWipLimit(1000)).toBeUndefined()
+    expect(normalizeWipLimit(2.5)).toBeUndefined()
+    expect(normalizeWipLimit(Number.NaN)).toBeUndefined()
+    expect(normalizeWipLimit(Number.POSITIVE_INFINITY)).toBeUndefined()
+    expect(normalizeWipLimit("3")).toBeUndefined()
+    expect(normalizeWipLimit(null)).toBeUndefined()
+    expect(normalizeWipLimit(undefined)).toBeUndefined()
+  })
+
+  it("sets, preserves, and clears Category.wipLimit", () => {
+    let board = updateCategory(defaultBoard(), PROJECT, "in-progress", { wipLimit: 3 })
+    expect(categories(board, PROJECT).find((c) => c.id === "in-progress")?.wipLimit).toBe(3)
+    expect(normalizeBoard(board)).toEqual(board)
+
+    // Unrelated update preserves existing wipLimit
+    board = updateCategory(board, PROJECT, "in-progress", { name: "Doing" })
+    expect(categories(board, PROJECT).find((c) => c.id === "in-progress")?.wipLimit).toBe(3)
+
+    // 0 and null clear wipLimit
+    board = updateCategory(board, PROJECT, "in-progress", { wipLimit: 0 })
+    expect(categories(board, PROJECT).find((c) => c.id === "in-progress")?.wipLimit).toBeUndefined()
+    expect("wipLimit" in categories(board, PROJECT).find((c) => c.id === "in-progress")!).toBe(false)
+
+    board = updateCategory(board, PROJECT, "in-progress", { wipLimit: 5 })
+    board = updateCategory(board, PROJECT, "in-progress", { wipLimit: null })
+    expect(categories(board, PROJECT).find((c) => c.id === "in-progress")?.wipLimit).toBeUndefined()
+
+    // normalizeBoard strips invalid wipLimit
+    const bad = normalizeBoard({
+      ...defaultBoard(),
+      categories: [{ id: "todo", name: "Todo", color: "#5b8def", position: 0, wipLimit: -2 }],
+    })
+    expect("wipLimit" in bad.categories[0]!).toBe(false)
+  })
+
+  it("tracks stageEnteredAt on creation and column moves, but preserves it on same-column reorder", () => {
+    let board = createTask(defaultBoard(), input({ id: "t1", branch: "b1", now: 1_000 }))
+    board = createTask(board, input({ id: "t2", branch: "b2", now: 2_000 }))
+    expect(board.tasks.find((t) => t.id === "t1")!.stageEnteredAt).toBe(1_000)
+
+    // Same-column reorder preserves stageEnteredAt
+    board = moveTask(board, "t2", "todo", 0, 5_000)
+    expect(board.tasks.find((t) => t.id === "t2")!.stageEnteredAt).toBe(2_000)
+    expect(board.tasks.find((t) => t.id === "t2")!.updatedAt).toBe(5_000)
+
+    // Cross-column move updates stageEnteredAt
+    board = moveTask(board, "t2", "in-progress", 0, 9_000)
+    expect(board.tasks.find((t) => t.id === "t2")!.stageEnteredAt).toBe(9_000)
+
+    // updateTask with categoryID change also updates stageEnteredAt
+    board = updateTask(board, "t1", { categoryID: "done", title: "Moved" }, 12_000)
+    expect(board.tasks.find((t) => t.id === "t1")!.stageEnteredAt).toBe(12_000)
+  })
+
+  it("persists, updates, clears, and normalizes assignee and approvalStatus", () => {
+    let board = createTask(
+      defaultBoard(),
+      input({ id: "t1", assignee: "  Ana Silva  ", approvalStatus: "waiting_client" }),
+    )
+    expect(board.tasks[0]!.assignee).toBe("Ana Silva")
+    expect(board.tasks[0]!.approvalStatus).toBe("waiting_client")
+    expect(normalizeBoard(board)).toEqual(board)
+
+    board = updateTask(board, "t1", { assignee: "  Bob  ", approvalStatus: "approved" })
+    expect(board.tasks[0]!.assignee).toBe("Bob")
+    expect(board.tasks[0]!.approvalStatus).toBe("approved")
+
+    board = updateTask(board, "t1", { assignee: "   ", approvalStatus: "" })
+    expect(board.tasks[0]!.assignee).toBeUndefined()
+    expect(board.tasks[0]!.approvalStatus).toBeUndefined()
+  })
+
+  it("prevents dependency cycles, resolves blockingTasks/dependentTasks, and cleans up on delete", () => {
+    let board = boardWith([
+      input({ id: "a", branch: "a", categoryID: "todo", now: 1 }),
+      input({ id: "other", branch: "other", projectID: "proj_b", projectRoot: "/b", projectName: "b", now: 1 }),
+    ])
+    board = createTask(
+      board,
+      input({ id: "b", branch: "b", blockedBy: ["a", "a", "missing", "other"], now: 2 }),
+    )
+    board = createTask(board, input({ id: "c", branch: "c", blockedBy: ["b"], now: 3 }))
+
+    expect(board.tasks.find((t) => t.id === "b")!.blockedBy).toEqual(["a"])
+    expect(board.tasks.find((t) => t.id === "c")!.blockedBy).toEqual(["b"])
+
+    // Cycle detection
+    expect(wouldCreateCycle(board, "a", "a")).toBe(true)
+    expect(wouldCreateCycle(board, "a", "b")).toBe(true)
+    expect(wouldCreateCycle(board, "a", "c")).toBe(true)
+    expect(wouldCreateCycle(board, "c", "a")).toBe(false)
+
+    // updateTask rejects cycle edge while accepting safe edges
+    board = updateTask(board, "a", { blockedBy: ["c"] })
+    expect(board.tasks.find((t) => t.id === "a")!.blockedBy).toBeUndefined()
+
+    // Diamond DAG is allowed
+    board = createTask(board, input({ id: "d", branch: "d", blockedBy: ["a"], now: 4 }))
+    board = updateTask(board, "c", { blockedBy: ["b", "d"] })
+    expect(board.tasks.find((t) => t.id === "c")!.blockedBy).toEqual(["b", "d"])
+
+    // blockingTasks & dependentTasks
+    const taskA = board.tasks.find((t) => t.id === "a")!
+    const taskB = board.tasks.find((t) => t.id === "b")!
+    expect(blockingTasks(board, taskB).map((t) => t.id)).toEqual(["a"])
+    expect(dependentTasks(board, taskA).map((t) => t.id)).toEqual(["b", "d"])
+
+    // Moving blocker to final stage ("done") unblocks B
+    board = moveTask(board, "a", "done", 0)
+    expect(blockingTasks(board, board.tasks.find((t) => t.id === "b")!)).toEqual([])
+
+    // Archiving blocker also unblocks dependents
+    board = moveTask(board, "a", "todo", 0)
+    board = archiveTask(board, "a")
+    expect(blockingTasks(board, board.tasks.find((t) => t.id === "b")!)).toEqual([])
+    board = restoreTask(board, "a")
+
+    // deleteTask removes deleted ID from all blockedBy arrays
+    board = deleteTask(board, "a")
+    expect(board.tasks.find((t) => t.id === "b")!.blockedBy).toBeUndefined()
+    expect(board.tasks.find((t) => t.id === "d")!.blockedBy).toBeUndefined()
+
+    // normalizeBoard breaks pre-existing cycles and strips invalid references
+    const cyclic = normalizeBoard({
+      ...defaultBoard(),
+      tasks: [
+        {
+          id: "x",
+          title: "X",
+          projectID: PROJECT,
+          projectRoot: ROOT,
+          projectName: "repo",
+          branch: "x",
+          categoryID: "todo",
+          position: 0,
+          blockedBy: ["y", "x", "missing", "y"],
+          createdAt: 1,
+          updatedAt: 1,
+          archived: false,
+        },
+        {
+          id: "y",
+          title: "Y",
+          projectID: PROJECT,
+          projectRoot: ROOT,
+          projectName: "repo",
+          branch: "y",
+          categoryID: "todo",
+          position: 1,
+          blockedBy: ["x"],
+          createdAt: 2,
+          updatedAt: 2,
+          archived: false,
+        },
+      ],
+    })
+    expect(cyclic.tasks.find((t) => t.id === "x")!.blockedBy).toEqual(["y"])
+    expect(cyclic.tasks.find((t) => t.id === "y")!.blockedBy).toBeUndefined()
+    expect(wouldCreateCycle(cyclic, "y", "x")).toBe(true)
   })
 })
