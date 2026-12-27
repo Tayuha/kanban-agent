@@ -87,6 +87,15 @@ type SelectModal = {
 
 type SystemModal = ConfirmModal | PromptModal | SelectModal
 
+export type HealthInfo = {
+  version: string
+  url?: string
+  port?: number
+  pid?: number
+  configDir: string
+  dataDir: string
+}
+
 type AppContextValue = {
   t: (key: string, params?: Record<string, string | number>) => string
   locale: () => Locale
@@ -161,7 +170,8 @@ type AppContextValue = {
   openUrl(task: Task): void
   runHandoff(task: Task, action?: HandoffAction): Promise<void>
   dismissConflict(projectID: string): void
-  healthInfo: () => { version: string; configDir: string; dataDir: string } | undefined
+  checkServer(): Promise<boolean>
+  healthInfo: () => HealthInfo | undefined
 }
 
 const AppContext = createContext<AppContextValue>()
@@ -183,7 +193,7 @@ export function AppProvider(props: { children: JSX.Element }) {
   const [toasts, setToasts] = createSignal<ToastItem[]>([])
   const [modal, setModal] = createSignal<SystemModal | undefined>()
   const [promptValue, setPromptValue] = createSignal("")
-  const [healthInfo, setHealthInfo] = createSignal<{ version: string; configDir: string; dataDir: string } | undefined>()
+  const [healthInfo, setHealthInfo] = createSignal<HealthInfo | undefined>()
   const [systemDark, setSystemDark] = createSignal(
     typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches,
   )
@@ -678,6 +688,28 @@ export function AppProvider(props: { children: JSX.Element }) {
     else current.resolve(undefined)
   }
 
+  const checkServer = async (): Promise<boolean> => {
+    try {
+      const health = await api.health()
+      setHealthInfo({
+        version: health.version,
+        url: health.url,
+        port: health.port,
+        pid: health.pid,
+        configDir: health.configDir,
+        dataDir: health.dataDir,
+      })
+      setConnection("connected")
+      await refreshProjects()
+      toast("success", t("toast.serverConnected"))
+      return true
+    } catch {
+      setConnection("offline")
+      toast("error", t("toast.serverOffline"))
+      return false
+    }
+  }
+
   createEffect(() => {
     let stop: (() => void) | undefined
     void (async () => {
@@ -687,7 +719,14 @@ export function AppProvider(props: { children: JSX.Element }) {
           api.getPrefs(),
           api.listProjects(),
         ])
-        setHealthInfo({ version: health.version, configDir: health.configDir, dataDir: health.dataDir })
+        setHealthInfo({
+          version: health.version,
+          url: health.url,
+          port: health.port,
+          pid: health.pid,
+          configDir: health.configDir,
+          dataDir: health.dataDir,
+        })
         setPrefs(loadedPrefs)
         setProjects(projRes.projects)
         const initial =
@@ -798,6 +837,7 @@ export function AppProvider(props: { children: JSX.Element }) {
     dismissConflict: (projectID) => {
       if (conflictProjectID() === projectID) setConflictProjectID(undefined)
     },
+    checkServer,
     healthInfo,
   }
 

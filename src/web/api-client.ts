@@ -52,7 +52,16 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
 }
 
 export const api = {
-  health: () => requestJson<{ ok: boolean; version: string; configDir: string; dataDir: string }>("/api/health"),
+  health: () =>
+    requestJson<{
+      ok: boolean
+      version: string
+      url?: string
+      port?: number
+      pid?: number
+      configDir: string
+      dataDir: string
+    }>("/api/health"),
 
   listProjects: () => requestJson<{ projects: RegisteredProject[] }>("/api/projects"),
 

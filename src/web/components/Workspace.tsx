@@ -11,7 +11,9 @@ import { CommandPalette, type PaletteCommand } from "./CommandPalette.tsx"
 import { DetailView } from "./DetailView.tsx"
 import { ColumnsDialog, TagsDialog, TaskDialog } from "./Dialogs.tsx"
 import { HelpView } from "./HelpView.tsx"
+import { OnboardingTour } from "./OnboardingTour.tsx"
 import { ProjectManagerDialog } from "./ProjectManagerDialog.tsx"
+import { ServerDialog } from "./ServerDialog.tsx"
 import { SettingsDialog } from "./SettingsDialog.tsx"
 
 export function Workspace() {
@@ -23,6 +25,9 @@ export function Workspace() {
   const [showColumns, setShowColumns] = createSignal(false)
   const [tagsProjectID, setTagsProjectID] = createSignal<string | undefined>()
   const [showSettings, setShowSettings] = createSignal(false)
+  const [showServer, setShowServer] = createSignal(false)
+  const [showTour, setShowTour] = createSignal(false)
+  const [tourBannerDismissed, setTourBannerDismissed] = createSignal(false)
   const [showPalette, setShowPalette] = createSignal(false)
   const [drawerOpen, setDrawerOpen] = createSignal(false)
   const [wide, setWide] = createSignal(
@@ -186,6 +191,8 @@ export function Workspace() {
         showColumns() ||
         tagsProjectID() ||
         showSettings() ||
+        showServer() ||
+        showTour() ||
         showPalette(),
     )
 
@@ -205,6 +212,8 @@ export function Workspace() {
       { id: "columns", label: app.t("command.columns"), icon: "sliders", disabled: !hasProject, run: () => setShowColumns(true) },
       { id: "tags", label: app.t("command.tags"), icon: "tags", disabled: !hasProject, run: () => setTagsProjectID(projectID()) },
       { id: "settings", label: app.t("command.settings"), icon: "settings", run: () => setShowSettings(true) },
+      { id: "server", label: app.t("command.server"), icon: "refresh", run: () => setShowServer(true) },
+      { id: "tour", label: app.t("command.tour"), icon: "help", run: () => setShowTour(true) },
       { id: "search", label: app.t("command.search"), icon: "search", shortcut: "/", run: () => { setView("board"); queueMicrotask(() => searchRef?.focus()) } },
       { id: "compact", label: app.t("command.compact"), icon: compact() ? "expand" : "collapse", shortcut: "C", run: toggleCompact },
       { id: "theme", label: `${app.t("command.theme")} (${app.prefs().theme})`, icon: app.resolvedTheme() === "dark" ? "sun" : "moon", run: () => app.cycleTheme() },
@@ -345,17 +354,21 @@ export function Workspace() {
                 : app.t("pill.tasks", { count: activeTasks().length })}
             </span>
           </Show>
-          <span
+          <button
+            type="button"
             class="kb-conn"
+            data-tour="server"
             data-state={app.connection()}
-            title={app.t(`conn.${app.connection()}`)}
+            title={app.t("action.server")}
+            aria-label={app.t("action.server")}
+            onClick={() => setShowServer(true)}
           >
             <span class="kb-conn-dot" />
             <span>{app.t(`conn.${app.connection()}`)}</span>
-          </span>
+          </button>
         </div>
 
-        <div class="kb-topbar-project">
+        <div class="kb-topbar-project" data-tour="projects">
           <Select
             label={app.t("project.label")}
             options={app.projects().map((p) => ({ value: p.id, label: p.name }))}
@@ -368,7 +381,7 @@ export function Workspace() {
             {app.t("action.projects")}
           </Button>
           <Show when={projectID()}>
-            <div class="kb-mode-switch" role="group" aria-label={app.t("mode.label")}>
+            <div class="kb-mode-switch" data-tour="mode" role="group" aria-label={app.t("mode.label")}>
               {(["full", "simple"] as const).map((mode) => {
                 const active = () => app.kanbanMode(projectID()) === mode
                 return (
@@ -389,15 +402,19 @@ export function Workspace() {
         </div>
 
         <div class="kb-actions">
-          <Button variant="contrast" size="small" icon="plus" onClick={() => openNewTask()}>
-            {app.t("action.newTask")}
-          </Button>
+          <span class="kb-tour-anchor" data-tour="new-task">
+            <Button variant="contrast" size="small" icon="plus" onClick={() => openNewTask()}>
+              {app.t("action.newTask")}
+            </Button>
+          </span>
           <Tooltip value={app.t("command.palette")}>
             <IconButton icon="command" label={app.t("command.palette")} size="small" onClick={() => setShowPalette(true)} />
           </Tooltip>
-          <Tooltip value={app.t("action.columns")}>
-            <IconButton icon="sliders" label={app.t("action.columns")} size="small" disabled={!projectID()} onClick={() => setShowColumns(true)} />
-          </Tooltip>
+          <span class="kb-tour-anchor" data-tour="columns">
+            <Tooltip value={app.t("action.columns")}>
+              <IconButton icon="sliders" label={app.t("action.columns")} size="small" disabled={!projectID()} onClick={() => setShowColumns(true)} />
+            </Tooltip>
+          </span>
           <Tooltip value={app.t("action.tags")}>
             <IconButton icon="tags" label={app.t("action.tags")} size="small" disabled={!projectID()} onClick={() => setTagsProjectID(projectID())} />
           </Tooltip>
@@ -424,9 +441,24 @@ export function Workspace() {
               onClick={() => app.cycleTheme()}
             />
           </Tooltip>
-          <Tooltip value={app.t("action.settings")}>
-            <IconButton icon="settings" label={app.t("action.settings")} size="small" onClick={() => setShowSettings(true)} />
-          </Tooltip>
+          <span class="kb-tour-anchor" data-tour="settings">
+            <Tooltip value={app.t("action.settings")}>
+              <IconButton icon="settings" label={app.t("action.settings")} size="small" onClick={() => setShowSettings(true)} />
+            </Tooltip>
+          </span>
+          <button
+            type="button"
+            class="kb-btn"
+            data-variant="neutral"
+            data-size="small"
+            data-action="tour"
+            aria-label={app.t("action.tour")}
+            title={app.t("command.tour")}
+            onClick={() => setShowTour(true)}
+          >
+            <Icon name="help" size="small" />
+            <span>{app.t("action.tour")}</span>
+          </button>
           <Tooltip value={app.t("action.help")}>
             <IconButton
               icon="help"
@@ -514,6 +546,41 @@ export function Workspace() {
         </div>
       </Show>
 
+      <Show when={app.connection() === "offline"}>
+        <div class="kb-offline-banner" role="alert">
+          <span>{app.t("server.offline.banner")}</span>
+          <div class="kb-conflict-actions">
+            <Button variant="neutral" size="small" icon="refresh" onClick={() => setShowServer(true)}>
+              {app.t("server.offline.action")}
+            </Button>
+          </div>
+        </div>
+      </Show>
+
+      <Show when={!app.prefs().tourCompleted && !tourBannerDismissed() && !showTour()}>
+        <div class="kb-tour-banner" data-tour-banner="true">
+          <div class="kb-tour-banner-copy">
+            <strong>{app.t("tour.banner.title")}</strong>{" "}
+            <span class="kb-note">{app.t("tour.banner.body")}</span>
+          </div>
+          <div class="kb-conflict-actions">
+            <Button variant="contrast" size="small" onClick={() => setShowTour(true)}>
+              {app.t("tour.banner.start")}
+            </Button>
+            <Button
+              variant="ghost"
+              size="small"
+              onClick={() => {
+                setTourBannerDismissed(true)
+                void app.updatePrefs({ tourCompleted: true })
+              }}
+            >
+              {app.t("tour.banner.dismiss")}
+            </Button>
+          </div>
+        </div>
+      </Show>
+
       <Show when={app.conflictProjectID() && app.conflictProjectID() === projectID()}>
         <div class="kb-conflict-banner" role="alert">
           <span>
@@ -538,9 +605,17 @@ export function Workspace() {
               <Icon name="task" />
               <h1>{app.t("panel.title")}</h1>
               <p class="kb-note">{app.t("project.noProjects")}</p>
-              <Button variant="contrast" icon="folder" onClick={() => setShowProjects(true)}>
-                {app.t("project.add")}
-              </Button>
+              <div class="kb-welcome-actions">
+                <Button variant="contrast" icon="folder" onClick={() => setShowProjects(true)}>
+                  {app.t("project.add")}
+                </Button>
+                <Button variant="neutral" icon="help" onClick={() => setShowTour(true)}>
+                  {app.t("action.tour")}
+                </Button>
+                <Button variant="neutral" icon="refresh" onClick={() => setShowServer(true)}>
+                  {app.t("action.server")}
+                </Button>
+              </div>
             </div>
           }
         >
@@ -595,7 +670,10 @@ export function Workspace() {
             </Match>
             <Match when={view() === "help"}>
               <div class="kb-scroll kb-narrow-page">
-                <HelpView />
+                <HelpView
+                  onStartTour={() => setShowTour(true)}
+                  onOpenServer={() => setShowServer(true)}
+                />
               </div>
             </Match>
           </Switch>
@@ -634,6 +712,19 @@ export function Workspace() {
       </Show>
       <Show when={showSettings()}>
         <SettingsDialog onClose={() => setShowSettings(false)} />
+      </Show>
+      <Show when={showServer()}>
+        <ServerDialog onClose={() => setShowServer(false)} />
+      </Show>
+      <Show when={showTour()}>
+        <OnboardingTour
+          onClose={() => setShowTour(false)}
+          onComplete={() => {
+            setShowTour(false)
+            setTourBannerDismissed(true)
+            void app.updatePrefs({ tourCompleted: true })
+          }}
+        />
       </Show>
       <Show when={showPalette()}>
         <CommandPalette commands={commands()} onClose={() => setShowPalette(false)} />
