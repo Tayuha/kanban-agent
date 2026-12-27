@@ -239,6 +239,7 @@ export function BoardView(props: BoardViewProps) {
                       const live = () => liveOf(task)
                       const status = (): TaskStatus => live()?.status ?? "none"
                       const harnessLabel = () => live()?.harness ?? task.harness
+                      const modelLabel = () => live()?.model ?? task.model
                       const cardTodos = (): TodoSummary | undefined => {
                         const manual = normalizeTodos(task.manualTodos)
                         const liveTodos = live()?.todos && live()!.todos!.total > 0 ? live()!.todos : undefined
@@ -398,7 +399,10 @@ export function BoardView(props: BoardViewProps) {
                                 />
                               </Show>
                               <Show when={!isSimple() && harnessLabel()}>
-                                <span class="kb-badge">{harnessLabel()}</span>
+                                <span class="kb-badge" data-badge="harness">{harnessLabel()}</span>
+                              </Show>
+                              <Show when={!isSimple() && modelLabel()}>
+                                <span class="kb-badge kb-badge-model" data-badge="model">{modelLabel()}</span>
                               </Show>
                               <Show when={cardTodos() && cardTodos()!.total > 0}>
                                 <Progress todos={cardTodos()} />

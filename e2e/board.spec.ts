@@ -101,18 +101,20 @@ test("full browser workflow: project register, real worktree, move, SSE live age
     await expect(projectsDialog.getByText("Git repo")).toBeVisible()
     await projectsDialog.getByRole("button", { name: "Close" }).first().click()
 
-    // Create task with real git branch worktree
+    // Create task with real git branch worktree, separate harness and AI model
     await page.getByRole("button", { name: "New task" }).first().click()
     await page.getByLabel("Title").fill("E2E feature card")
     await page.getByLabel("Branch name").fill("feature/e2e-test")
-    await page.getByLabel("Harness / agent").fill("claude")
+    await page.getByLabel("Harness / agent").fill("claude-code")
+    await page.getByLabel("Model", { exact: true }).fill("gemini-helium-high")
     await page.getByLabel("Prompt").fill("Build the E2E test flow")
     await page.getByRole("button", { name: "Create task" }).click()
 
     const card = page.locator(".kb-card", { hasText: "E2E feature card" })
     await expect(card).toBeVisible()
     await expect(card).toContainText("feature/e2e-test")
-    await expect(card).toContainText("claude")
+    await expect(card.locator('[data-badge="harness"]')).toHaveText("claude-code")
+    await expect(card.locator('[data-badge="model"]')).toHaveText("gemini-helium-high")
 
     // Verify real git branch and worktree directory exist on disk
     const boardPath = join(repo, "kanban-board.json")
@@ -129,9 +131,14 @@ test("full browser workflow: project register, real worktree, move, SSE live age
     })
     expect(branchList.trim()).toContain("feature/e2e-test")
 
-    // Select card & move to next column via Shift+ArrowRight
+    // Select card, verify separate Harness & Model rows in DetailView, then move via Shift+ArrowRight
     await card.click()
-    await expect(page.locator("aside.kb-drawer")).toBeVisible()
+    const detailDrawer = page.locator("aside.kb-drawer")
+    await expect(detailDrawer).toBeVisible()
+    await expect(detailDrawer.locator("dt", { hasText: /^Harness$/ })).toBeVisible()
+    await expect(detailDrawer.locator('[data-detail="harness"]')).toHaveText("claude-code")
+    await expect(detailDrawer.locator("dt", { hasText: /^Model$/ })).toBeVisible()
+    await expect(detailDrawer.locator('[data-detail="model"]')).toHaveText("gemini-helium-high")
     await page.keyboard.press("Escape") // clear? wait Esc closes drawer first! Let's re-select card and press Shift+ArrowRight.
     await card.click()
     await page.locator(".kb-topbar").click({ position: { x: 20, y: 10 } })
@@ -156,15 +163,37 @@ test("full browser workflow: project register, real worktree, move, SSE live age
         taskId: createdTask.id,
         status: "running",
         harness: "codex",
+        model: "claude-opus-5-6",
         cost: 0.35,
         todos: [{ content: "Verify live SSE", status: "completed" }],
       }),
     })
     expect(runRes.status).toBe(200)
-    await expect(card).toContainText("codex")
+    await expect(card.locator('[data-badge="harness"]')).toHaveText("codex")
+    await expect(card.locator('[data-badge="model"]')).toHaveText("claude-opus-5-6")
     await expect(card).toContainText("$0.35")
     await expect(card).toContainText("1/1")
     await expect(card.locator('.kb-card-foot .kb-dot[data-status="running"]')).toBeVisible()
+
+    // Verify simple mode hides both harness & model badges/rows cleanly, and switching back restores them
+    const modeSwitch = page.locator(".kb-mode-switch")
+    await modeSwitch.locator('[data-mode-option="simple"]').click()
+    await expect(modeSwitch.locator('[data-mode-option="simple"]')).toHaveAttribute("aria-pressed", "true")
+    await expect(card.locator('[data-badge="harness"]')).toHaveCount(0)
+    await expect(card.locator('[data-badge="model"]')).toHaveCount(0)
+    await card.click()
+    await expect(detailDrawer).toBeVisible()
+    await expect(detailDrawer.locator('[data-detail="harness"]')).toHaveCount(0)
+    await expect(detailDrawer.locator('[data-detail="model"]')).toHaveCount(0)
+    await expect(detailDrawer.locator("dt", { hasText: /^Harness$/ })).toHaveCount(0)
+    await expect(detailDrawer.locator("dt", { hasText: /^Model$/ })).toHaveCount(0)
+
+    await modeSwitch.locator('[data-mode-option="full"]').click()
+    await expect(modeSwitch.locator('[data-mode-option="full"]')).toHaveAttribute("aria-pressed", "true")
+    await expect(card.locator('[data-badge="harness"]')).toHaveText("codex")
+    await expect(card.locator('[data-badge="model"]')).toHaveText("claude-opus-5-6")
+    await expect(detailDrawer.locator('[data-detail="harness"]')).toHaveText("codex")
+    await expect(detailDrawer.locator('[data-detail="model"]')).toHaveText("claude-opus-5-6")
     await maybeScreenshot(page, "full-git-board.png")
 
     // Transition to idle
@@ -295,6 +324,7 @@ test("simplified engineering mode: non-Git folder, PT-BR, checklist, detail draw
     const taskDialog = page.getByRole("dialog", { name: "Nova tarefa" })
     await expect(taskDialog.getByLabel("Nome da branch")).toHaveCount(0)
     await expect(taskDialog.getByLabel("Harness / agente")).toHaveCount(0)
+    await expect(taskDialog.getByLabel("Modelo")).toHaveCount(0)
     await expect(taskDialog.getByLabel("Prompt")).toHaveCount(0)
     await expect(taskDialog.getByLabel("Criar uma worktree git")).toHaveCount(0)
 

@@ -65,6 +65,7 @@ export function DetailView(props: DetailViewProps) {
   )
 
   const live = () => (props.task ? app.live(props.task.projectID)?.tasks[props.task.id] : undefined)
+  const modelLabel = () => live()?.model ?? props.task?.model
   const board = () => app.board(props.task?.projectID)
   const tags = () => (props.task ? taskTags(board(), props.task) : [])
   const status = () => live()?.status ?? "none"
@@ -319,7 +320,11 @@ export function DetailView(props: DetailViewProps) {
               </Show>
               <Show when={live()?.harness ?? task().harness}>
                 <dt>{app.t("detail.harness")}</dt>
-                <dd class="kb-mono">{live()?.harness ?? task().harness}</dd>
+                <dd class="kb-mono" data-detail="harness">{live()?.harness ?? task().harness}</dd>
+              </Show>
+              <Show when={modelLabel()}>
+                <dt>{app.t("detail.model")}</dt>
+                <dd class="kb-mono" data-detail="model">{modelLabel()}</dd>
               </Show>
               <dt>{app.t("detail.cost")}</dt>
               <dd>{formatCost(live()?.cost)}</dd>

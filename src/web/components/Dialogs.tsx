@@ -53,6 +53,7 @@ export function TaskDialog(props: {
   const [base, setBase] = createSignal(props.task?.baseBranch ?? "")
   const [categoryID, setCategoryID] = createSignal(props.task?.categoryID ?? initialCategory())
   const [harness, setHarness] = createSignal(props.task?.harness ?? app.prefs().defaultHarness)
+  const [model, setModel] = createSignal(props.task?.model ?? app.prefs().defaultModel)
   const [externalUrl, setExternalUrl] = createSignal(props.task?.externalUrl ?? "")
   const [notes, setNotes] = createSignal(props.task?.notes ?? "")
   const [prompt, setPrompt] = createSignal(props.task?.prompt ?? app.prefs().initialPrompt)
@@ -170,6 +171,7 @@ export function TaskDialog(props: {
           : {
               prompt: prompt().trim(),
               harness: harness().trim(),
+              model: model().trim(),
             }),
         externalUrl: externalUrl().trim(),
         categoryID: categoryID(),
@@ -206,6 +208,7 @@ export function TaskDialog(props: {
           notes: notes().trim() || undefined,
           prompt: prompt().trim() || undefined,
           harness: harness().trim() || undefined,
+          model: isSimple() ? undefined : (model().trim() || undefined),
           externalUrl: externalUrl().trim() || undefined,
           makeWorktree: branches().isRepo && makeWorktree(),
           worktreeMode: worktreeMode(),
@@ -326,34 +329,31 @@ export function TaskDialog(props: {
           </Show>
         </Show>
 
-        <Show
-          when={!isSimple()}
-          fallback={
-            <Field label={app.t("task.field.category")}>
-              <Select
-                label={app.t("task.field.category")}
-                options={categories(boardFor(projectID()), projectID()).map((c) => ({ value: c.id, label: c.name }))}
-                value={categoryID()}
-                onChange={setCategoryID}
-              />
-            </Field>
-          }
-        >
+        <Field label={app.t("task.field.category")}>
+          <Select
+            label={app.t("task.field.category")}
+            options={categories(boardFor(projectID()), projectID()).map((c) => ({ value: c.id, label: c.name }))}
+            value={categoryID()}
+            onChange={setCategoryID}
+          />
+        </Field>
+
+        <Show when={!isSimple()}>
           <div class="kb-two-col">
-            <Field label={app.t("task.field.category")}>
-              <Select
-                label={app.t("task.field.category")}
-                options={categories(boardFor(projectID()), projectID()).map((c) => ({ value: c.id, label: c.name }))}
-                value={categoryID()}
-                onChange={setCategoryID}
-              />
-            </Field>
             <Field label={app.t("task.field.harness")}>
               <TextInput
                 label={app.t("task.field.harness")}
                 value={harness()}
                 placeholder={app.t("task.field.harness.placeholder")}
                 onInput={setHarness}
+              />
+            </Field>
+            <Field label={app.t("task.field.model")}>
+              <TextInput
+                label={app.t("task.field.model")}
+                value={model()}
+                placeholder={app.t("task.field.model.placeholder")}
+                onInput={setModel}
               />
             </Field>
           </div>

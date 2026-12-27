@@ -52,6 +52,7 @@ export type CreateTaskInputArgs = {
   notes?: string
   prompt?: string
   harness?: string
+  model?: string
   externalUrl?: string
   tagIDs?: string[]
   manualTodos?: readonly TodoItem[]
@@ -152,6 +153,7 @@ type AppContextValue = {
       categoryID?: string
       tagIDs?: string[]
       harness?: string
+      model?: string
       prompt?: string
       externalUrl?: string
       manualTodos?: readonly TodoItem[]
@@ -447,6 +449,7 @@ export function AppProvider(props: { children: JSX.Element }) {
       title: task.title,
       prompt: task.prompt ?? "",
       harness: task.harness || prefs().defaultHarness,
+      model: task.model || prefs().defaultModel,
       taskId: task.id,
     })
 
@@ -536,6 +539,7 @@ export function AppProvider(props: { children: JSX.Element }) {
       worktreePath,
       worktreeMode,
       harness: input.harness,
+      model: input.model,
       prompt: input.prompt,
       externalUrl: input.externalUrl,
       manualTodos: input.manualTodos,
@@ -569,6 +573,7 @@ export function AppProvider(props: { children: JSX.Element }) {
       categoryID?: string
       tagIDs?: string[]
       harness?: string
+      model?: string
       prompt?: string
       externalUrl?: string
       manualTodos?: readonly TodoItem[]

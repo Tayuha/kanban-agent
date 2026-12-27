@@ -235,8 +235,16 @@ export function SettingsDialog(props: { onClose(): void }) {
             <TextInput
               label={app.t("settings.defaultHarness")}
               value={prefs().defaultHarness}
-              placeholder="claude / codex / opencode / gemini"
+              placeholder="antigravity / claude-code / opencode / cursor / unsloth"
               onInput={(defaultHarness) => void app.updatePrefs({ defaultHarness })}
+            />
+          </SettingsRow>
+          <SettingsRow title={app.t("settings.defaultModel")} description={app.t("settings.defaultModel.description")}>
+            <TextInput
+              label={app.t("settings.defaultModel")}
+              value={prefs().defaultModel}
+              placeholder="gemini-helium-high / claude-opus-5-6 / qwen-4"
+              onInput={(defaultModel) => void app.updatePrefs({ defaultModel })}
             />
           </SettingsRow>
           <SettingsRow title={app.t("settings.prompt")} description={app.t("settings.prompt.description")}>
