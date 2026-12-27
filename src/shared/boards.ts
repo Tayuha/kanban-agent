@@ -58,12 +58,13 @@ export function withBoard(map: BoardMap, key: string, board: Board): BoardMap {
 }
 
 function projectSlice(board: Board, key: string, projectID?: string): Board {
-  if (!key && !projectID) return defaultBoard()
+  const withMode = (next: Board): Board => (board.mode ? { ...next, mode: board.mode } : next)
+  if (!key && !projectID) return withMode(defaultBoard())
   const match = (task: Task) =>
     (!!key && projectKey(task.projectRoot, task.projectID) === key) ||
     (!!projectID && !task.projectRoot && task.projectID === projectID)
   const tasks = board.tasks.filter(match)
-  if (tasks.length === 0) return defaultBoard()
+  if (tasks.length === 0) return withMode(defaultBoard())
 
   const owner = tasks[0]!.projectID
   const columns: readonly Category[] =
@@ -71,6 +72,7 @@ function projectSlice(board: Board, key: string, projectID?: string): Board {
   const tags: readonly Tag[] = tagsOf(board, owner)
   return normalizeBoard({
     version: BOARD_VERSION,
+    ...(board.mode ? { mode: board.mode } : {}),
     categories: columns,
     tags: [...tags],
     tasks,
@@ -106,6 +108,7 @@ export function splitLegacyBoard(legacy: Board): BoardMap {
     const tags = owner ? tagsOf(normalized, owner) : (normalized.tags ?? [])
     map[key] = normalizeBoard({
       version: BOARD_VERSION,
+      ...(normalized.mode ? { mode: normalized.mode } : {}),
       categories: columns,
       tags: [...tags],
       tasks,

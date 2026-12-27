@@ -3,6 +3,7 @@ import {
   addCategory,
   adoptProject,
   addTag,
+  applyBoardPreset,
   archiveTask,
   archivedTasks,
   bindSession,
@@ -15,6 +16,7 @@ import {
   deleteCategory,
   deleteTag,
   deleteTask,
+  effectiveKanbanMode,
   generateBranch,
   hasBranch,
   hasManagedWorktree,
@@ -26,11 +28,15 @@ import {
   moveTaskBy,
   moveTaskToCategory,
   normalizeBoard,
+  normalizeBoardPreset,
+  normalizeKanbanMode,
+  presetCategories,
   projectTaskCounts,
   restoreTask,
   restoreDeletedTask,
   sameBoard,
   safeColor,
+  setBoardMode,
   tagsOf,
   taskDirectory,
   tasksFor,
@@ -101,6 +107,8 @@ describe("DEFAULT_PREFS", () => {
     expect(DEFAULT_PREFS.theme).toBe("system")
     expect(DEFAULT_PREFS.defaultWorktreeMode).toBe("branch")
     expect(DEFAULT_PREFS.handoffEditor).toBe("vscode")
+    expect(DEFAULT_PREFS.defaultKanbanMode).toBe("full")
+    expect(DEFAULT_PREFS.locale).toBe("auto")
   })
 })
 
@@ -809,5 +817,154 @@ describe("branches", () => {
     expect(validateBranch("a b")).toBe("branch-invalid")
     expect(validateBranch("a.lock")).toBe("branch-lock")
     expect(validateBranch("/a")).toBe("branch-slash")
+  })
+})
+
+describe("kanban modes and presets", () => {
+  it("normalizes modes and presets strictly", () => {
+    expect(normalizeKanbanMode("full")).toBe("full")
+    expect(normalizeKanbanMode("simple")).toBe("simple")
+    expect(normalizeKanbanMode("other")).toBeUndefined()
+    expect(normalizeKanbanMode(undefined)).toBeUndefined()
+
+    expect(normalizeBoardPreset("default")).toBe("default")
+    expect(normalizeBoardPreset("engineering")).toBe("engineering")
+    expect(normalizeBoardPreset("custom")).toBeUndefined()
+    expect(normalizeBoardPreset(null)).toBeUndefined()
+  })
+
+  it("resolves effectiveKanbanMode with board > project > non-git > prefs > full precedence", () => {
+    const simpleBoard = setBoardMode(defaultBoard(), "simple")
+    const fullBoard = setBoardMode(defaultBoard(), "full")
+    const gitProj = { isGitRepo: true, kanbanMode: undefined }
+    const nonGitProj = { isGitRepo: false, kanbanMode: undefined }
+
+    expect(effectiveKanbanMode(simpleBoard, { isGitRepo: true, kanbanMode: "full" }, { defaultKanbanMode: "full" })).toBe("simple")
+    expect(effectiveKanbanMode(fullBoard, { isGitRepo: false, kanbanMode: "simple" }, { defaultKanbanMode: "simple" })).toBe("full")
+    expect(effectiveKanbanMode(defaultBoard(), { isGitRepo: true, kanbanMode: "simple" }, { defaultKanbanMode: "full" })).toBe("simple")
+    expect(effectiveKanbanMode(defaultBoard(), { isGitRepo: false, kanbanMode: "full" }, { defaultKanbanMode: "simple" })).toBe("full")
+    expect(effectiveKanbanMode(defaultBoard(), nonGitProj, { defaultKanbanMode: "full" })).toBe("simple")
+    expect(effectiveKanbanMode(defaultBoard(), gitProj, { defaultKanbanMode: "simple" })).toBe("simple")
+    expect(effectiveKanbanMode(undefined, gitProj)).toBe("full")
+    expect(effectiveKanbanMode(undefined, undefined)).toBe("full")
+  })
+
+  it("sets board mode immutably and keeps v1 boards free of mode", () => {
+    const base = defaultBoard()
+    expect("mode" in base).toBe(false)
+    expect("mode" in normalizeBoard(base)).toBe(false)
+
+    const simple = setBoardMode(base, "simple")
+    expect(simple.mode).toBe("simple")
+    expect(base.mode).toBeUndefined()
+    expect(setBoardMode(simple, "simple")).toBe(simple)
+
+    expect(normalizeBoard(simple).mode).toBe("simple")
+    expect("mode" in normalizeBoard({ ...base, mode: "invalid" as never })).toBe(false)
+  })
+
+  it("returns localized default and engineering preset categories with stable ids and distinct colors", () => {
+    const defaultEn = presetCategories("default", "en")
+    expect(defaultEn.map((category) => category.name)).toEqual(["Todo", "In progress", "Done"])
+    expect(defaultEn.map((category) => category.id)).toEqual(["todo", "in-progress", "done"])
+
+    const defaultPt = presetCategories("default", "pt-BR")
+    expect(defaultPt.map((category) => category.name)).toEqual(["A fazer", "Em andamento", "Concluído"])
+
+    const engEn = presetCategories("engineering", "en")
+    expect(engEn.map((category) => category.id)).toEqual([
+      "briefing",
+      "estudo-preliminar",
+      "anteprojeto",
+      "projeto-executivo",
+      "entrega",
+    ])
+    expect(engEn.map((category) => category.name)).toEqual([
+      "Briefing / Survey",
+      "Preliminary Study",
+      "Design Development",
+      "Executive Design",
+      "Approval / Handover",
+    ])
+    expect(new Set(engEn.map((category) => category.color)).size).toBe(engEn.length)
+    expect(engEn.map((category) => category.position)).toEqual([0, 1, 2, 3, 4])
+
+    const engPt = presetCategories("engineering", "pt-BR")
+    expect(engPt.map((category) => category.id)).toEqual(engEn.map((category) => category.id))
+    expect(engPt.map((category) => category.name)).toEqual([
+      "Briefing / Levantamento",
+      "Estudo Preliminar",
+      "Anteprojeto",
+      "Projeto Executivo",
+      "Aprovação / Entrega",
+    ])
+  })
+
+  it("applies presets safely by re-homing tasks without dropping them", () => {
+    let board = boardWith([
+      input({ id: "t1", categoryID: "todo", branch: "a", now: 1 }),
+      input({ id: "t2", categoryID: "in-progress", branch: "b", now: 2 }),
+      input({ id: "t3", categoryID: "done", branch: "c", now: 3 }),
+      input({
+        id: "other",
+        projectID: "proj_b",
+        projectRoot: "/other",
+        projectName: "other",
+        categoryID: "in-progress",
+        branch: "d",
+        now: 4,
+      }),
+    ])
+
+    board = applyBoardPreset(board, PROJECT, "engineering", "pt-BR")
+    expect(categories(board, PROJECT).map((category) => category.id)).toEqual([
+      "briefing",
+      "estudo-preliminar",
+      "anteprojeto",
+      "projeto-executivo",
+      "entrega",
+    ])
+    expect(tasksFor(board, PROJECT, "briefing").map((task) => task.id)).toEqual(["t1", "t2", "t3"])
+    expect(tasksFor(board, PROJECT, "briefing").map((task) => task.position)).toEqual([0, 1, 2])
+    expect(board.tasks.find((task) => task.id === "other")!.categoryID).toBe("in-progress")
+
+    board = moveTask(board, "t2", "anteprojeto", 0)
+    board = applyBoardPreset(board, PROJECT, "default", "pt-BR")
+    expect(categories(board, PROJECT).map((category) => category.name)).toEqual([
+      "A fazer",
+      "Em andamento",
+      "Concluído",
+    ])
+    expect(tasksFor(board, PROJECT, "todo").map((task) => task.id)).toHaveLength(3)
+  })
+
+  it("allows empty branch in simple mode when title is present and ignores empty branches in hasBranch", () => {
+    let board = createTask(
+      defaultBoard(),
+      input({ id: "s1", title: "Levantamento topográfico", branch: undefined, allowEmptyBranch: true }),
+    )
+    board = createTask(
+      board,
+      input({ id: "s2", title: "Estudo de insolação", branch: "   ", allowEmptyBranch: true }),
+    )
+    expect(board.tasks.map((task) => task.branch)).toEqual(["", ""])
+    expect(board.tasks.map((task) => task.title)).toEqual([
+      "Levantamento topográfico",
+      "Estudo de insolação",
+    ])
+    expect(isBoardLike(board)).toBe(true)
+    expect(normalizeBoard(board)).toEqual(board)
+    expect(hasBranch(board, PROJECT, "")).toBe(false)
+    expect(hasBranch(board, PROJECT, "   ")).toBe(false)
+
+    expect(() =>
+      createTask(defaultBoard(), input({ title: "   ", branch: "", allowEmptyBranch: true })),
+    ).toThrow("title-required")
+    expect(() =>
+      createTask(defaultBoard(), input({ title: "No branch", branch: "" })),
+    ).toThrow("branch-required")
+    expect(() =>
+      createTask(defaultBoard(), input({ title: "No branch", branch: undefined })),
+    ).toThrow("branch-required")
   })
 })

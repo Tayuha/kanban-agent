@@ -1,4 +1,16 @@
-import type { Board, Category, Prefs, Tag, Task, TodoItem, WorktreeMode } from "./types.ts"
+import type {
+  Board,
+  BoardPreset,
+  Category,
+  KanbanMode,
+  Locale,
+  Prefs,
+  RegisteredProject,
+  Tag,
+  Task,
+  TodoItem,
+  WorktreeMode,
+} from "./types.ts"
 
 export const BOARD_VERSION = 1
 
@@ -27,6 +39,8 @@ export const DEFAULT_PREFS: Prefs = {
   columnWidth: 280,
   density: "comfortable",
   theme: "system",
+  locale: "auto",
+  defaultKanbanMode: "full",
   notify: true,
   initialPrompt: "",
   defaultWorktreeMode: "branch",
@@ -136,6 +150,88 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function normalizeWorktreeMode(value: unknown): WorktreeMode | undefined {
   return value === "branch" || value === "detached" ? value : undefined
+}
+
+export function normalizeKanbanMode(value: unknown): KanbanMode | undefined {
+  return value === "full" || value === "simple" ? value : undefined
+}
+
+export function normalizeBoardPreset(value: unknown): BoardPreset | undefined {
+  return value === "default" || value === "engineering" ? value : undefined
+}
+
+export function effectiveKanbanMode(
+  board: Board | undefined,
+  project: Pick<RegisteredProject, "kanbanMode" | "isGitRepo"> | undefined,
+  prefs?: Pick<Prefs, "defaultKanbanMode">,
+): KanbanMode {
+  return board?.mode ?? project?.kanbanMode ?? (project && !project.isGitRepo ? "simple" : prefs?.defaultKanbanMode ?? "full")
+}
+
+export function setBoardMode(board: Board, mode: KanbanMode): Board {
+  return board.mode === mode ? board : { ...board, mode }
+}
+
+export function presetCategories(preset: BoardPreset, locale: Locale = "en"): Category[] {
+  if (preset === "engineering") {
+    const names =
+      locale === "pt-BR"
+        ? [
+            "Briefing / Levantamento",
+            "Estudo Preliminar",
+            "Anteprojeto",
+            "Projeto Executivo",
+            "Aprovação / Entrega",
+          ]
+        : [
+            "Briefing / Survey",
+            "Preliminary Study",
+            "Design Development",
+            "Executive Design",
+            "Approval / Handover",
+          ]
+    return [
+      { id: "briefing", name: names[0]!, color: COLORS[0]!, position: 0 },
+      { id: "estudo-preliminar", name: names[1]!, color: COLORS[2]!, position: 1 },
+      { id: "anteprojeto", name: names[2]!, color: COLORS[1]!, position: 2 },
+      { id: "projeto-executivo", name: names[3]!, color: COLORS[5]!, position: 3 },
+      { id: "entrega", name: names[4]!, color: COLORS[3]!, position: 4 },
+    ]
+  }
+  const names =
+    locale === "pt-BR"
+      ? ["A fazer", "Em andamento", "Concluído"]
+      : ["Todo", "In progress", "Done"]
+  return [
+    { id: "todo", name: names[0]!, color: COLORS[0]!, position: 0 },
+    { id: "in-progress", name: names[1]!, color: COLORS[1]!, position: 1 },
+    { id: "done", name: names[2]!, color: COLORS[3]!, position: 2 },
+  ]
+}
+
+/** Replaces a project's columns with a preset, safely re-homing tasks whose previous column no longer exists. */
+export function applyBoardPreset(
+  board: Board,
+  projectID: string,
+  preset: BoardPreset,
+  locale: Locale = "en",
+): Board {
+  const next = presetCategories(preset, locale)
+  const valid = new Set(next.map((category) => category.id))
+  const fallback = next[0]!.id
+  const mapped = board.tasks.map((task) =>
+    task.projectID === projectID && !valid.has(task.categoryID)
+      ? { ...task, categoryID: fallback }
+      : task,
+  )
+  let tasks = mapped
+  for (const category of next) {
+    tasks = renumberGroup(tasks, projectID, category.id)
+  }
+  return {
+    ...writeCategories(board, projectID, next),
+    tasks,
+  }
 }
 
 function normalizeManualTodos(value: unknown): TodoItem[] | undefined {
@@ -267,7 +363,8 @@ export function categoryPosition(board: Board, projectID: string, categoryID: st
 
 export type CreateTaskInput = {
   title: string
-  branch: string
+  branch?: string
+  allowEmptyBranch?: boolean
   projectID: string
   projectRoot: string
   projectName: string
@@ -289,8 +386,10 @@ export type CreateTaskInput = {
 }
 
 export function createTask(board: Board, input: CreateTaskInput): Board {
-  const branch = input.branch.trim()
-  if (!branch) throw new Error("branch-required")
+  const branch = (input.branch ?? "").trim()
+  const title = input.title.trim()
+  if (!branch && !input.allowEmptyBranch) throw new Error("branch-required")
+  if (!branch && !title) throw new Error("title-required")
   const columns = sortedCategories(categorySet(board, input.projectID))
   const category = columns.find((item) => item.id === input.categoryID) ?? columns[0]
   if (!category) throw new Error("category-required")
@@ -303,7 +402,7 @@ export function createTask(board: Board, input: CreateTaskInput): Board {
   const manualTodos = normalizeManualTodos(input.manualTodos)
   const task: Task = {
     id: input.id ?? newID("task"),
-    title: input.title.trim() || branch,
+    title: title || branch,
     projectID: input.projectID,
     projectRoot: input.projectRoot,
     projectName: input.projectName,
@@ -800,8 +899,10 @@ export function normalizeBoard(input: Partial<Board> | undefined): Board {
     }
   }
 
+  const mode = normalizeKanbanMode(input?.mode)
   return {
     version: BOARD_VERSION,
+    ...(mode ? { mode } : {}),
     tags,
     ...(Object.keys(tagsByProject).length > 0 ? { tagsByProject } : {}),
     categories: orderedCategories,
@@ -870,10 +971,12 @@ export function hasBranch(
   exceptTaskID?: string,
   serverID?: string,
 ): boolean {
+  const value = branch.trim()
+  if (!value) return false
   return board.tasks.some(
     (task) =>
       taskInScope(task, projectID, serverID) &&
-      task.branch === branch &&
+      task.branch === value &&
       task.id !== exceptTaskID,
   )
 }

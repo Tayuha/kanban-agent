@@ -63,6 +63,8 @@ export type Task = {
 
 export type Board = {
   version: number
+  /** Optional board presentation mode ("full" git+agents or "simple" engineering/architecture). */
+  mode?: KanbanMode
   /** The project's tags. */
   tags?: readonly Tag[]
   /** Independent tag sets keyed by project id (accepted from legacy multi-project files). */
@@ -83,6 +85,10 @@ export type Density = "comfortable" | "compact"
 export type ThemeMode = "system" | "light" | "dark"
 export type HandoffEditor = "vscode" | "cursor" | "zed" | "custom"
 export type HandoffAction = "editor" | "copy-command" | "copy-prompt" | "url"
+export type KanbanMode = "full" | "simple"
+export type BoardPreset = "default" | "engineering"
+export type Locale = "en" | "pt-BR"
+export type LocalePref = "auto" | Locale
 
 export type Prefs = {
   view: BoardView
@@ -90,6 +96,8 @@ export type Prefs = {
   columnWidth: number
   density: Density
   theme: ThemeMode
+  locale: LocalePref
+  defaultKanbanMode: KanbanMode
   notify: boolean
   defaultCategoryID?: string
   initialPrompt: string
@@ -113,6 +121,7 @@ export type ProjectRow = {
 export type RegisteredProject = ProjectRow & {
   isGitRepo: boolean
   hasBoardFile: boolean
+  kanbanMode?: KanbanMode
   defaultWorktreeMode?: WorktreeMode
   defaultHarness?: string
   worktreeBaseDir?: string

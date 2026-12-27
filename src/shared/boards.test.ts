@@ -14,6 +14,7 @@ import {
   createTask,
   defaultBoard,
   normalizeBoard,
+  setBoardMode,
 } from "./board.ts"
 import type { Board } from "./types.ts"
 
@@ -100,6 +101,16 @@ describe("splitLegacyBoard", () => {
     expect(Object.keys(map)).toEqual([ROOT])
     expect(map[ROOT]?.tasks.map((item) => item.id).sort()).toEqual(["task_a", "task_b"])
   })
+
+  it("preserves board.mode on split boards", () => {
+    let legacy = setBoardMode(defaultBoard(), "simple")
+    legacy = task(legacy, { id: "task_a", projectID: "p", projectRoot: ROOT })
+    legacy = task(legacy, { id: "task_b", projectID: "q", projectRoot: OTHER })
+
+    const map = splitLegacyBoard(legacy)
+    expect(map[ROOT]?.mode).toBe("simple")
+    expect(map[OTHER]?.mode).toBe("simple")
+  })
 })
 
 describe("scopeBoardToProject", () => {
@@ -120,5 +131,16 @@ describe("scopeBoardToProject", () => {
     const file = task(defaultBoard(), { id: "task_a", projectID: "p", projectRoot: "" })
     const scoped = scopeBoardToProject(file, ROOT, "p")
     expect(scoped.tasks.map((item) => item.id)).toEqual(["task_a"])
+  })
+
+  it("preserves board.mode with or without tasks and omits it on v1 boards", () => {
+    const emptySimple = setBoardMode(defaultBoard(), "simple")
+    expect(scopeBoardToProject(emptySimple, ROOT, "p").mode).toBe("simple")
+
+    const withTask = task(emptySimple, { id: "task_a", projectID: "p", projectRoot: ROOT })
+    expect(scopeBoardToProject(withTask, ROOT, "p").mode).toBe("simple")
+
+    const v1 = task(defaultBoard(), { id: "task_b", projectID: "p", projectRoot: ROOT })
+    expect("mode" in scopeBoardToProject(v1, ROOT, "p")).toBe(false)
   })
 })
