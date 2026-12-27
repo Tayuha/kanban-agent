@@ -112,6 +112,25 @@ export type BoardPreset = "default" | "architecture" | "engineering" | "multidis
 export type Locale = "en" | "pt-BR"
 export type LocalePref = "auto" | Locale
 
+export type ExecutionProfile = {
+  id: string
+  name: string
+  harness: string
+  model?: string
+  commandTemplate?: string
+  editor?: HandoffEditor
+}
+
+export type TaskClaim = {
+  taskID: string
+  projectID: string
+  owner: string
+  harness?: string
+  model?: string
+  claimedAt: number
+  expiresAt: number
+}
+
 export type Prefs = {
   view: BoardView
   alignment: Alignment
@@ -131,6 +150,7 @@ export type Prefs = {
   handoffCustomUri?: string
   handoffCommandTemplate: string
   defaultHandoffAction: HandoffAction
+  executionProfiles?: readonly ExecutionProfile[]
   worktreeBaseDir?: string
   lastProjectID?: string
   lastBoardKey?: string

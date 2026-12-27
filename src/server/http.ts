@@ -23,6 +23,7 @@ import type {
   WorktreeMode,
 } from "../shared/types.ts"
 import { BOARD_FILE, MAX_BOARD_BYTES, readBoardFile, scopeProjectBoard, writeBoardFile } from "./board-file.ts"
+import { ClaimManager } from "./claims.ts"
 import { createWorktree, getVcsChanges, GitError, isGitRepo, listBranches, removeWorktree } from "./git.ts"
 import { LiveAggregator } from "./live.ts"
 import { ProjectRegistry } from "./registry.ts"
@@ -74,6 +75,7 @@ export type KanbanServer = {
   readonly token: string
   readonly registry: ProjectRegistry
   readonly live: LiveAggregator
+  readonly claims: ClaimManager
   close(): Promise<void>
 }
 
@@ -220,6 +222,12 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
     },
     onCompleted: (event) => {
       broadcast("task.completed", event)
+    },
+  })
+
+  const claims = new ClaimManager({
+    onChange: (projectID) => {
+      broadcast("claims.updated", { projectID, claims: claims.list(projectID) })
     },
   })
 
@@ -594,6 +602,73 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
         sendJson(res, 200, { ok: true })
         return
       }
+
+      if (method === "GET" && sub === "/claims") {
+        sendJson(res, 200, { claims: claims.list(project.id) })
+        return
+      }
+
+      if (method === "POST" && sub === "/claims/next") {
+        const body = await readJsonBody<{
+          categoryId?: unknown
+          tagIds?: unknown
+          owner?: unknown
+          harness?: unknown
+          model?: unknown
+          ttlMs?: unknown
+        }>(req)
+        const loaded = await loadProjectBoard(project)
+        if (loaded.error) {
+          sendJson(res, 422, { error: loaded.error, code: loaded.code })
+          return
+        }
+        const harness = typeof body.harness === "string" && body.harness.trim() ? body.harness.trim() : undefined
+        const model = typeof body.model === "string" && body.model.trim() ? body.model.trim() : undefined
+        const owner =
+          typeof body.owner === "string" && body.owner.trim()
+            ? body.owner.trim()
+            : harness ?? "agent"
+        const categoryID =
+          typeof body.categoryId === "string" && body.categoryId.trim()
+            ? body.categoryId.trim()
+            : undefined
+        const tagIDs = Array.isArray(body.tagIds)
+          ? body.tagIds.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+          : undefined
+        const ttlMs =
+          typeof body.ttlMs === "number" && Number.isFinite(body.ttlMs) && body.ttlMs > 0
+            ? body.ttlMs
+            : undefined
+        const result = claims.claimNext(loaded.board, project.id, {
+          categoryID,
+          tagIDs,
+          owner,
+          harness,
+          model,
+          ttlMs,
+        })
+        if (!result) {
+          sendJson(res, 200, { claimed: false, task: null, claim: null })
+          return
+        }
+        sendJson(res, 200, { claimed: true, task: result.task, claim: result.claim })
+        return
+      }
+
+      const claimReleaseMatch = /^\/claims\/([^/]+)\/release$/.exec(sub)
+      if (method === "POST" && claimReleaseMatch) {
+        const taskId = decodeURIComponent(claimReleaseMatch[1]!)
+        const body = await readJsonBody<{ owner?: unknown }>(req)
+        const existing = claims.get(taskId)
+        if (!existing || existing.projectID !== project.id) {
+          sendJson(res, 200, { released: false })
+          return
+        }
+        const owner = typeof body.owner === "string" && body.owner.trim() ? body.owner.trim() : undefined
+        const released = claims.release(taskId, owner)
+        sendJson(res, 200, { released })
+        return
+      }
     }
 
     if (method === "GET" && path === "/api/live") {
@@ -743,12 +818,14 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
     token,
     registry,
     live,
+    claims,
     async close() {
       clearInterval(heartbeat)
       for (const client of sseClients) client.end()
       sseClients.clear()
       watcher.close()
       live.dispose()
+      claims.dispose()
       if (options.writeRuntimeFile !== false) {
         await removeServerInfo(registry.configDir)
       }

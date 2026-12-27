@@ -125,6 +125,9 @@ Usage:
   kanban-agent tasks list --project <id> [--column <id>] [--query <text>]
   kanban-agent tasks create --project <id> --title <title> [--branch <name>] [--worktree] [--detached] [--prompt <text>] [--harness <name>] [--model <name>]
   kanban-agent tasks move --project <id> --task <id> --column <id>
+  kanban-agent tasks brief --project <id> --task <id> [--locale <en|pt-BR>]
+  kanban-agent tasks claim --project <id> [--column <id>] [--tag <id>] [--owner <name>] [--harness <h>] [--model <m>] [--ttl-ms <ms>]
+  kanban-agent tasks release --project <id> --task <id> [--owner <name>]
   kanban-agent summary --project <id> [--locale <en|pt-BR>]
   kanban-agent skill print
   kanban-agent skill install [--target <project|claude|agents|path>] [--dir <path>] [--force]
@@ -341,6 +344,57 @@ async function cmdTasks(sub: string | undefined, flags: Map<string, string | tru
     const categoryId = flagString(flags, "column")
     if (!taskId || !categoryId) throw new Error("--task <id> and --column <id> are required.")
     const result = await handler.callTool("move_task", { projectId, taskId, categoryId })
+    console.log(JSON.stringify(result, null, 2))
+    return
+  }
+  if (sub === "brief") {
+    const taskId = flagString(flags, "task")
+    if (!taskId) throw new Error("--task <id> is required.")
+    const localeRaw = flagString(flags, "locale")
+    if (localeRaw !== undefined && localeRaw !== "en" && localeRaw !== "pt-BR") {
+      throw new Error("--locale must be 'en' or 'pt-BR'.")
+    }
+    const result = (await handler.callTool("export_task_brief", {
+      projectId,
+      taskId,
+      ...(localeRaw ? { locale: localeRaw } : {}),
+    })) as { markdown: string }
+    process.stdout.write(result.markdown)
+    return
+  }
+  if (sub === "claim") {
+    const tagRaw = flagString(flags, "tag")
+    const tagIds = tagRaw
+      ? tagRaw.split(",").map((item) => item.trim()).filter(Boolean)
+      : undefined
+    const ttlRaw = flagString(flags, "ttl-ms")
+    let ttlMs: number | undefined
+    if (ttlRaw !== undefined) {
+      ttlMs = Number(ttlRaw)
+      if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
+        throw new Error("--ttl-ms must be a positive finite number.")
+      }
+    }
+    const result = await handler.callTool("claim_next_task", {
+      projectId,
+      categoryId: flagString(flags, "column"),
+      ...(tagIds && tagIds.length > 0 ? { tagIds } : {}),
+      owner: flagString(flags, "owner"),
+      harness: flagString(flags, "harness"),
+      model: flagString(flags, "model"),
+      ttlMs,
+    })
+    console.log(JSON.stringify(result, null, 2))
+    return
+  }
+  if (sub === "release") {
+    const taskId = flagString(flags, "task")
+    if (!taskId) throw new Error("--task <id> is required.")
+    const result = await handler.callTool("release_task_claim", {
+      projectId,
+      taskId,
+      owner: flagString(flags, "owner"),
+    })
     console.log(JSON.stringify(result, null, 2))
     return
   }

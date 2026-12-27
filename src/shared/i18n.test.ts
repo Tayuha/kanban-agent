@@ -193,6 +193,23 @@ describe("i18n", () => {
       "detail.stageAge",
       "detail.stageAge.today",
       "detail.stageAge.days",
+      "settings.profiles.title",
+      "settings.profiles.description",
+      "settings.profiles.add",
+      "settings.profiles.empty",
+      "settings.profiles.name",
+      "settings.profiles.name.placeholder",
+      "settings.profiles.command",
+      "action.copyWithProfile",
+      "toast.profileCommandCopied",
+      "action.copyBrief",
+      "command.copyBrief",
+      "toast.briefCopied",
+      "card.claimed",
+      "detail.claim",
+      "detail.claim.expires",
+      "action.releaseClaim",
+      "toast.claimReleased",
     ]) {
       expect(messages[key], key).toBeTruthy()
     }
@@ -241,6 +258,10 @@ describe("i18n", () => {
     expect(t("card.blocked", { count: 2 }, "pt-BR")).toBe("Bloqueado (2)")
     expect(t("column.wipExceeded", { count: 4, limit: 3 }, "pt-BR")).toBe("Limite WIP excedido (4/3)")
     expect(t("detail.stageAge.days", { days: 5 }, "pt-BR")).toBe("há 5d na etapa")
+    expect(t("card.claimed", { owner: "claude-code" })).toBe("Claimed by claude-code")
+    expect(t("card.claimed", { owner: "claude-code" }, "pt-BR")).toBe("Reivindicado por claude-code")
+    expect(t("detail.claim.expires", { min: 12 }, "pt-BR")).toBe("expira em 12m")
+    expect(t("toast.profileCommandCopied", { profile: "Helium" })).toBe("Copied command for Helium.")
     expect(t("missing.key")).toBe("missing.key")
     expect(t("missing.key", undefined, "pt-BR")).toBe("missing.key")
   })

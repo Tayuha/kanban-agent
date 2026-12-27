@@ -89,7 +89,7 @@ describe("MCP stdio server", () => {
     expect((initRes?.result as { protocolVersion: string }).protocolVersion).toBe("2025-03-26")
 
     const listToolsRes = await waitFor(2)
-    expect((listToolsRes?.result as { tools: unknown[] }).tools).toHaveLength(9)
+    expect((listToolsRes?.result as { tools: unknown[] }).tools).toHaveLength(12)
 
     const createRes = await waitFor(4)
     const createdText = (createRes?.result as { content: [{ text: string }] }).content[0].text
@@ -316,5 +316,78 @@ describe("MCP stdio server", () => {
     expect(t1Updated.task.assignee).toBe("Carlos")
     expect(t1Updated.task.approvalStatus).toBeUndefined()
     expect(t1Updated.task.blockedBy).toBeUndefined()
+  })
+
+  it("supports export_task_brief, claim_next_task, and release_task_claim (online and offline)", async () => {
+    const configDir = await makeTempDir("ka-mcp-v13-cfg-")
+    const dataDir = await makeTempDir("ka-mcp-v13-data-")
+    const projectDir = await makeTempDir("ka-mcp-v13-proj-")
+
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: true })
+    servers.push(server)
+    const { project } = await server.registry.addProject(projectDir, { kanbanMode: "simple", checkGit: isGitRepo })
+    const handler = new KanbanMcpHandler({ configDir, dataDir })
+
+    const created = (await handler.callTool("create_task", {
+      projectId: project.id,
+      title: "Model-agnostic card",
+      notes: "Ready for any harness.",
+      assignee: "Team A",
+    })) as { task: { id: string } }
+
+    const briefEn = (await handler.callTool("export_task_brief", {
+      projectId: project.id,
+      taskId: created.task.id,
+      locale: "en",
+    })) as { taskId: string; markdown: string }
+    expect(briefEn.taskId).toBe(created.task.id)
+    expect(briefEn.markdown).toContain("# Model-agnostic card")
+    expect(briefEn.markdown).toContain("Ready for any harness.")
+    expect(briefEn.markdown).toContain("- **Assignee:** Team A")
+
+    const briefPt = (await handler.callTool("export_task_brief", {
+      projectId: project.id,
+      taskId: created.task.id,
+      locale: "pt-BR",
+    })) as { taskId: string; markdown: string }
+    expect(briefPt.markdown).toContain("- **Responsável:** Team A")
+
+    const claimed = (await handler.callTool("claim_next_task", {
+      projectId: project.id,
+      owner: "claude-code",
+      harness: "claude-code",
+      model: "claude-opus-5-6",
+      ttlMs: 60_000,
+    })) as { claimed: boolean; task: { id: string } | null; claim: { owner: string } | null }
+    expect(claimed.claimed).toBe(true)
+    expect(claimed.task?.id).toBe(created.task.id)
+    expect(claimed.claim?.owner).toBe("claude-code")
+
+    const released = (await handler.callTool("release_task_claim", {
+      projectId: project.id,
+      taskId: created.task.id,
+      owner: "claude-code",
+    })) as { released: boolean }
+    expect(released.released).toBe(true)
+
+    // Graceful offline behavior when server is stopped
+    await server.close()
+    servers.pop()
+
+    const offlineClaim = (await handler.callTool("claim_next_task", {
+      projectId: project.id,
+      owner: "codex",
+    })) as { claimed: boolean; offline?: boolean; note?: string }
+    expect(offlineClaim.claimed).toBe(false)
+    expect(offlineClaim.offline).toBe(true)
+    expect(offlineClaim.note).toBeTruthy()
+
+    const offlineRelease = (await handler.callTool("release_task_claim", {
+      projectId: project.id,
+      taskId: created.task.id,
+    })) as { released: boolean; offline?: boolean; note?: string }
+    expect(offlineRelease.released).toBe(false)
+    expect(offlineRelease.offline).toBe(true)
+    expect(offlineRelease.note).toBeTruthy()
   })
 })

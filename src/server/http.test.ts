@@ -491,4 +491,193 @@ describe("HTTP + SSE server", () => {
     const loaded = (await getBoard.json()) as { board: { mode?: string } }
     expect(loaded.board.mode).toBe("simple")
   })
+
+  it("persists and sanitizes executionProfiles in PUT /api/prefs with a 30-profile cap", async () => {
+    const configDir = await makeTempDir("ka-cfg-")
+    const dataDir = await makeTempDir("ka-data-")
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
+    servers.push(server)
+    const authHeaders = {
+      Authorization: `Bearer ${server.token}`,
+      "Content-Type": "application/json",
+    }
+
+    const putRes = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({
+        executionProfiles: [
+          {
+            id: "  prof_1  ",
+            name: "  Antigravity Helium  ",
+            harness: "  antigravity  ",
+            model: "  gemini-helium-high  ",
+            commandTemplate: "  agy --model {{model}} {{prompt}}  ",
+            editor: "cursor",
+          },
+          { id: "prof_1", name: "Duplicate", harness: "dup" },
+          { id: "", name: "Missing id", harness: "codex" },
+          { id: "prof_bad_editor", name: "Bad editor", harness: "codex", editor: "vim" },
+        ],
+      }),
+    })
+    expect(putRes.status).toBe(200)
+    const updated = (await putRes.json()) as {
+      executionProfiles?: Array<Record<string, unknown>>
+    }
+    expect(updated.executionProfiles).toEqual([
+      {
+        id: "prof_1",
+        name: "Antigravity Helium",
+        harness: "antigravity",
+        model: "gemini-helium-high",
+        commandTemplate: "agy --model {{model}} {{prompt}}",
+        editor: "cursor",
+      },
+      {
+        id: "prof_bad_editor",
+        name: "Bad editor",
+        harness: "codex",
+      },
+    ])
+
+    // Cap at 30 profiles
+    const manyProfiles = Array.from({ length: 35 }, (_, i) => ({
+      id: `p_${i}`,
+      name: `Profile ${i}`,
+      harness: "claude-code",
+    }))
+    const capRes = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ executionProfiles: manyProfiles }),
+    })
+    const capped = (await capRes.json()) as { executionProfiles?: unknown[] }
+    expect(capped.executionProfiles).toHaveLength(30)
+
+    // Empty array clears executionProfiles
+    const clearRes = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ executionProfiles: [] }),
+    })
+    const cleared = (await clearRes.json()) as { executionProfiles?: unknown[] }
+    expect(cleared.executionProfiles).toBeUndefined()
+  })
+
+  it("supports HTTP claim queue routes and broadcasts claims.updated over SSE", async () => {
+    const configDir = await makeTempDir("ka-cfg-")
+    const dataDir = await makeTempDir("ka-data-")
+    const folder = await makeTempDir("ka-claims-")
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
+    servers.push(server)
+    const authHeaders = {
+      Authorization: `Bearer ${server.token}`,
+      "Content-Type": "application/json",
+    }
+
+    const addRes = await fetch(`${server.url}/api/projects`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: folder, kanbanMode: "simple" }),
+    })
+    const { project } = (await addRes.json()) as { project: { id: string; root: string; name: string } }
+
+    let board = createTask(defaultBoard(), {
+      id: "task_c1",
+      title: "Claimable task",
+      branch: "",
+      allowEmptyBranch: true,
+      projectID: project.id,
+      projectRoot: project.root,
+      projectName: project.name,
+      categoryID: "todo",
+      now: 1,
+    })
+    board = createTask(board, {
+      id: "task_c2",
+      title: "Blocked task",
+      branch: "",
+      allowEmptyBranch: true,
+      projectID: project.id,
+      projectRoot: project.root,
+      projectName: project.name,
+      categoryID: "todo",
+      blockedBy: ["task_c1"],
+      now: 2,
+    })
+    await fetch(`${server.url}/api/projects/${project.id}/board`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ board }),
+    })
+
+    const sseAbort = new AbortController()
+    const sseRes = await fetch(`${server.url}/api/events`, {
+      headers: { Authorization: `Bearer ${server.token}` },
+      signal: sseAbort.signal,
+    })
+    const reader = sseRes.body!.getReader()
+    const decoder = new TextDecoder()
+    let sseBuffer = ""
+    const readUntil = async (needle: string) => {
+      const deadline = Date.now() + 3000
+      while (!sseBuffer.includes(needle) && Date.now() < deadline) {
+        const { value, done } = await reader.read()
+        if (done) break
+        sseBuffer += decoder.decode(value, { stream: true })
+      }
+      return sseBuffer
+    }
+
+    const claim1Res = await fetch(`${server.url}/api/projects/${project.id}/claims/next`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ owner: "agent-1", harness: "codex", model: "qwen-4", ttlMs: 60_000 }),
+    })
+    expect(claim1Res.status).toBe(200)
+    const claim1 = (await claim1Res.json()) as {
+      claimed: boolean
+      task: { id: string } | null
+      claim: { taskID: string; owner: string; harness?: string; model?: string } | null
+    }
+    expect(claim1.claimed).toBe(true)
+    expect(claim1.task?.id).toBe("task_c1")
+    expect(claim1.claim?.owner).toBe("agent-1")
+
+    // Next claim returns unclaimed because task_c2 is blocked by task_c1
+    const claim2Res = await fetch(`${server.url}/api/projects/${project.id}/claims/next`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ owner: "agent-2" }),
+    })
+    expect(await claim2Res.json()).toEqual({ claimed: false, task: null, claim: null })
+
+    // GET /claims lists active lock
+    const listRes = await fetch(`${server.url}/api/projects/${project.id}/claims`, { headers: authHeaders })
+    const listed = (await listRes.json()) as { claims: Array<{ taskID: string }> }
+    expect(listed.claims.map((c) => c.taskID)).toEqual(["task_c1"])
+
+    // Wrong owner cannot release
+    const badRelease = await fetch(`${server.url}/api/projects/${project.id}/claims/task_c1/release`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ owner: "agent-2" }),
+    })
+    expect(await badRelease.json()).toEqual({ released: false })
+
+    // Correct owner releases
+    const goodRelease = await fetch(`${server.url}/api/projects/${project.id}/claims/task_c1/release`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ owner: "agent-1" }),
+    })
+    expect(await goodRelease.json()).toEqual({ released: true })
+
+    const stream = await readUntil("event: claims.updated")
+    expect(stream).toContain("event: claims.updated")
+    expect(stream).toContain("task_c1")
+
+    sseAbort.abort()
+  })
 })

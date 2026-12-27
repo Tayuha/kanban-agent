@@ -572,6 +572,26 @@ export const messages: Record<string, string> = {
   "schedule.col.checklist": "Checklist",
   "schedule.noDueDate": "No due date",
   "schedule.unassigned": "Unassigned",
+
+  "settings.profiles.title": "Execution profiles",
+  "settings.profiles.description": "Save reusable harness, model, and command presets for one-click handoff.",
+  "settings.profiles.add": "Add profile",
+  "settings.profiles.empty": "No execution profiles yet.",
+  "settings.profiles.name": "Profile name",
+  "settings.profiles.name.placeholder": "e.g. Claude Code · Opus",
+  "settings.profiles.command": "Command template",
+  "action.copyWithProfile": "Copy with profile…",
+  "toast.profileCommandCopied": "Copied command for {{profile}}.",
+
+  "action.copyBrief": "Copy brief",
+  "command.copyBrief": "Copy portable task brief",
+  "toast.briefCopied": "Task brief copied as Markdown.",
+
+  "card.claimed": "Claimed by {{owner}}",
+  "detail.claim": "Claim lock",
+  "detail.claim.expires": "expires in {{min}}m",
+  "action.releaseClaim": "Release lock",
+  "toast.claimReleased": "Claim lock released.",
 }
 
 /** Brazilian Portuguese UI strings for kanban-agent (100% key parity with `messages`). */
@@ -1146,6 +1166,26 @@ export const messagesPtBR: Record<string, string> = {
   "schedule.col.checklist": "Checklist",
   "schedule.noDueDate": "Sem prazo",
   "schedule.unassigned": "Sem responsável",
+
+  "settings.profiles.title": "Perfis de execução",
+  "settings.profiles.description": "Salve combinações reutilizáveis de harness, modelo e comando para handoff em um clique.",
+  "settings.profiles.add": "Adicionar perfil",
+  "settings.profiles.empty": "Nenhum perfil de execução cadastrado.",
+  "settings.profiles.name": "Nome do perfil",
+  "settings.profiles.name.placeholder": "ex.: Claude Code · Opus",
+  "settings.profiles.command": "Modelo de comando",
+  "action.copyWithProfile": "Copiar com perfil…",
+  "toast.profileCommandCopied": "Comando copiado para {{profile}}.",
+
+  "action.copyBrief": "Copiar brief",
+  "command.copyBrief": "Copiar brief portável da tarefa",
+  "toast.briefCopied": "Brief da tarefa copiado em Markdown.",
+
+  "card.claimed": "Reivindicado por {{owner}}",
+  "detail.claim": "Lock de reivindicação",
+  "detail.claim.expires": "expira em {{min}}m",
+  "action.releaseClaim": "Liberar lock",
+  "toast.claimReleased": "Lock de reivindicação liberado.",
 }
 
 export function resolveLocale(pref: LocalePref | undefined, browserLang?: string): Locale {

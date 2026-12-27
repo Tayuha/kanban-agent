@@ -10,6 +10,7 @@ import type {
   Alignment,
   BoardView,
   Density,
+  ExecutionProfile,
   HandoffAction,
   HandoffEditor,
   KanbanMode,
@@ -60,6 +61,41 @@ const VALID_LOCALES = new Set<LocalePref>(["auto", "en", "pt-BR"])
 const VALID_WORKTREE_MODES = new Set<WorktreeMode>(["branch", "detached"])
 const VALID_EDITORS = new Set<HandoffEditor>(["vscode", "cursor", "zed", "custom"])
 const VALID_HANDOFF_ACTIONS = new Set<HandoffAction>(["editor", "copy-command", "copy-prompt", "url"])
+const MAX_EXECUTION_PROFILES = 30
+
+function sanitizeExecutionProfiles(raw: unknown): ExecutionProfile[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const profiles: ExecutionProfile[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue
+    const rec = item as Record<string, unknown>
+    const id = typeof rec.id === "string" ? rec.id.trim() : ""
+    const name = typeof rec.name === "string" ? rec.name.trim() : ""
+    const harness = typeof rec.harness === "string" ? rec.harness.trim() : ""
+    if (!id || !name || !harness || seen.has(id)) continue
+    seen.add(id)
+    const model = typeof rec.model === "string" && rec.model.trim() ? rec.model.trim() : undefined
+    const commandTemplate =
+      typeof rec.commandTemplate === "string" && rec.commandTemplate.trim()
+        ? rec.commandTemplate.trim()
+        : undefined
+    const editor =
+      typeof rec.editor === "string" && VALID_EDITORS.has(rec.editor as HandoffEditor)
+        ? (rec.editor as HandoffEditor)
+        : undefined
+    profiles.push({
+      id,
+      name,
+      harness,
+      ...(model ? { model } : {}),
+      ...(commandTemplate ? { commandTemplate } : {}),
+      ...(editor ? { editor } : {}),
+    })
+    if (profiles.length >= MAX_EXECUTION_PROFILES) break
+  }
+  return profiles.length > 0 ? profiles : undefined
+}
 
 export function sanitizePrefs(raw: unknown, base: Prefs = DEFAULT_PREFS): Prefs {
   const input = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
@@ -133,6 +169,14 @@ export function sanitizePrefs(raw: unknown, base: Prefs = DEFAULT_PREFS): Prefs 
       : typeof input.lastBoardKey === "string"
         ? input.lastBoardKey
         : base.lastBoardKey
+  const executionProfiles =
+    input.executionProfiles === null
+      ? undefined
+      : Array.isArray(input.executionProfiles)
+        ? sanitizeExecutionProfiles(input.executionProfiles)
+        : base.executionProfiles
+          ? sanitizeExecutionProfiles(base.executionProfiles)
+          : undefined
 
   return {
     view,
@@ -153,6 +197,7 @@ export function sanitizePrefs(raw: unknown, base: Prefs = DEFAULT_PREFS): Prefs 
     ...(handoffCustomUri ? { handoffCustomUri } : {}),
     handoffCommandTemplate,
     defaultHandoffAction,
+    ...(executionProfiles ? { executionProfiles } : {}),
     ...(worktreeBaseDir ? { worktreeBaseDir } : {}),
     ...(lastProjectID ? { lastProjectID } : {}),
     ...(lastBoardKey ? { lastBoardKey } : {}),

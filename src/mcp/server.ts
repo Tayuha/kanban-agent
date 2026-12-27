@@ -15,10 +15,13 @@ import {
   updateTask,
   VALID_APPROVAL_STATUSES,
 } from "../shared/board.ts"
+import { renderTaskBriefMarkdown } from "../shared/brief.ts"
+import { resolveLocale } from "../shared/i18n.ts"
 import { matchesQuery, matchesTags } from "../shared/select.ts"
 import type {
   AgentEventInput,
   Board,
+  Locale,
   RegisteredProject,
   Task,
   TodoItem,
@@ -207,6 +210,54 @@ export const MCP_TOOLS = [
         subagents: { type: "array", items: { type: "object" } },
       },
       required: ["status"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "export_task_brief",
+    description:
+      "Export a self-contained Markdown brief for a task (metadata, blockers, notes, checklist, prompt, and git diff summary) ready to paste into any model or CLI.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        taskId: { type: "string" },
+        locale: { type: "string", enum: ["en", "pt-BR"], description: "Optional locale override." },
+      },
+      required: ["projectId", "taskId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "claim_next_task",
+    description:
+      "Atomically claim the next eligible, unblocked task with a TTL lock on the running kanban-agent server.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        categoryId: { type: "string", description: "Optional column ID filter." },
+        tagIds: { type: "array", items: { type: "string" }, description: "Optional AND tag ID filter." },
+        owner: { type: "string", description: "Agent or worker owner identifier." },
+        harness: { type: "string" },
+        model: { type: "string" },
+        ttlMs: { type: "number", description: "Optional lock TTL in milliseconds (default 15m)." },
+      },
+      required: ["projectId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "release_task_claim",
+    description: "Release an active TTL claim lock on a task via the running kanban-agent server.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        taskId: { type: "string" },
+        owner: { type: "string", description: "Optional owner check; only releases if matching." },
+      },
+      required: ["projectId", "taskId"],
       additionalProperties: false,
     },
   },
@@ -555,6 +606,84 @@ export class KanbanMcpHandler {
         if (remote.ok) return remote.data
         if (remote.offline) {
           return { matched: false, offline: true, note: "kanban-agent serve is not running; live status was not delivered." }
+        }
+        throw new Error(remote.error)
+      }
+
+      case "export_task_brief": {
+        const project = await this.requireProject(String(args.projectId ?? ""))
+        const taskId = String(args.taskId ?? "")
+        const { board } = await this.getBoard(project)
+        const task = board.tasks.find((item) => item.id === taskId)
+        if (!task) throw new Error(`Task not found: ${taskId}`)
+        const mode = effectiveKanbanMode(board, project)
+        let locale: Locale
+        if (args.locale === "en" || args.locale === "pt-BR") {
+          locale = args.locale
+        } else {
+          const registry = await this.loadRegistry()
+          locale = resolveLocale(registry.getPrefs().locale)
+        }
+        const vcsSummary =
+          mode === "full"
+            ? await getVcsChanges(task.directory ?? task.worktreePath ?? project.root).catch(() => null)
+            : null
+        const markdown = renderTaskBriefMarkdown(board, task, { locale, mode, vcsSummary })
+        return { taskId: task.id, markdown }
+      }
+
+      case "claim_next_task": {
+        const projectId = String(args.projectId ?? "")
+        if (!projectId) throw new Error("projectId is required.")
+        const info = await this.runtimeInfo()
+        const body = {
+          ...(typeof args.categoryId === "string" ? { categoryId: args.categoryId } : {}),
+          ...(Array.isArray(args.tagIds) ? { tagIds: args.tagIds } : {}),
+          ...(typeof args.owner === "string" ? { owner: args.owner } : {}),
+          ...(typeof args.harness === "string" ? { harness: args.harness } : {}),
+          ...(typeof args.model === "string" ? { model: args.model } : {}),
+          ...(typeof args.ttlMs === "number" ? { ttlMs: args.ttlMs } : {}),
+        }
+        const remote = await callServer(
+          info,
+          "POST",
+          `/api/projects/${encodeURIComponent(projectId)}/claims/next`,
+          body,
+        )
+        if (remote.ok) return remote.data
+        if (remote.offline) {
+          return {
+            claimed: false,
+            task: null,
+            claim: null,
+            offline: true,
+            note: "kanban-agent serve is not running; task claim queue requires the live server.",
+          }
+        }
+        throw new Error(remote.error)
+      }
+
+      case "release_task_claim": {
+        const projectId = String(args.projectId ?? "")
+        const taskId = String(args.taskId ?? "")
+        if (!projectId || !taskId) throw new Error("projectId and taskId are required.")
+        const info = await this.runtimeInfo()
+        const body = {
+          ...(typeof args.owner === "string" ? { owner: args.owner } : {}),
+        }
+        const remote = await callServer(
+          info,
+          "POST",
+          `/api/projects/${encodeURIComponent(projectId)}/claims/${encodeURIComponent(taskId)}/release`,
+          body,
+        )
+        if (remote.ok) return remote.data
+        if (remote.offline) {
+          return {
+            released: false,
+            offline: true,
+            note: "kanban-agent serve is not running; task claim queue requires the live server.",
+          }
         }
         throw new Error(remote.error)
       }
