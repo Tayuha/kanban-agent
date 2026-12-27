@@ -1,5 +1,7 @@
 import { For, Show, createEffect, createSignal, on } from "solid-js"
 import {
+  blockingTasks,
+  dependentTasks,
   dueDateState,
   hasManagedWorktree,
   mergeChecklistItems,
@@ -7,7 +9,7 @@ import {
   taskDirectory,
   taskTags,
 } from "../../shared/board.ts"
-import { baseName, formatCost, shortID, timeAgo } from "../../shared/format.ts"
+import { baseName, daysInStage, formatCost, shortID, timeAgo } from "../../shared/format.ts"
 import { safeExternalUrl } from "../../shared/handoff.ts"
 import { statusLabelKey } from "../../shared/select.ts"
 import { normalizeTodos } from "../../shared/todo.ts"
@@ -75,6 +77,9 @@ export function DetailView(props: DetailViewProps) {
   const modelLabel = () => live()?.model ?? props.task?.model
   const board = () => app.board(props.task?.projectID)
   const tags = () => (props.task ? taskTags(board(), props.task) : [])
+  const blockers = () => (props.task ? blockingTasks(board(), props.task) : [])
+  const blocks = () => (props.task ? dependentTasks(board(), props.task) : [])
+  const stageAge = () => (props.task ? daysInStage(props.task) : 0)
   const status = () => live()?.status ?? "none"
   const externalUrl = () => safeExternalUrl(props.task?.externalUrl)
   const hasLiveTodos = () =>
@@ -334,6 +339,28 @@ export function DetailView(props: DetailViewProps) {
                 <span class="kb-badge kb-badge-rev">{task().revision}</span>
               </dd>
             </Show>
+            <Show when={task().assignee}>
+              <dt>{app.t("detail.assignee")}</dt>
+              <dd data-detail="assignee">{task().assignee}</dd>
+            </Show>
+            <Show when={task().approvalStatus}>
+              {(approval) => (
+                <>
+                  <dt>{app.t("detail.approval")}</dt>
+                  <dd data-detail="approval">
+                    <span class="kb-badge kb-badge-approval" data-approval={approval()}>
+                      {app.t(`approval.${approval()}`)}
+                    </span>
+                  </dd>
+                </>
+              )}
+            </Show>
+            <dt>{app.t("detail.stageAge")}</dt>
+            <dd data-detail="stageAge">
+              {stageAge() === 0
+                ? app.t("detail.stageAge.today")
+                : app.t("detail.stageAge.days", { days: stageAge() })}
+            </dd>
             <Show when={task().dueDate}>
               {(due) => {
                 const state = () => dueDateState(due())
@@ -402,6 +429,51 @@ export function DetailView(props: DetailViewProps) {
               </dd>
             </Show>
           </dl>
+
+          <Show when={blockers().length > 0}>
+            <div class="kb-section" data-detail="blockedBy">
+              <span class="kb-section-title">{app.t("detail.blockedBy")}</span>
+              <div class="kb-dep-links">
+                <For each={blockers()}>
+                  {(linked) => (
+                    <button
+                      type="button"
+                      class="kb-dep-link"
+                      data-tone="danger"
+                      onClick={() => app.selectTask(linked.id)}
+                    >
+                      <Show when={linked.revision}>
+                        <span class="kb-badge kb-badge-rev">{linked.revision}</span>
+                      </Show>
+                      <span>{linked.title}</span>
+                    </button>
+                  )}
+                </For>
+              </div>
+            </div>
+          </Show>
+
+          <Show when={blocks().length > 0}>
+            <div class="kb-section" data-detail="blocks">
+              <span class="kb-section-title">{app.t("detail.blocks")}</span>
+              <div class="kb-dep-links">
+                <For each={blocks()}>
+                  {(linked) => (
+                    <button
+                      type="button"
+                      class="kb-dep-link"
+                      onClick={() => app.selectTask(linked.id)}
+                    >
+                      <Show when={linked.revision}>
+                        <span class="kb-badge kb-badge-rev">{linked.revision}</span>
+                      </Show>
+                      <span>{linked.title}</span>
+                    </button>
+                  )}
+                </For>
+              </div>
+            </div>
+          </Show>
 
           <Show when={!isSimple()}>
             <div class="kb-section">

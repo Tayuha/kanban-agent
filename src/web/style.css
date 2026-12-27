@@ -1629,3 +1629,279 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--kb-tag) 22%, transpa
     background: #ffffff !important;
   }
 }
+
+/* Release v1.2: WIP limits, blockers, approval/assignee badges, ScheduleView, dependencies */
+.kb-col[data-wip-exceeded="true"] {
+  border-color: color-mix(in oklab, var(--kb-danger) 55%, transparent);
+  background: color-mix(in oklab, var(--kb-danger) 4%, var(--kb-panel-bg));
+}
+.kb-col[data-wip-exceeded="true"] > .kb-col-head {
+  background: color-mix(in oklab, var(--kb-danger) 9%, var(--kb-panel-bg));
+  border-bottom-color: color-mix(in oklab, var(--kb-danger) 35%, transparent);
+}
+.kb-col-count[data-wip-exceeded="true"] {
+  color: var(--kb-danger);
+  background: color-mix(in oklab, var(--kb-danger) 14%, transparent);
+  border: 1px solid color-mix(in oklab, var(--kb-danger) 40%, transparent);
+  border-radius: 999px;
+  padding: 0 6px;
+  font-weight: 700;
+}
+
+.kb-badge-blocked {
+  color: var(--kb-danger);
+  background: color-mix(in oklab, var(--kb-danger) 13%, transparent);
+  border-color: color-mix(in oklab, var(--kb-danger) 42%, transparent);
+  font-weight: 600;
+}
+
+.kb-badge-approval {
+  color: var(--kb-fg);
+  background: var(--kb-surface-strong);
+  border-color: var(--kb-border-strong);
+  font-weight: 500;
+}
+.kb-badge-approval[data-approval="internal"] {
+  color: var(--kb-info);
+  background: color-mix(in oklab, var(--kb-info) 12%, transparent);
+  border-color: color-mix(in oklab, var(--kb-info) 35%, transparent);
+}
+.kb-badge-approval[data-approval="waiting_client"],
+.kb-badge-approval[data-approval="waiting_agency"] {
+  color: var(--kb-warning);
+  background: color-mix(in oklab, var(--kb-warning) 13%, transparent);
+  border-color: color-mix(in oklab, var(--kb-warning) 38%, transparent);
+  font-weight: 600;
+}
+.kb-badge-approval[data-approval="changes_requested"] {
+  color: var(--kb-danger);
+  background: color-mix(in oklab, var(--kb-danger) 12%, transparent);
+  border-color: color-mix(in oklab, var(--kb-danger) 38%, transparent);
+  font-weight: 600;
+}
+.kb-badge-approval[data-approval="approved"] {
+  color: var(--kb-success);
+  background: color-mix(in oklab, var(--kb-success) 12%, transparent);
+  border-color: color-mix(in oklab, var(--kb-success) 38%, transparent);
+  font-weight: 600;
+}
+
+.kb-badge-assignee {
+  color: var(--kb-fg);
+  background: color-mix(in oklab, var(--kb-accent) 9%, var(--kb-surface));
+  border-color: color-mix(in oklab, var(--kb-accent) 26%, var(--kb-border));
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kb-badge-age {
+  font-family: var(--kb-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--kb-muted);
+  background: transparent;
+  border-color: var(--kb-border);
+}
+
+.kb-wip-input {
+  width: 68px;
+  flex: 0 0 68px;
+  border: 1px solid var(--kb-border);
+  border-radius: 5px;
+  background: var(--kb-panel-bg);
+  color: var(--kb-fg);
+  padding: 3px 6px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.kb-wip-input:focus {
+  border-color: var(--kb-info);
+  outline: none;
+}
+
+.kb-dep-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.kb-dep-chip {
+  all: unset;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 240px;
+  padding: 2px 8px;
+  border: 1px solid var(--kb-border-strong);
+  border-radius: 6px;
+  background: var(--kb-surface);
+  color: var(--kb-fg);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.kb-dep-chip:hover {
+  background: var(--kb-surface-strong);
+}
+.kb-dep-chip[data-active="true"] {
+  color: var(--kb-danger);
+  border-color: color-mix(in oklab, var(--kb-danger) 55%, transparent);
+  background: color-mix(in oklab, var(--kb-danger) 12%, transparent);
+  font-weight: 600;
+}
+.kb-dep-chip:focus-visible {
+  outline: 2px solid var(--kb-info);
+  outline-offset: 1px;
+}
+
+.kb-dep-links {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.kb-dep-link {
+  all: unset;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--kb-border);
+  border-radius: 6px;
+  background: var(--kb-surface);
+  color: var(--kb-fg);
+  font-size: 12px;
+  text-align: left;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.kb-dep-link:hover {
+  background: var(--kb-surface-strong);
+  border-color: var(--kb-border-strong);
+}
+.kb-dep-link[data-tone="danger"] {
+  border-left: 3px solid var(--kb-danger);
+}
+.kb-dep-link:focus-visible {
+  outline: 2px solid var(--kb-info);
+  outline-offset: 1px;
+}
+
+.kb-narrow-page.kb-schedule-page {
+  max-width: 1120px;
+}
+.kb-schedule {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.kb-schedule-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+}
+.kb-schedule-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+.kb-schedule-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.kb-schedule-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.kb-schedule-control-label {
+  font-size: 11.5px;
+  color: var(--kb-muted);
+  white-space: nowrap;
+}
+.kb-schedule-control .kb-select {
+  width: auto;
+  min-width: 132px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.kb-schedule-empty {
+  margin: 16px 0;
+  text-align: center;
+}
+.kb-schedule-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--kb-border);
+  border-radius: 8px;
+  background: var(--kb-panel-bg);
+}
+.kb-schedule-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.kb-schedule-table th,
+.kb-schedule-table td {
+  padding: 8px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--kb-border);
+  vertical-align: middle;
+}
+.kb-schedule-table thead th {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--kb-muted);
+  background: var(--kb-surface);
+  white-space: nowrap;
+}
+.kb-schedule-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.kb-schedule-table th.kb-schedule-num,
+.kb-schedule-table td.kb-schedule-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.kb-schedule-row {
+  cursor: pointer;
+  transition: background 110ms ease;
+}
+.kb-schedule-row:hover {
+  background: var(--kb-surface-strong);
+}
+.kb-schedule-row:focus-visible {
+  outline: 2px solid var(--kb-info);
+  outline-offset: -2px;
+}
+.kb-schedule-task-cell {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-width: 180px;
+}
+.kb-schedule-task-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.kb-schedule-stage {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.kb-schedule-muted {
+  color: var(--kb-muted);
+  font-size: 11.5px;
+}

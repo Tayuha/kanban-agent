@@ -129,6 +129,7 @@ export function Select<T extends string>(props: {
   value: T | undefined
   placeholder?: string
   disabled?: boolean
+  "data-field"?: string
   onChange(value: T): void
 }) {
   let ref: HTMLSelectElement | undefined
@@ -144,6 +145,7 @@ export function Select<T extends string>(props: {
     <select
       ref={ref}
       class="kb-select"
+      data-field={props["data-field"]}
       aria-label={props.label}
       value={props.value ?? ""}
       disabled={props.disabled}

@@ -14,6 +14,7 @@ import { ColumnsDialog, TagsDialog, TaskDialog } from "./Dialogs.tsx"
 import { HelpView } from "./HelpView.tsx"
 import { OnboardingTour } from "./OnboardingTour.tsx"
 import { ProjectManagerDialog } from "./ProjectManagerDialog.tsx"
+import { ScheduleView } from "./ScheduleView.tsx"
 import { ServerDialog } from "./ServerDialog.tsx"
 import { SettingsDialog } from "./SettingsDialog.tsx"
 
@@ -224,6 +225,7 @@ export function Workspace() {
       { id: "toggle-mode", label: `${app.t("command.toggleMode")} (${simple ? app.t("mode.full.short") : app.t("mode.simple.short")})`, icon: "sliders", disabled: !hasProject, run: () => void app.setKanbanMode(projectID(), simple ? "full" : "simple") },
       { id: "cycle-locale", label: `${app.t("command.cycleLocale")} (${app.t(`locale.${app.prefs().locale}`)})`, icon: "refresh", run: cycleLocale },
       { id: "board", label: app.t("command.boardView"), icon: "task", run: () => setView("board") },
+      { id: "schedule", label: app.t("command.scheduleView"), icon: "file-text", run: () => setView("schedule") },
       { id: "detail", label: app.t("command.detail"), icon: "expand", shortcut: "V", disabled: !task, run: () => task && openTaskDetail(task) },
       { id: "archive-view", label: app.t("command.archiveView"), icon: "archive", shortcut: "Shift+V", run: () => setView("archive") },
       { id: "help", label: app.t("command.help"), icon: "help", run: () => setView("help") },
@@ -492,7 +494,7 @@ export function Workspace() {
       <Show when={projectID()}>
         <div class="kb-subbar">
           <div class="kb-switch" role="group" aria-label={app.t("aria.view")}>
-            {(["board", "detail", "archive"] as const).map((tab) => (
+            {(["board", "schedule", "detail", "archive"] as const).map((tab) => (
               <button
                 type="button"
                 data-active={view() === tab ? "true" : undefined}
@@ -668,6 +670,16 @@ export function Workspace() {
                     />
                   </aside>
                 </Show>
+              </div>
+            </Match>
+            <Match when={view() === "schedule"}>
+              <div class="kb-scroll kb-narrow-page kb-schedule-page">
+                <ScheduleView
+                  projectID={projectID()}
+                  query={query()}
+                  tagIDs={selectedTagIDs()}
+                  onOpenDetail={openTaskDetail}
+                />
               </div>
             </Match>
             <Match when={view() === "detail"}>

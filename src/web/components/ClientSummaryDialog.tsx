@@ -203,6 +203,12 @@ export function ClientSummaryDialog(props: {
                   <strong class="kb-summary-kpi-value">{report().soonCount}</strong>
                 </div>
               </Show>
+              <Show when={report().blockedCount > 0}>
+                <div class="kb-summary-kpi" data-kpi="blocked" data-tone="danger">
+                  <span class="kb-summary-kpi-label">{app.t("summary.kpi.blocked")}</span>
+                  <strong class="kb-summary-kpi-value">{report().blockedCount}</strong>
+                </div>
+              </Show>
             </section>
 
             <Show when={report().disciplines.length > 0}>
@@ -304,6 +310,29 @@ export function ClientSummaryDialog(props: {
                                     <div class="kb-summary-task-badges">
                                       <Show when={task.revision}>
                                         <span class="kb-badge kb-badge-rev">{task.revision}</span>
+                                      </Show>
+                                      <Show when={!stage.isFinal && task.blockedByCount > 0}>
+                                        <span class="kb-badge kb-badge-blocked" data-badge="blocked">
+                                          {app.t("card.blocked", { count: task.blockedByCount })}
+                                        </span>
+                                      </Show>
+                                      <Show when={task.approvalStatus}>
+                                        {(status) => (
+                                          <span
+                                            class="kb-badge kb-badge-approval"
+                                            data-badge="approval"
+                                            data-approval={status()}
+                                          >
+                                            {app.t(`approval.${status()}`)}
+                                          </span>
+                                        )}
+                                      </Show>
+                                      <Show when={task.assignee}>
+                                        {(assignee) => (
+                                          <span class="kb-badge kb-badge-assignee" data-badge="assignee">
+                                            {assignee()}
+                                          </span>
+                                        )}
                                       </Show>
                                       <Show when={task.dueDate}>
                                         <span

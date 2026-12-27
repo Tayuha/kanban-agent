@@ -908,3 +908,182 @@ test("phase 2: first-visit tour banner, 6-step guided onboarding tour, reopen fl
     await rm(engFolder, { recursive: true, force: true }).catch(() => undefined)
   }
 })
+
+test("v1.2: WIP limit warning, blockers DAG, assignee/approval badges, DetailView links, ClientSummary blocked KPI, and ScheduleView (PT-BR)", async ({
+  page,
+}) => {
+  const configDir = await mkdtemp(join(tmpdir(), "ka-e2e-v12-cfg-"))
+  const dataDir = await mkdtemp(join(tmpdir(), "ka-e2e-v12-data-"))
+  const projFolder = await mkdtemp(join(tmpdir(), "ka-e2e-v12-proj-"))
+
+  const formatLocalIso = (daysFromNow: number): string => {
+    const d = new Date()
+    d.setDate(d.getDate() + daysFromNow)
+    const y = d.getFullYear()
+    const m = String(d.getMonth() + 1).padStart(2, "0")
+    const day = String(d.getDate()).padStart(2, "0")
+    return `${y}-${m}-${day}`
+  }
+  const dueSoon = formatLocalIso(1)
+  const dueLater = formatLocalIso(5)
+
+  const server = await startServerProcess(configDir, dataDir)
+  const consoleErrors: string[] = []
+  const pageErrors: string[] = []
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text())
+  })
+  page.on("pageerror", (error) => pageErrors.push(error.message))
+
+  try {
+    await page.emulateMedia({ colorScheme: "light" })
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.goto(server.authUrl, { waitUntil: "networkidle" })
+    expect(page.url()).toBe(`${server.url}/`)
+
+    // Switch language to PT-BR
+    await page.getByRole("button", { name: "Settings" }).click()
+    const settingsDialog = page.getByRole("dialog", { name: "Settings" })
+    await settingsDialog.getByLabel("Language").selectOption("pt-BR")
+    const settingsPt = page.getByRole("dialog", { name: "Configurações" })
+    await expect(settingsPt).toBeVisible()
+    await settingsPt.getByRole("button", { name: "Fechar" }).first().click()
+
+    // Dismiss tour banner
+    const dismissBanner = page.locator('[data-tour-banner="true"]').getByRole("button", { name: "Agora não" })
+    if ((await dismissBanner.count()) > 0) {
+      await dismissBanner.click()
+    }
+
+    // Register plain folder in Simple mode with default 3-column preset
+    await page.getByRole("button", { name: "Adicionar projeto" }).click()
+    const projectsDialog = page.getByRole("dialog", { name: "Projetos" })
+    await projectsDialog.getByLabel("Caminho da pasta local").fill(projFolder)
+    await projectsDialog.getByLabel("Tipo de Kanban").selectOption("simple")
+    await projectsDialog.getByLabel("Modelo de etapas").selectOption("default")
+    await projectsDialog.getByRole("button", { name: "Adicionar projeto" }).click()
+    await expect(projectsDialog.getByText("Pasta", { exact: true })).toBeVisible()
+    await projectsDialog.getByRole("button", { name: "Fechar" }).first().click()
+
+    // 1. Set WIP limit = 1 on "in-progress" column via ColumnsDialog
+    await page.getByRole("button", { name: "Colunas", exact: true }).click()
+    const columnsDialog = page.getByRole("dialog", { name: "Colunas" })
+    await columnsDialog.locator('[data-column-wip="in-progress"]').fill("1")
+    await columnsDialog.getByRole("button", { name: "Fechar" }).first().click()
+
+    // 2. Create Card A (blocking task) in "in-progress"
+    await page.getByRole("button", { name: "Nova tarefa" }).first().click()
+    const dialogA = page.getByRole("dialog", { name: "Nova tarefa" })
+    await dialogA.getByLabel("Título").fill("Fundação Bloco A")
+    await dialogA.getByLabel("Coluna").selectOption("in-progress")
+    await dialogA.locator('[data-field="assignee"]').fill("Ana Silva")
+    await dialogA.locator('[data-field="approvalStatus"]').selectOption("internal")
+    await dialogA.locator('[data-field="dueDate"]').fill(dueLater)
+    await dialogA.getByRole("button", { name: "Criar tarefa" }).click()
+
+    const inProgressCol = page.locator('[data-column-id="in-progress"]')
+    await expect(inProgressCol.locator(".kb-col-count")).toHaveText("1/1")
+    await expect(inProgressCol).not.toHaveAttribute("data-wip-exceeded", "true")
+
+    // 3. Create Card B in "in-progress" blocked by Card A, triggering WIP limit (2/1)
+    await page.getByRole("button", { name: "Nova tarefa" }).first().click()
+    const dialogB = page.getByRole("dialog", { name: "Nova tarefa" })
+    await dialogB.getByLabel("Título").fill("Estrutura Bloco A")
+    await dialogB.getByLabel("Coluna").selectOption("in-progress")
+    await dialogB.locator('[data-field="assignee"]').fill("Carlos Lima")
+    await dialogB.locator('[data-field="approvalStatus"]').selectOption("waiting_client")
+    await dialogB.locator('[data-field="dueDate"]').fill(dueSoon)
+    await dialogB.locator('[data-field="blockedBy"]').getByRole("button", { name: "Fundação Bloco A" }).click()
+    await dialogB.getByRole("button", { name: "Criar tarefa" }).click()
+
+    await expect(inProgressCol).toHaveAttribute("data-wip-exceeded", "true")
+    await expect(inProgressCol.locator(".kb-col-count")).toHaveText("2/1")
+    await expect(inProgressCol.locator(".kb-col-count")).toHaveAttribute("data-wip-exceeded", "true")
+
+    const cardA = page.locator(".kb-card", { hasText: "Fundação Bloco A" })
+    const cardB = page.locator(".kb-card", { hasText: "Estrutura Bloco A" })
+    await expect(cardB.locator('[data-badge="blocked"]')).toHaveText("Bloqueado (1)")
+    await expect(cardB.locator('[data-badge="approval"]')).toHaveAttribute("data-approval", "waiting_client")
+    await expect(cardB.locator('[data-badge="approval"]')).toHaveText("Aguardando cliente")
+    await expect(cardB.locator('[data-badge="assignee"]')).toHaveText("Carlos Lima")
+    await expect(cardA.locator('[data-badge="blocked"]')).toHaveCount(0)
+
+    // 4. Open DetailView for Card B and verify clickable Blocked by / Blocks links + metadata
+    await cardB.locator(".kb-card-title").click()
+    const drawer = page.locator("aside.kb-drawer")
+    await expect(drawer).toBeVisible()
+    await expect(drawer.locator('[data-detail="assignee"]')).toHaveText("Carlos Lima")
+    await expect(drawer.locator('[data-detail="approval"]')).toContainText("Aguardando cliente")
+    await expect(drawer.locator('[data-detail="stageAge"]')).toHaveText("Hoje")
+    await expect(drawer.locator('[data-detail="blockedBy"]')).toContainText("Fundação Bloco A")
+
+    // Click Card A inside Blocked by -> navigates to Card A which lists Card B under Blocks
+    await drawer.locator('[data-detail="blockedBy"]').getByRole("button", { name: "Fundação Bloco A" }).click()
+    await expect(drawer.locator(".kb-detail-title")).toHaveText("Fundação Bloco A")
+    await expect(drawer.locator('[data-detail="blocks"]')).toContainText("Estrutura Bloco A")
+
+    // 5. Client Summary shows blocked KPI and task badges
+    await page.locator('[data-action="client-summary"]').click()
+    const summaryDialog = page.getByRole("dialog", { name: "Resumo do Projeto para Reunião" })
+    await expect(summaryDialog.locator('[data-kpi="blocked"]')).toBeVisible()
+    await expect(summaryDialog.locator('[data-kpi="blocked"]')).toContainText("1")
+    await expect(summaryDialog.locator('[data-summary-preview="true"]')).toContainText("Carlos Lima")
+    await expect(summaryDialog.locator('[data-summary-preview="true"]')).toContainText("Aguardando cliente")
+    await expect(summaryDialog.locator('[data-summary-preview="true"]')).toContainText("Bloqueado (1)")
+    await summaryDialog.getByRole("button", { name: "Fechar" }).first().click()
+
+    // 6. Switch to Prazos (ScheduleView) and verify sorting & filters
+    await page.locator(".kb-subbar .kb-switch").getByRole("button", { name: "Prazos", exact: true }).click()
+    const schedule = page.locator('[data-schedule-view="true"]')
+    await expect(schedule).toBeVisible()
+    const rows = schedule.locator("tbody tr")
+    await expect(rows).toHaveCount(2)
+    // Default sort is dueDate: Card B (dueSoon) before Card A (dueLater)
+    await expect(rows.nth(0)).toContainText("Estrutura Bloco A")
+    await expect(rows.nth(0).locator('[data-badge="blocked"]')).toHaveText("Bloqueado (1)")
+    await expect(rows.nth(1)).toContainText("Fundação Bloco A")
+
+    // Sort by assignee: Ana Silva before Carlos Lima
+    await schedule.locator('[data-field="schedule-sort"]').selectOption("assignee")
+    await expect(rows.nth(0)).toContainText("Fundação Bloco A")
+    await expect(rows.nth(1)).toContainText("Estrutura Bloco A")
+
+    // Filter by assignee
+    await schedule.locator('[data-field="schedule-assignee"]').selectOption("Carlos Lima")
+    await expect(rows).toHaveCount(1)
+    await expect(rows.nth(0)).toContainText("Estrutura Bloco A")
+    await schedule.locator('[data-field="schedule-assignee"]').selectOption("")
+    await expect(rows).toHaveCount(2)
+
+    // Filter by approval status
+    await schedule.locator('[data-field="schedule-approval"]').selectOption("internal")
+    await expect(rows).toHaveCount(1)
+    await expect(rows.nth(0)).toContainText("Fundação Bloco A")
+    await schedule.locator('[data-field="schedule-approval"]').selectOption("")
+    await expect(rows).toHaveCount(2)
+
+    // Clicking a row opens DetailView
+    await rows.nth(0).click()
+    await expect(page.locator(".kb-detail-title")).toHaveText("Fundação Bloco A")
+
+    // 7. Moving the blocking task (Card A) to the final column ("done") clears blocked badge & WIP warning
+    await page.getByRole("button", { name: "Editar" }).click()
+    const editA = page.getByRole("dialog", { name: "Editar tarefa" })
+    await editA.getByLabel("Coluna").selectOption("done")
+    await editA.getByRole("button", { name: "Salvar" }).click()
+
+    await page.locator(".kb-subbar .kb-switch").getByRole("button", { name: "Quadro", exact: true }).click()
+    await expect(inProgressCol).not.toHaveAttribute("data-wip-exceeded", "true")
+    await expect(inProgressCol.locator(".kb-col-count")).toHaveText("1/1")
+    await expect(cardB.locator('[data-badge="blocked"]')).toHaveCount(0)
+
+    expect(consoleErrors).toEqual([])
+    expect(pageErrors).toEqual([])
+  } finally {
+    server.proc.kill("SIGTERM")
+    await new Promise((r) => setTimeout(r, 300))
+    await rm(configDir, { recursive: true, force: true }).catch(() => undefined)
+    await rm(dataDir, { recursive: true, force: true }).catch(() => undefined)
+    await rm(projFolder, { recursive: true, force: true }).catch(() => undefined)
+  }
+})

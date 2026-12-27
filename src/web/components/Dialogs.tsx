@@ -1,6 +1,7 @@
 import { For, Index, Show, createEffect, createSignal, on } from "solid-js"
 import {
   DEFAULT_CATEGORIES,
+  VALID_APPROVAL_STATUSES,
   addCategory,
   addTag,
   applyBoardPreset,
@@ -16,9 +17,10 @@ import {
   updateCategory,
   updateTag,
   validateBranch,
+  wouldCreateCycle,
 } from "../../shared/board.ts"
 import { safeExternalUrl } from "../../shared/handoff.ts"
-import type { BoardPreset, Task, TodoItem, WorktreeMode } from "../../shared/types.ts"
+import type { ApprovalStatus, BoardPreset, Task, TodoItem, WorktreeMode } from "../../shared/types.ts"
 import type { BranchList } from "../api-client.ts"
 import { useApp } from "../context.tsx"
 import { Button, Dialog, Select, Switch, TextInput } from "../ui/primitives.tsx"
@@ -59,6 +61,9 @@ export function TaskDialog(props: {
   const [externalUrl, setExternalUrl] = createSignal(props.task?.externalUrl ?? "")
   const [revision, setRevision] = createSignal(props.task?.revision ?? "")
   const [dueDate, setDueDate] = createSignal(props.task?.dueDate ?? "")
+  const [assignee, setAssignee] = createSignal(props.task?.assignee ?? "")
+  const [approvalStatus, setApprovalStatus] = createSignal<ApprovalStatus | "">(props.task?.approvalStatus ?? "")
+  const [blockedBy, setBlockedBy] = createSignal<string[]>(props.task?.blockedBy ? [...props.task.blockedBy] : [])
   const [directory, setDirectory] = createSignal(props.task?.directory ?? "")
   const [notes, setNotes] = createSignal(props.task?.notes ?? "")
   const [prompt, setPrompt] = createSignal(props.task?.prompt ?? app.prefs().initialPrompt)
@@ -140,11 +145,29 @@ export function TaskDialog(props: {
       }
       const validTags = new Set(tagsOf(boardFor(id), id).map((tag) => tag.id))
       setTagIDs((ids) => ids.filter((tagID) => validTags.has(tagID)))
+      const validDeps = new Set(
+        boardFor(id).tasks
+          .filter((item) => item.projectID === id && !item.archived && (!editing() || item.id !== props.task!.id))
+          .map((item) => item.id),
+      )
+      setBlockedBy((ids) => ids.filter((depID) => validDeps.has(depID)))
     }),
   )
 
   const toggleTag = (tagID: string) =>
     setTagIDs((ids) => (ids.includes(tagID) ? ids.filter((id) => id !== tagID) : [...ids, tagID]))
+
+  const toggleBlockedBy = (depID: string) =>
+    setBlockedBy((ids) => (ids.includes(depID) ? ids.filter((id) => id !== depID) : [...ids, depID]))
+
+  const dependencyCandidates = () =>
+    boardFor(projectID()).tasks.filter(
+      (candidate) =>
+        candidate.projectID === projectID() &&
+        !candidate.archived &&
+        (!editing() || candidate.id !== props.task!.id) &&
+        (!editing() || !wouldCreateCycle(boardFor(projectID()), props.task!.id, candidate.id)),
+    )
 
   const validate = (): string | undefined => {
     const row = project()
@@ -190,6 +213,9 @@ export function TaskDialog(props: {
             }),
         revision: revision().trim(),
         dueDate: dueDate().trim(),
+        assignee: assignee().trim(),
+        approvalStatus: approvalStatus(),
+        blockedBy: blockedBy(),
         externalUrl: externalUrl().trim(),
         categoryID: categoryID(),
         tagIDs: tagIDs(),
@@ -212,6 +238,9 @@ export function TaskDialog(props: {
           externalUrl: externalUrl().trim() || undefined,
           revision: revision().trim() || undefined,
           dueDate: dueDate().trim() || undefined,
+          assignee: assignee().trim() || undefined,
+          approvalStatus: approvalStatus() || undefined,
+          blockedBy: blockedBy().length > 0 ? blockedBy() : undefined,
           manualTodos: manualTodos().length > 0 ? manualTodos() : undefined,
           makeWorktree: false,
           worktreeMode: worktreeMode(),
@@ -232,6 +261,9 @@ export function TaskDialog(props: {
           externalUrl: externalUrl().trim() || undefined,
           revision: revision().trim() || undefined,
           dueDate: dueDate().trim() || undefined,
+          assignee: assignee().trim() || undefined,
+          approvalStatus: approvalStatus() || undefined,
+          blockedBy: blockedBy().length > 0 ? blockedBy() : undefined,
           makeWorktree: branches().isRepo && makeWorktree(),
           worktreeMode: worktreeMode(),
           attachExisting: attachExisting(),
@@ -360,6 +392,33 @@ export function TaskDialog(props: {
           />
         </Field>
 
+        <div class="kb-two-col">
+          <Field label={app.t("task.field.assignee")}>
+            <TextInput
+              label={app.t("task.field.assignee")}
+              value={assignee()}
+              placeholder={app.t("task.field.assignee.placeholder")}
+              data-field="assignee"
+              onInput={setAssignee}
+            />
+          </Field>
+          <Field label={app.t("task.field.approval")}>
+            <Select<ApprovalStatus | "">
+              label={app.t("task.field.approval")}
+              data-field="approvalStatus"
+              options={[
+                { value: "", label: app.t("approval.none") },
+                ...VALID_APPROVAL_STATUSES.map((status) => ({
+                  value: status,
+                  label: app.t(`approval.${status}`),
+                })),
+              ]}
+              value={approvalStatus()}
+              onChange={setApprovalStatus}
+            />
+          </Field>
+        </div>
+
         <Show when={isSimple()}>
           <div class="kb-two-col">
             <Field label={app.t("task.field.revision")}>
@@ -436,6 +495,37 @@ export function TaskDialog(props: {
             <Button variant="ghost" size="small" icon="tags" onClick={() => props.onOpenTags(projectID())}>
               {app.t("tags.manage")}
             </Button>
+          </div>
+        </Field>
+
+        <Field
+          label={app.t("task.field.blockedBy")}
+          hint={dependencyCandidates().length > 0 ? app.t("task.field.blockedBy.hint") : undefined}
+        >
+          <div class="kb-dep-picker" data-field="blockedBy">
+            <For each={dependencyCandidates()}>
+              {(candidate) => {
+                const selected = () => blockedBy().includes(candidate.id)
+                return (
+                  <button
+                    type="button"
+                    class="kb-dep-chip"
+                    data-dep-id={candidate.id}
+                    data-active={selected() ? "true" : undefined}
+                    aria-pressed={selected()}
+                    onClick={() => toggleBlockedBy(candidate.id)}
+                  >
+                    <Show when={candidate.revision}>
+                      <span class="kb-mono">{candidate.revision}</span>
+                    </Show>
+                    <span>{candidate.title}</span>
+                  </button>
+                )
+              }}
+            </For>
+            <Show when={dependencyCandidates().length === 0}>
+              <span class="kb-field-hint">{app.t("task.field.blockedBy.empty")}</span>
+            </Show>
           </div>
         </Field>
 
@@ -641,6 +731,23 @@ export function ColumnsDialog(props: { projectID: string; projectName?: string; 
                 onInput={(event) =>
                   save(updateCategory(board(), props.projectID, category().id, { name: event.currentTarget.value }))
                 }
+              />
+              <input
+                type="number"
+                class="kb-wip-input"
+                min="0"
+                max="999"
+                aria-label={app.t("columns.wipLimit")}
+                placeholder={app.t("columns.wipLimit.placeholder")}
+                title={app.t("columns.wipLimit")}
+                data-column-wip={category().id}
+                value={category().wipLimit ?? ""}
+                onInput={(event) => {
+                  const raw = event.currentTarget.value.trim()
+                  const num = Number(raw)
+                  const wipLimit = !raw || !Number.isFinite(num) || num <= 0 ? null : Math.min(999, Math.floor(num))
+                  save(updateCategory(board(), props.projectID, category().id, { wipLimit }))
+                }}
               />
               <span class="kb-col-count">
                 {board().tasks.filter((task) => task.projectID === props.projectID && task.categoryID === category().id).length}

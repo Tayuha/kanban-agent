@@ -1,6 +1,7 @@
 import { For, Show, createSignal } from "solid-js"
 import {
   COLORS,
+  blockingTasks,
   categories,
   deleteCategory,
   dueDateState,
@@ -11,7 +12,7 @@ import {
   tasksFor,
   updateCategory,
 } from "../../shared/board.ts"
-import { baseName, formatCost } from "../../shared/format.ts"
+import { baseName, daysInStage, formatCost } from "../../shared/format.ts"
 import { statusLabelKey, visibleTasks } from "../../shared/select.ts"
 import { normalizeTodos } from "../../shared/todo.ts"
 import type { Board, LiveTask, Task, TaskStatus, TodoSummary } from "../../shared/types.ts"
@@ -173,11 +174,13 @@ export function BoardView(props: BoardViewProps) {
           {(category) => {
             const tasks = () => visibleTasks(board(), props.projectID, category.id, props.query, props.tagIDs)
             const index = () => columns().findIndex((item) => item.id === category.id)
+            const wipExceeded = () => category.wipLimit !== undefined && tasks().length > category.wipLimit
             return (
               <section
                 class="kb-col"
                 style={{ "--kb-accent": category.color }}
                 data-over={over() === category.id ? "true" : undefined}
+                data-wip-exceeded={wipExceeded() ? "true" : undefined}
                 data-column-id={category.id}
                 role="listitem"
                 onDragOver={(event) => {
@@ -195,7 +198,17 @@ export function BoardView(props: BoardViewProps) {
                   <span class="kb-col-title" title={category.name}>
                     {category.name}
                   </span>
-                  <span class="kb-col-count">{tasks().length}</span>
+                  <span
+                    class="kb-col-count"
+                    data-wip-exceeded={wipExceeded() ? "true" : undefined}
+                    title={
+                      wipExceeded()
+                        ? app.t("column.wipExceeded", { count: tasks().length, limit: category.wipLimit! })
+                        : undefined
+                    }
+                  >
+                    {category.wipLimit !== undefined ? `${tasks().length}/${category.wipLimit}` : tasks().length}
+                  </span>
                   <Menu
                     label={category.name}
                     items={[
@@ -247,10 +260,16 @@ export function BoardView(props: BoardViewProps) {
                         if (isSimple()) return manual ?? liveTodos
                         return liveTodos ?? manual
                       }
+                      const blockers = () => blockingTasks(board(), task)
+                      const stageAge = () => daysInStage(task)
                       const showFoot = () =>
                         !isSimple() ||
                         Boolean(task.revision) ||
                         Boolean(task.dueDate) ||
+                        blockers().length > 0 ||
+                        Boolean(task.approvalStatus) ||
+                        Boolean(task.assignee) ||
+                        stageAge() >= 1 ||
                         Boolean(cardTodos() && cardTodos()!.total > 0) ||
                         status() !== "none" ||
                         (live()?.runningSubagents ?? 0) > 0
@@ -409,6 +428,34 @@ export function BoardView(props: BoardViewProps) {
                               </Show>
                               <Show when={task.revision}>
                                 <span class="kb-badge kb-badge-rev" data-badge="revision">{task.revision}</span>
+                              </Show>
+                              <Show when={blockers().length > 0}>
+                                <span class="kb-badge kb-badge-blocked" data-badge="blocked">
+                                  {app.t("card.blocked", { count: blockers().length })}
+                                </span>
+                              </Show>
+                              <Show when={task.approvalStatus}>
+                                {(approval) => (
+                                  <span
+                                    class="kb-badge kb-badge-approval"
+                                    data-badge="approval"
+                                    data-approval={approval()}
+                                  >
+                                    {app.t(`approval.${approval()}`)}
+                                  </span>
+                                )}
+                              </Show>
+                              <Show when={task.assignee}>
+                                {(assignee) => (
+                                  <span class="kb-badge kb-badge-assignee" data-badge="assignee">
+                                    {assignee()}
+                                  </span>
+                                )}
+                              </Show>
+                              <Show when={stageAge() >= 1}>
+                                <span class="kb-badge kb-badge-age" data-badge="stageAge">
+                                  {app.t("card.stageAge", { days: stageAge() })}
+                                </span>
                               </Show>
                               <Show when={task.dueDate}>
                                 {(due) => {

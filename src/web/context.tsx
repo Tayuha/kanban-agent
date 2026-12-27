@@ -27,6 +27,7 @@ import {
 import { editorUri, renderCommandTemplate, safeExternalUrl } from "../shared/handoff.ts"
 import { resolveLocale, t as translate } from "../shared/i18n.ts"
 import type {
+  ApprovalStatus,
   Board,
   BoardPreset,
   HandoffAction,
@@ -57,6 +58,9 @@ export type CreateTaskInputArgs = {
   externalUrl?: string
   revision?: string
   dueDate?: string
+  assignee?: string
+  approvalStatus?: ApprovalStatus
+  blockedBy?: string[]
   tagIDs?: string[]
   manualTodos?: readonly TodoItem[]
   makeWorktree: boolean
@@ -162,6 +166,9 @@ type AppContextValue = {
       externalUrl?: string
       revision?: string
       dueDate?: string
+      assignee?: string
+      approvalStatus?: ApprovalStatus | ""
+      blockedBy?: string[]
       manualTodos?: readonly TodoItem[]
     },
   ): Promise<void>
@@ -568,6 +575,9 @@ export function AppProvider(props: { children: JSX.Element }) {
       externalUrl: input.externalUrl,
       revision: input.revision,
       dueDate: input.dueDate,
+      assignee: input.assignee,
+      approvalStatus: input.approvalStatus,
+      blockedBy: input.blockedBy,
       manualTodos: input.manualTodos,
       notes: input.notes,
     })
@@ -605,6 +615,9 @@ export function AppProvider(props: { children: JSX.Element }) {
       externalUrl?: string
       revision?: string
       dueDate?: string
+      assignee?: string
+      approvalStatus?: ApprovalStatus | ""
+      blockedBy?: string[]
       manualTodos?: readonly TodoItem[]
     },
   ) => {
