@@ -6,7 +6,11 @@ import { fileURLToPath } from "node:url"
 import { applyAutomations } from "../shared/automations.ts"
 import {
   appendTaskRun,
+  blockingTasks,
+  categories,
   defaultBoard,
+  dueDateState,
+  effectiveKanbanMode,
   hasManagedWorktree,
   isBoardLike,
   normalizeBoard,
@@ -22,6 +26,9 @@ import type {
   Board,
   BoardPreset,
   KanbanMode,
+  OverviewAttentionTask,
+  OverviewProjectRow,
+  OverviewSnapshot,
   RegisteredProject,
   WorktreeMode,
 } from "../shared/types.ts"
@@ -373,6 +380,116 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
 
     if (method === "GET" && path === "/api/projects") {
       sendJson(res, 200, { projects: registry.listProjects() })
+      return
+    }
+
+    if (method === "GET" && path === "/api/overview") {
+      const now = new Date()
+      const prefs = registry.getPrefs()
+      const projectRows: OverviewProjectRow[] = []
+      const attentionTasks: OverviewAttentionTask[] = []
+
+      for (const project of registry.listProjects()) {
+        const loaded = await loadProjectBoard(project)
+        const board = loaded.board
+        const mode = effectiveKanbanMode(board, project, prefs)
+        const snapshot = live.snapshot(board)
+        const cols = categories(board, project.id)
+        const finalCategoryID = cols.length > 1 ? cols[cols.length - 1]!.id : undefined
+        const stageNameByID = new Map(cols.map((col) => [col.id, col.name]))
+
+        const activeTasks = board.tasks.filter((task) => task.projectID === project.id && !task.archived)
+        let completedStageTasks = 0
+        let overdueCount = 0
+        let soonCount = 0
+        let blockedCount = 0
+        let runningAgents = 0
+        let checklistDone = 0
+        let checklistTotal = 0
+
+        for (const task of activeTasks) {
+          const isFinal = Boolean(finalCategoryID && task.categoryID === finalCategoryID)
+          if (isFinal) completedStageTasks += 1
+
+          const dueState = dueDateState(task.dueDate, now)
+          const taskBlockedCount = blockingTasks(board, task).length
+          const running = snapshot.tasks[task.id]?.status === "running"
+
+          if (!isFinal) {
+            if (dueState === "overdue") overdueCount += 1
+            else if (dueState === "soon") soonCount += 1
+            if (taskBlockedCount > 0) blockedCount += 1
+          }
+          if (running) runningAgents += 1
+
+          const todos = task.manualTodos ?? []
+          checklistTotal += todos.length
+          checklistDone += todos.filter((item) => item.completed || item.status === "completed").length
+
+          const needsAttention =
+            running || (!isFinal && (dueState === "overdue" || dueState === "soon" || taskBlockedCount > 0))
+          if (needsAttention) {
+            attentionTasks.push({
+              projectID: project.id,
+              projectName: project.name,
+              mode,
+              taskID: task.id,
+              title: task.title,
+              stageName: stageNameByID.get(task.categoryID) ?? task.categoryID,
+              ...(task.revision ? { revision: task.revision } : {}),
+              ...(task.assignee ? { assignee: task.assignee } : {}),
+              ...(task.dueDate ? { dueDate: task.dueDate } : {}),
+              ...(dueState ? { dueState } : {}),
+              blockedCount: taskBlockedCount,
+              running,
+            })
+          }
+        }
+
+        const totalTasks = activeTasks.length
+        const pendingTasks = totalTasks - completedStageTasks
+        const checklistPercent = checklistTotal > 0 ? Math.round((checklistDone / checklistTotal) * 100) : 0
+
+        projectRows.push({
+          project,
+          mode,
+          totalTasks,
+          completedStageTasks,
+          pendingTasks,
+          overdueCount,
+          soonCount,
+          blockedCount,
+          runningAgents,
+          checklistDone,
+          checklistTotal,
+          checklistPercent,
+        })
+      }
+
+      const rank = (item: OverviewAttentionTask): number => {
+        if (item.running) return 0
+        if (item.dueState === "overdue") return 1
+        if (item.dueState === "soon") return 2
+        return 3
+      }
+      attentionTasks.sort((a, b) => {
+        const rankDiff = rank(a) - rank(b)
+        if (rankDiff !== 0) return rankDiff
+        const dueA = a.dueDate ?? "9999-99-99"
+        const dueB = b.dueDate ?? "9999-99-99"
+        if (dueA !== dueB) return dueA.localeCompare(dueB)
+        if (a.blockedCount !== b.blockedCount) return b.blockedCount - a.blockedCount
+        const projDiff = a.projectName.localeCompare(b.projectName)
+        if (projDiff !== 0) return projDiff
+        return a.title.localeCompare(b.title)
+      })
+
+      const payload: OverviewSnapshot = {
+        projects: projectRows,
+        attentionTasks: attentionTasks.slice(0, 100),
+        updatedAt: now.getTime(),
+      }
+      sendJson(res, 200, payload)
       return
     }
 

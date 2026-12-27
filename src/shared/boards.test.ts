@@ -12,6 +12,7 @@ import {
 import {
   addAutomation,
   addTag,
+  addTaskTemplate,
   createTask,
   defaultBoard,
   normalizeBoard,
@@ -127,6 +128,20 @@ describe("splitLegacyBoard", () => {
     expect(map[ROOT]?.automations?.map((r) => r.id)).toEqual(["auto_1"])
     expect(map[OTHER]?.automations?.map((r) => r.id)).toEqual(["auto_1"])
   })
+
+  it("preserves board.taskTemplates on split boards", () => {
+    let legacy = addTaskTemplate(defaultBoard(), {
+      id: "tpl_1",
+      name: "Standard Task",
+      notes: "Checklist included",
+    })
+    legacy = task(legacy, { id: "task_a", projectID: "p", projectRoot: ROOT })
+    legacy = task(legacy, { id: "task_b", projectID: "q", projectRoot: OTHER })
+
+    const map = splitLegacyBoard(legacy)
+    expect(map[ROOT]?.taskTemplates?.map((tpl) => tpl.id)).toEqual(["tpl_1"])
+    expect(map[OTHER]?.taskTemplates?.map((tpl) => tpl.id)).toEqual(["tpl_1"])
+  })
 })
 
 describe("scopeBoardToProject", () => {
@@ -174,5 +189,20 @@ describe("scopeBoardToProject", () => {
 
     const v1 = task(defaultBoard(), { id: "task_b", projectID: "p", projectRoot: ROOT })
     expect("automations" in scopeBoardToProject(v1, ROOT, "p")).toBe(false)
+  })
+
+  it("preserves board.taskTemplates with or without tasks and omits it on v1 boards", () => {
+    const emptyWithTpl = addTaskTemplate(defaultBoard(), {
+      id: "tpl_1",
+      name: "Permit Review",
+      revision: "R00",
+    })
+    expect(scopeBoardToProject(emptyWithTpl, ROOT, "p").taskTemplates?.map((tpl) => tpl.id)).toEqual(["tpl_1"])
+
+    const withTask = task(emptyWithTpl, { id: "task_a", projectID: "p", projectRoot: ROOT })
+    expect(scopeBoardToProject(withTask, ROOT, "p").taskTemplates?.map((tpl) => tpl.id)).toEqual(["tpl_1"])
+
+    const v1 = task(defaultBoard(), { id: "task_b", projectID: "p", projectRoot: ROOT })
+    expect("taskTemplates" in scopeBoardToProject(v1, ROOT, "p")).toBe(false)
   })
 })

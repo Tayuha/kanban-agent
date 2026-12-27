@@ -806,4 +806,251 @@ describe("HTTP + SSE server", () => {
 
     sseAbort.abort()
   })
+
+  it("aggregates multiple projects in GET /api/overview including overdue, soon, blocked, running, checklists, and unreadable boards", async () => {
+    const configDir = await makeTempDir("ka-cfg-")
+    const dataDir = await makeTempDir("ka-data-")
+    const dirA = await makeTempDir("ka-ov-a-")
+    const dirB = await makeTempDir("ka-ov-b-")
+    const dirBad = await makeTempDir("ka-ov-bad-")
+
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
+    servers.push(server)
+    const authHeaders = {
+      Authorization: `Bearer ${server.token}`,
+      "Content-Type": "application/json",
+    }
+
+    // Requires auth
+    const unauth = await fetch(`${server.url}/api/overview`)
+    expect(unauth.status).toBe(401)
+
+    // Allows persisting prefs.view = "overview"
+    const prefRes = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ view: "overview" }),
+    })
+    expect(prefRes.status).toBe(200)
+    expect(((await prefRes.json()) as { view: string }).view).toBe("overview")
+
+    // Register 3 projects
+    const addA = await fetch(`${server.url}/api/projects`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: dirA, name: "Alpha", kanbanMode: "simple" }),
+    })
+    const { project: projA } = (await addA.json()) as { project: { id: string; root: string; name: string } }
+
+    const addB = await fetch(`${server.url}/api/projects`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: dirB, name: "Beta", kanbanMode: "full" }),
+    })
+    const { project: projB } = (await addB.json()) as { project: { id: string; root: string; name: string } }
+
+    const addBad = await fetch(`${server.url}/api/projects`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: dirBad, name: "Corrupt", kanbanMode: "simple" }),
+    })
+    const { project: projBad } = (await addBad.json()) as { project: { id: string; root: string; name: string } }
+
+    const isoOffset = (days: number) => {
+      const d = new Date()
+      d.setDate(d.getDate() + days)
+      const y = String(d.getFullYear()).padStart(4, "0")
+      const m = String(d.getMonth() + 1).padStart(2, "0")
+      const day = String(d.getDate()).padStart(2, "0")
+      return `${y}-${m}-${day}`
+    }
+
+    // Alpha: 1 overdue, 1 soon + blocked, 1 done (archived excluded, done overdue not counted as overdue)
+    let boardA = createTask(defaultBoard(), {
+      id: "a_overdue",
+      title: "Overdue permit",
+      branch: "",
+      allowEmptyBranch: true,
+      projectID: projA.id,
+      projectRoot: projA.root,
+      projectName: projA.name,
+      categoryID: "todo",
+      dueDate: isoOffset(-3),
+      revision: "R01",
+      assignee: "Ana",
+      manualTodos: [
+        { content: "Draft", status: "completed", completed: true },
+        { content: "Sign", status: "pending", completed: false },
+      ],
+      now: 1,
+    })
+    boardA = createTask(boardA, {
+      id: "a_blocked",
+      title: "Blocked sheet",
+      branch: "",
+      allowEmptyBranch: true,
+      projectID: projA.id,
+      projectRoot: projA.root,
+      projectName: projA.name,
+      categoryID: "in-progress",
+      dueDate: isoOffset(2),
+      blockedBy: ["a_overdue"],
+      manualTodos: [{ content: "Plot", status: "completed", completed: true }],
+      now: 2,
+    })
+    boardA = createTask(boardA, {
+      id: "a_done",
+      title: "Completed item",
+      branch: "",
+      allowEmptyBranch: true,
+      projectID: projA.id,
+      projectRoot: projA.root,
+      projectName: projA.name,
+      categoryID: "done",
+      dueDate: isoOffset(-5),
+      manualTodos: [{ content: "Archive", status: "completed", completed: true }],
+      now: 3,
+    })
+    boardA = {
+      ...boardA,
+      tasks: [
+        ...boardA.tasks,
+        {
+          id: "a_arch",
+          title: "Archived overdue",
+          branch: "",
+          projectID: projA.id,
+          projectRoot: projA.root,
+          projectName: projA.name,
+          categoryID: "todo",
+          position: 1,
+          dueDate: isoOffset(-10),
+          createdAt: 4,
+          updatedAt: 4,
+          archived: true,
+        },
+      ],
+    }
+    await fetch(`${server.url}/api/projects/${projA.id}/board`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ board: boardA }),
+    })
+
+    // Beta: 1 running task (no due date)
+    const boardB = createTask(defaultBoard(), {
+      id: "b_running",
+      title: "Running agent task",
+      branch: "feature/run",
+      projectID: projB.id,
+      projectRoot: projB.root,
+      projectName: projB.name,
+      categoryID: "in-progress",
+      now: 1,
+    })
+    await fetch(`${server.url}/api/projects/${projB.id}/board`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ board: boardB }),
+    })
+    await fetch(`${server.url}/api/agent/events`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ taskId: "b_running", status: "running", harness: "codex" }),
+    })
+
+    // Corrupt board file should degrade gracefully to empty defaultBoard
+    await writeFile(join(dirBad, "kanban-board.json"), "{ invalid json", "utf8")
+
+    const ovRes = await fetch(`${server.url}/api/overview`, { headers: authHeaders })
+    expect(ovRes.status).toBe(200)
+    const overview = (await ovRes.json()) as {
+      projects: Array<{
+        project: { id: string; name: string }
+        mode: string
+        totalTasks: number
+        completedStageTasks: number
+        pendingTasks: number
+        overdueCount: number
+        soonCount: number
+        blockedCount: number
+        runningAgents: number
+        checklistDone: number
+        checklistTotal: number
+        checklistPercent: number
+      }>
+      attentionTasks: Array<{
+        projectID: string
+        taskID: string
+        stageName: string
+        dueState?: string
+        blockedCount: number
+        running: boolean
+        revision?: string
+        assignee?: string
+      }>
+      updatedAt: number
+    }
+
+    expect(typeof overview.updatedAt).toBe("number")
+    expect(overview.projects).toHaveLength(3)
+
+    const rowA = overview.projects.find((r) => r.project.id === projA.id)!
+    expect(rowA).toMatchObject({
+      mode: "simple",
+      totalTasks: 3,
+      completedStageTasks: 1,
+      pendingTasks: 2,
+      overdueCount: 1,
+      soonCount: 1,
+      blockedCount: 1,
+      runningAgents: 0,
+      checklistDone: 3,
+      checklistTotal: 4,
+      checklistPercent: 75,
+    })
+
+    const rowB = overview.projects.find((r) => r.project.id === projB.id)!
+    expect(rowB).toMatchObject({
+      mode: "full",
+      totalTasks: 1,
+      completedStageTasks: 0,
+      pendingTasks: 1,
+      overdueCount: 0,
+      soonCount: 0,
+      blockedCount: 0,
+      runningAgents: 1,
+      checklistDone: 0,
+      checklistTotal: 0,
+      checklistPercent: 0,
+    })
+
+    const rowBad = overview.projects.find((r) => r.project.id === projBad.id)!
+    expect(rowBad).toMatchObject({
+      mode: "simple",
+      totalTasks: 0,
+      completedStageTasks: 0,
+      pendingTasks: 0,
+      overdueCount: 0,
+      soonCount: 0,
+      blockedCount: 0,
+      runningAgents: 0,
+      checklistPercent: 0,
+    })
+
+    // Attention tasks sorted: running first, then overdue, then soon/blocked
+    expect(overview.attentionTasks.map((t) => t.taskID)).toEqual(["b_running", "a_overdue", "a_blocked"])
+    expect(overview.attentionTasks[0]).toMatchObject({ running: true, stageName: "In progress" })
+    expect(overview.attentionTasks[1]).toMatchObject({
+      dueState: "overdue",
+      revision: "R01",
+      assignee: "Ana",
+      stageName: "Todo",
+    })
+    expect(overview.attentionTasks[2]).toMatchObject({
+      dueState: "soon",
+      blockedCount: 1,
+      stageName: "In progress",
+    })
+  })
 })

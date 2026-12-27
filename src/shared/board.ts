@@ -12,6 +12,7 @@ import type {
   Tag,
   Task,
   TaskRunRecord,
+  TaskTemplate,
   TodoItem,
   WorktreeMode,
 } from "./types.ts"
@@ -19,6 +20,7 @@ import type {
 export const BOARD_VERSION = 1
 export const MAX_TASK_RUNS = 30
 export const MAX_BOARD_AUTOMATIONS = 50
+export const MAX_TASK_TEMPLATES = 50
 
 export const COLORS = [
   "#5b8def",
@@ -332,6 +334,123 @@ export function deleteAutomation(board: Board, ruleID: string): Board {
     return rest
   }
   return { ...board, automations: next }
+}
+
+function normalizeTaskTemplate(raw: unknown): TaskTemplate | undefined {
+  if (!isRecord(raw)) return undefined
+  if (typeof raw.id !== "string" || typeof raw.name !== "string") return undefined
+  const id = raw.id.trim()
+  const name = raw.name.trim()
+  if (!id || !name) return undefined
+  const defaultCategoryID =
+    typeof raw.defaultCategoryID === "string" && raw.defaultCategoryID.trim()
+      ? raw.defaultCategoryID.trim()
+      : undefined
+  const tagIDs = Array.isArray(raw.tagIDs)
+    ? [...new Set((raw.tagIDs as unknown[]).filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((item) => item.trim()))]
+    : undefined
+  const notes = typeof raw.notes === "string" && raw.notes.trim() ? raw.notes.trim() : undefined
+  const manualTodos = normalizeManualTodos(raw.manualTodos)
+  const revision = normalizeRevision(raw.revision)
+  const assignee = typeof raw.assignee === "string" && raw.assignee.trim() ? raw.assignee.trim() : undefined
+  const approvalStatus = normalizeApprovalStatus(raw.approvalStatus)
+  const harness = typeof raw.harness === "string" && raw.harness.trim() ? raw.harness.trim() : undefined
+  const model = typeof raw.model === "string" && raw.model.trim() ? raw.model.trim() : undefined
+  const prompt = typeof raw.prompt === "string" && raw.prompt.trim() ? raw.prompt.trim() : undefined
+  return {
+    id,
+    name,
+    ...(defaultCategoryID ? { defaultCategoryID } : {}),
+    ...(tagIDs && tagIDs.length > 0 ? { tagIDs } : {}),
+    ...(notes ? { notes } : {}),
+    ...(manualTodos ? { manualTodos } : {}),
+    ...(revision ? { revision } : {}),
+    ...(assignee ? { assignee } : {}),
+    ...(approvalStatus ? { approvalStatus } : {}),
+    ...(harness ? { harness } : {}),
+    ...(model ? { model } : {}),
+    ...(prompt ? { prompt } : {}),
+  }
+}
+
+function normalizeTaskTemplates(value: unknown): TaskTemplate[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const templates: TaskTemplate[] = []
+  const seen = new Set<string>()
+  for (const raw of value) {
+    const template = normalizeTaskTemplate(raw)
+    if (!template || seen.has(template.id)) continue
+    seen.add(template.id)
+    templates.push(template)
+    if (templates.length >= MAX_TASK_TEMPLATES) break
+  }
+  return templates.length > 0 ? templates : undefined
+}
+
+/** Builds a reusable template from an existing task, resetting all checklist items to pending. */
+export function createTemplateFromTask(task: Task, name?: string): Omit<TaskTemplate, "id"> {
+  const templateName = name?.trim() || task.title.trim() || "Template"
+  const tagIDs = task.tagIDs
+    ? [...new Set(task.tagIDs.filter((item) => typeof item === "string" && item.trim().length > 0).map((item) => item.trim()))]
+    : undefined
+  const manualTodos: TodoItem[] = (task.manualTodos ?? [])
+    .map((item) => item.content.trim())
+    .filter((content) => content.length > 0)
+    .slice(0, 200)
+    .map((content) => ({ content, status: "pending" as const, completed: false }))
+  const defaultCategoryID = task.categoryID.trim() || undefined
+  const notes = task.notes?.trim() || undefined
+  const revision = normalizeRevision(task.revision)
+  const assignee = task.assignee?.trim() || undefined
+  const approvalStatus = normalizeApprovalStatus(task.approvalStatus)
+  const harness = task.harness?.trim() || undefined
+  const model = task.model?.trim() || undefined
+  const prompt = task.prompt?.trim() || undefined
+  return {
+    name: templateName,
+    ...(defaultCategoryID ? { defaultCategoryID } : {}),
+    ...(tagIDs && tagIDs.length > 0 ? { tagIDs } : {}),
+    ...(notes ? { notes } : {}),
+    ...(manualTodos.length > 0 ? { manualTodos } : {}),
+    ...(revision ? { revision } : {}),
+    ...(assignee ? { assignee } : {}),
+    ...(approvalStatus ? { approvalStatus } : {}),
+    ...(harness ? { harness } : {}),
+    ...(model ? { model } : {}),
+    ...(prompt ? { prompt } : {}),
+  }
+}
+
+/** Adds a reusable task template to the board (capped at MAX_TASK_TEMPLATES). */
+export function addTaskTemplate(
+  board: Board,
+  template: Omit<TaskTemplate, "id"> & { id?: string },
+): Board {
+  const current = board.taskTemplates ?? []
+  if (current.length >= MAX_TASK_TEMPLATES) return board
+  const candidate = normalizeTaskTemplate({
+    ...template,
+    id: template.id?.trim() || newID("tpl"),
+  })
+  if (!candidate) return board
+  if (current.some((item) => item.id === candidate.id)) return board
+  return {
+    ...board,
+    taskTemplates: [...current, candidate],
+  }
+}
+
+/** Deletes a task template, omitting `board.taskTemplates` when none remain. */
+export function deleteTaskTemplate(board: Board, templateID: string): Board {
+  const current = board.taskTemplates
+  if (!current || current.length === 0) return board
+  const next = current.filter((item) => item.id !== templateID)
+  if (next.length === current.length) return board
+  if (next.length === 0) {
+    const { taskTemplates: _removed, ...rest } = board
+    return rest
+  }
+  return { ...board, taskTemplates: next }
 }
 
 export function normalizeKanbanMode(value: unknown): KanbanMode | undefined {
@@ -1739,6 +1858,7 @@ export function normalizeBoard(input: Partial<Board> | undefined): Board {
 
   const mode = normalizeKanbanMode(input?.mode)
   const automations = normalizeAutomations(input?.automations)
+  const taskTemplates = normalizeTaskTemplates(input?.taskTemplates)
   return {
     version: BOARD_VERSION,
     ...(mode ? { mode } : {}),
@@ -1747,6 +1867,7 @@ export function normalizeBoard(input: Partial<Board> | undefined): Board {
     categories: orderedCategories,
     ...(Object.keys(byProject).length > 0 ? { categoriesByProject: byProject } : {}),
     ...(automations ? { automations } : {}),
+    ...(taskTemplates ? { taskTemplates } : {}),
     tasks: renumbered,
   }
 }

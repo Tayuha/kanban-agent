@@ -59,12 +59,14 @@ export function withBoard(map: BoardMap, key: string, board: Board): BoardMap {
 
 function projectSlice(board: Board, key: string, projectID?: string): Board {
   const hasAutomations = Boolean(board.automations && board.automations.length > 0)
+  const hasTemplates = Boolean(board.taskTemplates && board.taskTemplates.length > 0)
   const withMeta = (next: Board): Board => {
-    if (!board.mode && !hasAutomations) return next
+    if (!board.mode && !hasAutomations && !hasTemplates) return next
     return {
       ...next,
       ...(board.mode ? { mode: board.mode } : {}),
       ...(hasAutomations ? { automations: board.automations } : {}),
+      ...(hasTemplates ? { taskTemplates: board.taskTemplates } : {}),
     }
   }
   if (!key && !projectID) return withMeta(defaultBoard())
@@ -82,6 +84,7 @@ function projectSlice(board: Board, key: string, projectID?: string): Board {
     version: BOARD_VERSION,
     ...(board.mode ? { mode: board.mode } : {}),
     ...(hasAutomations ? { automations: board.automations } : {}),
+    ...(hasTemplates ? { taskTemplates: board.taskTemplates } : {}),
     categories: columns,
     tags: [...tags],
     tasks,
@@ -120,6 +123,9 @@ export function splitLegacyBoard(legacy: Board): BoardMap {
       ...(normalized.mode ? { mode: normalized.mode } : {}),
       ...(normalized.automations && normalized.automations.length > 0
         ? { automations: normalized.automations }
+        : {}),
+      ...(normalized.taskTemplates && normalized.taskTemplates.length > 0
+        ? { taskTemplates: normalized.taskTemplates }
         : {}),
       categories: columns,
       tags: [...tags],

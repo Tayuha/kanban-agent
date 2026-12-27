@@ -53,7 +53,7 @@ export function projectIdForRoot(canonicalRoot: string): string {
   return `proj_${hash}`
 }
 
-const VALID_VIEWS = new Set<BoardView>(["board", "schedule", "detail", "archive", "help"])
+const VALID_VIEWS = new Set<BoardView>(["board", "schedule", "overview", "detail", "archive", "help"])
 const VALID_ALIGNMENTS = new Set<Alignment>(["fit", "scroll"])
 const VALID_DENSITIES = new Set<Density>(["comfortable", "compact"])
 const VALID_THEMES = new Set<ThemeMode>(["system", "light", "dark"])

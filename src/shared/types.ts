@@ -111,6 +111,57 @@ export type Task = {
   archivedAt?: number
 }
 
+export type TaskTemplate = {
+  id: string
+  name: string
+  defaultCategoryID?: string
+  tagIDs?: readonly string[]
+  notes?: string
+  manualTodos?: readonly TodoItem[]
+  revision?: string
+  assignee?: string
+  approvalStatus?: ApprovalStatus
+  harness?: string
+  model?: string
+  prompt?: string
+}
+
+export type OverviewProjectRow = {
+  project: RegisteredProject
+  mode: KanbanMode
+  totalTasks: number
+  completedStageTasks: number
+  pendingTasks: number
+  overdueCount: number
+  soonCount: number
+  blockedCount: number
+  runningAgents: number
+  checklistDone: number
+  checklistTotal: number
+  checklistPercent: number
+}
+
+export type OverviewAttentionTask = {
+  projectID: string
+  projectName: string
+  mode: KanbanMode
+  taskID: string
+  title: string
+  stageName: string
+  revision?: string
+  assignee?: string
+  dueDate?: string
+  dueState?: "overdue" | "soon" | "ok"
+  blockedCount: number
+  running: boolean
+}
+
+export type OverviewSnapshot = {
+  projects: OverviewProjectRow[]
+  attentionTasks: OverviewAttentionTask[]
+  updatedAt: number
+}
+
 export type Board = {
   version: number
   /** Optional board presentation mode ("full" git+agents or "simple" engineering/architecture). */
@@ -125,13 +176,15 @@ export type Board = {
   categoriesByProject?: Readonly<Record<string, readonly Category[]>>
   /** Optional declarative board automation rules (capped at 50 rules). */
   automations?: readonly BoardAutomationRule[]
+  /** Optional reusable task templates (capped at 50 per board). */
+  taskTemplates?: readonly TaskTemplate[]
   tasks: readonly Task[]
 }
 
 /** Every project folder owns one board, keyed by its canonical project root. */
 export type BoardMap = Readonly<Record<string, Board>>
 
-export type BoardView = "board" | "schedule" | "detail" | "archive" | "help"
+export type BoardView = "board" | "schedule" | "overview" | "detail" | "archive" | "help"
 export type Alignment = "fit" | "scroll"
 export type Density = "comfortable" | "compact"
 export type ThemeMode = "system" | "light" | "dark"

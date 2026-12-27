@@ -4,6 +4,7 @@ import {
   addCategory,
   adoptProject,
   addTag,
+  addTaskTemplate,
   appendTaskRun,
   applyBoardPreset,
   archiveTask,
@@ -14,12 +15,14 @@ import {
   claimTask,
   categories,
   createTask,
+  createTemplateFromTask,
   defaultBoard,
   DEFAULT_PREFS,
   deleteAutomation,
   deleteCategory,
   deleteTag,
   deleteTask,
+  deleteTaskTemplate,
   dependentTasks,
   dueDateState,
   effectiveKanbanMode,
@@ -29,6 +32,7 @@ import {
   isBoardLike,
   MAX_BOARD_AUTOMATIONS,
   MAX_TASK_RUNS,
+  MAX_TASK_TEMPLATES,
   mergeChecklistItems,
   mergeSessionBindings,
   moveCategory,
@@ -1522,5 +1526,128 @@ describe("v1.4 task runs and board automations", () => {
     expect(capped.automations).toHaveLength(50)
     expect(capped.automations![0]!.id).toBe("r_0")
     expect(addAutomation(capped, { id: "r_overflow", enabled: true, trigger: "all_manual_todos_done" })).toBe(capped)
+  })
+})
+
+describe("v1.5 task templates", () => {
+  it("builds a template from a task and resets all manualTodos to pending", () => {
+    let board = addTag(defaultBoard(), PROJECT, "Structural")
+    const tagID = tagsOf(board, PROJECT)[0]!.id
+    board = createTask(
+      board,
+      input({
+        id: "t_tpl_src",
+        title: "Foundation package",
+        categoryID: "in-progress",
+        tagIDs: [tagID],
+        notes: "Include geotechnical report",
+        revision: "R02",
+        assignee: "Ana Silva",
+        approvalStatus: "waiting_client",
+        harness: "claude-code",
+        model: "claude-opus-5-6",
+        prompt: "Review column loads",
+        manualTodos: [
+          { content: "Check soil report", status: "completed", completed: true },
+          { content: "Size footings", status: "in_progress", completed: false },
+          { content: "  ", status: "pending", completed: false },
+        ],
+      }),
+    )
+
+    const draft = createTemplateFromTask(board.tasks[0]!, "  Structural Package  ")
+    expect(draft).toEqual({
+      name: "Structural Package",
+      defaultCategoryID: "in-progress",
+      tagIDs: [tagID],
+      notes: "Include geotechnical report",
+      revision: "R02",
+      assignee: "Ana Silva",
+      approvalStatus: "waiting_client",
+      harness: "claude-code",
+      model: "claude-opus-5-6",
+      prompt: "Review column loads",
+      manualTodos: [
+        { content: "Check soil report", status: "pending", completed: false },
+        { content: "Size footings", status: "pending", completed: false },
+      ],
+    })
+
+    // Falls back to task title when name is omitted/blank
+    const fallbackName = createTemplateFromTask(board.tasks[0]!, "   ")
+    expect(fallbackName.name).toBe("Foundation package")
+  })
+
+  it("adds, deletes, normalizes, omits empty, and caps taskTemplates at MAX_TASK_TEMPLATES (50)", () => {
+    let board = defaultBoard()
+    expect("taskTemplates" in board).toBe(false)
+
+    board = addTaskTemplate(board, {
+      id: "tpl_1",
+      name: "  Release Checklist  ",
+      defaultCategoryID: "todo",
+      tagIDs: ["tag_a", "tag_a", ""],
+      notes: "  Verify gates  ",
+      revision: " R00 ",
+      assignee: "  Team A ",
+      approvalStatus: "internal",
+      harness: "  codex ",
+      model: "  qwen-4 ",
+      prompt: "  Run checks ",
+      manualTodos: [{ content: "Run tests", status: "pending", completed: false }],
+    })
+    board = addTaskTemplate(board, {
+      id: "tpl_2",
+      name: "Permit Package",
+    })
+    expect(board.taskTemplates).toHaveLength(2)
+    expect(board.taskTemplates![0]).toEqual({
+      id: "tpl_1",
+      name: "Release Checklist",
+      defaultCategoryID: "todo",
+      tagIDs: ["tag_a"],
+      notes: "Verify gates",
+      revision: "R00",
+      assignee: "Team A",
+      approvalStatus: "internal",
+      harness: "codex",
+      model: "qwen-4",
+      prompt: "Run checks",
+      manualTodos: [{ content: "Run tests", status: "pending", completed: false }],
+    })
+
+    // Duplicate ID and blank name ignored
+    expect(addTaskTemplate(board, { id: "tpl_1", name: "Dup" })).toBe(board)
+    expect(addTaskTemplate(board, { id: "tpl_3", name: "   " })).toBe(board)
+
+    // Delete removes cleanly and omits taskTemplates key when empty
+    board = deleteTaskTemplate(board, "missing")
+    expect(board.taskTemplates).toHaveLength(2)
+    board = deleteTaskTemplate(board, "tpl_1")
+    expect(board.taskTemplates?.map((tpl) => tpl.id)).toEqual(["tpl_2"])
+    board = deleteTaskTemplate(board, "tpl_2")
+    expect("taskTemplates" in board).toBe(false)
+
+    // normalizeBoard strips invalid entries, omits empty, and caps at 50
+    expect(MAX_TASK_TEMPLATES).toBe(50)
+    const emptyNorm = normalizeBoard({ ...defaultBoard(), taskTemplates: [] })
+    expect("taskTemplates" in emptyNorm).toBe(false)
+
+    const many = Array.from({ length: 55 }, (_, i) => ({
+      id: `tpl_${i}`,
+      name: `Template ${i}`,
+    }))
+    const capped = normalizeBoard({
+      ...defaultBoard(),
+      taskTemplates: [
+        { id: "", name: "Bad ID" },
+        { id: "bad_name", name: "  " },
+        ...many,
+      ],
+    })
+    expect(capped.taskTemplates).toHaveLength(50)
+    expect(capped.taskTemplates![0]!.id).toBe("tpl_0")
+    expect(capped.taskTemplates![49]!.id).toBe("tpl_49")
+    expect(addTaskTemplate(capped, { id: "tpl_overflow", name: "Overflow" })).toBe(capped)
   })
 })

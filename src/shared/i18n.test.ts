@@ -244,6 +244,24 @@ describe("i18n", () => {
       "automations.addTag",
       "automations.setApproval",
       "toast.automationApplied",
+      "template.saveFromTask",
+      "template.save.prompt",
+      "template.saved",
+      "template.deleted",
+      "template.picker.label",
+      "template.picker.none",
+      "template.applied",
+      "view.overview",
+      "command.overview",
+      "overview.title",
+      "overview.description",
+      "overview.empty",
+      "overview.section.projects",
+      "overview.section.attention",
+      "overview.attention.empty",
+      "overview.running",
+      "overview.blocked",
+      "overview.overdue",
     ]) {
       expect(messages[key], key).toBeTruthy()
     }
@@ -296,6 +314,11 @@ describe("i18n", () => {
     expect(t("card.claimed", { owner: "claude-code" }, "pt-BR")).toBe("Reivindicado por claude-code")
     expect(t("detail.claim.expires", { min: 12 }, "pt-BR")).toBe("expira em 12m")
     expect(t("toast.profileCommandCopied", { profile: "Helium" })).toBe("Copied command for Helium.")
+    expect(t("template.saved", { name: "EP" }, "pt-BR")).toBe("Modelo “EP” salvo.")
+    expect(t("template.applied", { name: "EP" })).toBe("Template “EP” applied.")
+    expect(t("overview.running", { count: 2 }, "pt-BR")).toBe("2 rodando")
+    expect(t("overview.blocked", { count: 1 }, "pt-BR")).toBe("1 bloqueada(s)")
+    expect(t("overview.overdue", { count: 3 }, "pt-BR")).toBe("3 atrasada(s)")
     expect(t("missing.key")).toBe("missing.key")
     expect(t("missing.key", undefined, "pt-BR")).toBe("missing.key")
   })

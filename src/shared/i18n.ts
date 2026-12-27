@@ -628,6 +628,26 @@ export const messages: Record<string, string> = {
   "automations.addTag": "Add tag",
   "automations.setApproval": "Set approval status",
   "toast.automationApplied": "Automation rule applied.",
+
+  "template.saveFromTask": "Save as template",
+  "template.save.prompt": "Task template name",
+  "template.saved": "Template “{{name}}” saved.",
+  "template.deleted": "Template removed.",
+  "template.picker.label": "Use task template",
+  "template.picker.none": "No template (blank)",
+  "template.applied": "Template “{{name}}” applied.",
+
+  "view.overview": "Overview",
+  "command.overview": "Open multi-project overview",
+  "overview.title": "Multi-Project Overview",
+  "overview.description": "All registered projects, critical due dates, blockers, and active agents.",
+  "overview.empty": "No projects registered.",
+  "overview.section.projects": "Projects",
+  "overview.section.attention": "Attention now",
+  "overview.attention.empty": "No critical deadlines, blockers, or running agents right now.",
+  "overview.running": "{{count}} running",
+  "overview.blocked": "{{count}} blocked",
+  "overview.overdue": "{{count}} overdue",
 }
 
 /** Brazilian Portuguese UI strings for kanban-agent (100% key parity with `messages`). */
@@ -1258,6 +1278,26 @@ export const messagesPtBR: Record<string, string> = {
   "automations.addTag": "Adicionar tag",
   "automations.setApproval": "Definir status de aprovação",
   "toast.automationApplied": "Regra de automação aplicada.",
+
+  "template.saveFromTask": "Salvar como modelo",
+  "template.save.prompt": "Nome do modelo de cartão",
+  "template.saved": "Modelo “{{name}}” salvo.",
+  "template.deleted": "Modelo removido.",
+  "template.picker.label": "Usar modelo de cartão",
+  "template.picker.none": "Nenhum modelo (em branco)",
+  "template.applied": "Modelo “{{name}}” aplicado.",
+
+  "view.overview": "Visão geral",
+  "command.overview": "Abrir visão geral multi-projeto",
+  "overview.title": "Visão Geral Multi-Projeto",
+  "overview.description": "Todos os projetos cadastrados, prazos críticos, bloqueios e agentes ativos.",
+  "overview.empty": "Nenhum projeto cadastrado.",
+  "overview.section.projects": "Projetos",
+  "overview.section.attention": "Atenção agora",
+  "overview.attention.empty": "Nenhum prazo crítico, bloqueio ou agente rodando no momento.",
+  "overview.running": "{{count}} rodando",
+  "overview.blocked": "{{count}} bloqueada(s)",
+  "overview.overdue": "{{count}} atrasada(s)",
 }
 
 export function resolveLocale(pref: LocalePref | undefined, browserLang?: string): Locale {
