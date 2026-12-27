@@ -486,6 +486,74 @@ test("simplified architecture & engineering v1.1: non-Git folders, PT-BR, NBR 16
     await page.waitForTimeout(150)
     await maybeScreenshot(page, "arch-nbr16636-board-ptbr.png")
 
+    // 4b. Open Client Meeting Summary dialog in PT-BR and verify preview, disciplines table, stages, Markdown, options, and copy
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: server.url })
+    await page.locator('[data-action="client-summary"]').click()
+    const summaryDialog = page.getByRole("dialog", { name: "Resumo do Projeto para Reunião" })
+    await expect(summaryDialog).toBeVisible()
+
+    const summaryPreview = summaryDialog.locator('[data-summary-preview="true"]')
+    await expect(summaryPreview).toBeVisible()
+    await expect(summaryPreview.locator(".kb-summary-kpi")).toHaveCount(5) // total, final, pending, checklist, soon
+    await expect(summaryPreview).toContainText("1/5 · 20%")
+
+    const disciplinesSection = summaryPreview.locator('[data-summary-disciplines="true"]')
+    await expect(disciplinesSection).toBeVisible()
+    await expect(disciplinesSection).toContainText("Legal / Prefeitura")
+    await expect(disciplinesSection).toContainText("1/5")
+    await expect(disciplinesSection).toContainText("20%")
+
+    const stagesSection = summaryPreview.locator('[data-summary-stages="true"]')
+    await expect(stagesSection).toBeVisible()
+    await expect(stagesSection).toContainText("Projeto Legal / Aprovações")
+    await expect(stagesSection).toContainText("Projeto Legal — Casa Jardins")
+    await expect(stagesSection).toContainText("R01")
+    await expect(stagesSection).toContainText(
+      "Formatar pranchas no padrão da Prefeitura / Condomínio (NBR 6492:2021)",
+    )
+    await expect(stagesSection).toContainText("Emitir e vincular RRT de projeto legal (CAU)")
+    // Simple mode should contain zero Git/agent metadata in summary preview
+    await expect(summaryPreview.locator(".kb-summary-tech")).toHaveCount(0)
+
+    await page.waitForTimeout(150)
+    await maybeScreenshot(page, "client-summary-ptbr.png")
+
+    // Switch to Markdown tab and verify rendered output + option toggles
+    await summaryDialog.locator('[data-summary-tab="markdown"]').click()
+    const summaryMarkdown = summaryDialog.locator('[data-summary-markdown="true"]')
+    await expect(summaryMarkdown).toBeVisible()
+    await expect(summaryMarkdown).toContainText("Resumo para Reunião com Cliente")
+    await expect(summaryMarkdown).toContainText("Legal / Prefeitura")
+    await expect(summaryMarkdown).toContainText("R01")
+    await expect(summaryMarkdown).toContainText("- [x]")
+
+    // Toggle checklist off/on
+    await summaryDialog.locator('[data-summary-option="checklist"]').uncheck()
+    await expect(summaryMarkdown).not.toContainText("- [x]")
+    await summaryDialog.locator('[data-summary-option="checklist"]').check()
+    await expect(summaryMarkdown).toContainText("- [x]")
+
+    // Toggle empty stages off/on
+    await expect(summaryMarkdown).toContainText("Briefing / Levantamento (0)")
+    await summaryDialog.locator('[data-summary-option="empty"]').uncheck()
+    await expect(summaryMarkdown).not.toContainText("Briefing / Levantamento (0)")
+    await summaryDialog.locator('[data-summary-option="empty"]').check()
+    await expect(summaryMarkdown).toContainText("Briefing / Levantamento (0)")
+
+    // Toggle notes off/on
+    await expect(summaryMarkdown).toContainText("Protocolo municipal com quadro de áreas NBR 6492.")
+    await summaryDialog.locator('[data-summary-option="notes"]').uncheck()
+    await expect(summaryMarkdown).not.toContainText("Protocolo municipal com quadro de áreas NBR 6492.")
+    await summaryDialog.locator('[data-summary-option="notes"]').check()
+    await expect(summaryMarkdown).toContainText("Protocolo municipal com quadro de áreas NBR 6492.")
+
+    // Copy Markdown button triggers copied toast
+    await summaryDialog.locator('[data-action="copy-summary-md"]').click()
+    await expect(page.locator(".kb-toast", { hasText: "Resumo em Markdown copiado." })).toBeVisible()
+
+    await summaryDialog.getByRole("button", { name: "Fechar" }).first().click()
+    await expect(summaryDialog).toHaveCount(0)
+
     // 5. Lossless mode switching: Simplified -> Full -> Simplified via topbar .kb-mode-switch
     await modeSwitch.locator('[data-mode-option="full"]').click()
     await expect(modeSwitch.locator('[data-mode-option="full"]')).toHaveAttribute("aria-pressed", "true")
