@@ -1,12 +1,24 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process"
 import { existsSync } from "node:fs"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
 import { expect, test } from "@playwright/test"
 
 const execFileAsync = promisify(execFile)
+const screenshotDir = process.env.KANBAN_E2E_SCREENSHOT_DIR
+
+async function maybeScreenshot(page: import("@playwright/test").Page, filename: string): Promise<void> {
+  if (!screenshotDir) return
+  await mkdir(screenshotDir, { recursive: true })
+  // Dismiss transient toasts so screenshots show the unobstructed board/drawer
+  const closeToasts = page.locator('.kb-toast button[aria-label="Dismiss"]')
+  while ((await closeToasts.count()) > 0) {
+    await closeToasts.first().click().catch(() => undefined)
+  }
+  await page.screenshot({ path: join(screenshotDir, filename), fullPage: false })
+}
 
 async function startServerProcess(configDir: string, dataDir: string): Promise<{
   proc: ChildProcess
@@ -73,6 +85,7 @@ test("full browser workflow: project register, real worktree, move, SSE live age
   page.on("pageerror", (error) => pageErrors.push(error.message))
 
   try {
+    await page.emulateMedia({ colorScheme: "light" })
     await page.setViewportSize({ width: 1280, height: 800 })
     await page.goto(server.authUrl, { waitUntil: "networkidle" })
     // Token query param stripped after redirect
@@ -152,6 +165,7 @@ test("full browser workflow: project register, real worktree, move, SSE live age
     await expect(card).toContainText("$0.35")
     await expect(card).toContainText("1/1")
     await expect(card.locator('.kb-card-foot .kb-dot[data-status="running"]')).toBeVisible()
+    await maybeScreenshot(page, "full-git-board.png")
 
     // Transition to idle
     const idleRes = await fetch(`${server.url}/api/agent/events`, {
@@ -203,5 +217,267 @@ test("full browser workflow: project register, real worktree, move, SSE live age
     await rm(configDir, { recursive: true, force: true }).catch(() => undefined)
     await rm(dataDir, { recursive: true, force: true }).catch(() => undefined)
     await rm(repo, { recursive: true, force: true }).catch(() => undefined)
+  }
+})
+
+test("simplified engineering mode: non-Git folder, PT-BR, checklist, detail drawer, lossless mode switch, ColumnsDialog preset", async ({
+  page,
+}) => {
+  const configDir = await mkdtemp(join(tmpdir(), "ka-e2e-simple-cfg-"))
+  const dataDir = await mkdtemp(join(tmpdir(), "ka-e2e-simple-data-"))
+  const engFolder = await mkdtemp(join(tmpdir(), "ka-e2e-eng-"))
+  const defaultFolder = await mkdtemp(join(tmpdir(), "ka-e2e-default-"))
+
+  const server = await startServerProcess(configDir, dataDir)
+  const consoleErrors: string[] = []
+  const pageErrors: string[] = []
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text())
+  })
+  page.on("pageerror", (error) => pageErrors.push(error.message))
+
+  try {
+    await page.emulateMedia({ colorScheme: "light" })
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.goto(server.authUrl, { waitUntil: "networkidle" })
+    expect(page.url()).toBe(`${server.url}/`)
+    await expect(page.getByText("Kanban Agent").first()).toBeVisible()
+    await expect(page.getByText("Live")).toBeVisible()
+
+    // 1. Switch language to Português (BR) in Settings and verify PT-BR labels render cleanly
+    await page.getByRole("button", { name: "Settings" }).click()
+    const settingsDialog = page.getByRole("dialog", { name: "Settings" })
+    await settingsDialog.getByLabel("Language").selectOption("pt-BR")
+    const settingsPt = page.getByRole("dialog", { name: "Configurações" })
+    await expect(settingsPt).toBeVisible()
+    await expect(settingsPt.getByLabel("Idioma")).toHaveValue("pt-BR")
+    await expect(settingsPt.getByLabel("Modo padrão do Kanban")).toBeVisible()
+    await expect(settingsPt.getByText("Quadro", { exact: true })).toBeVisible()
+    await expect(settingsPt.getByText("Notificações", { exact: true })).toBeVisible()
+    await expect.poll(() => page.evaluate(() => document.documentElement.lang)).toBe("pt-BR")
+    await settingsPt.getByRole("button", { name: "Fechar" }).first().click()
+
+    await expect(page.getByText("Ao vivo")).toBeVisible()
+    await expect(page.getByRole("button", { name: "Adicionar projeto" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Nova tarefa" }).first()).toBeVisible()
+
+    // 2. Register a plain (non-Git) folder in Simplified mode with Engineering & Architecture preset
+    await page.getByRole("button", { name: "Adicionar projeto" }).click()
+    const projectsDialog = page.getByRole("dialog", { name: "Projetos" })
+    await projectsDialog.getByLabel("Caminho da pasta local").fill(engFolder)
+    await projectsDialog.getByLabel("Tipo de Kanban").selectOption("simple")
+    await expect(projectsDialog.getByLabel("Modelo de etapas")).toBeVisible()
+    await projectsDialog.getByLabel("Modelo de etapas").selectOption("engineering")
+    await projectsDialog.getByRole("button", { name: "Adicionar projeto" }).click()
+    await expect(projectsDialog.getByText("Pasta", { exact: true })).toBeVisible()
+    await expect(projectsDialog.locator('.kb-badge[data-mode="simple"]')).toHaveText("Simplificado")
+    await projectsDialog.getByRole("button", { name: "Fechar" }).first().click()
+
+    // Verify topbar segmented mode selector (.kb-mode-switch) in PT-BR
+    const modeSwitch = page.locator(".kb-mode-switch")
+    await expect(modeSwitch).toBeVisible()
+    await expect(modeSwitch).toHaveAttribute("aria-label", "Tipo de Kanban")
+    await expect(modeSwitch.locator('[data-mode-option="full"]')).toHaveText("Completo (Git)")
+    await expect(modeSwitch.locator('[data-mode-option="full"]')).toHaveAttribute("aria-pressed", "false")
+    await expect(modeSwitch.locator('[data-mode-option="simple"]')).toHaveText("Simplificado")
+    await expect(modeSwitch.locator('[data-mode-option="simple"]')).toHaveAttribute("aria-pressed", "true")
+
+    // Verify Settings hides Worktrees & Agents sections in Simplified mode
+    await page.getByRole("button", { name: "Configurações" }).click()
+    const settingsSimple = page.getByRole("dialog", { name: "Configurações" })
+    await expect(settingsSimple.getByLabel("Modo do projeto ativo")).toHaveValue("simple")
+    await expect(settingsSimple.getByText("Worktrees e Handoff")).toHaveCount(0)
+    await expect(settingsSimple.getByText("Integração com Agentes (MCP e CLI)")).toHaveCount(0)
+    await settingsSimple.getByRole("button", { name: "Fechar" }).first().click()
+
+    // 3. Create a card WITHOUT any Git branch, with initial step-by-step checklist items
+    await page.getByRole("button", { name: "Nova tarefa" }).first().click()
+    const taskDialog = page.getByRole("dialog", { name: "Nova tarefa" })
+    await expect(taskDialog.getByLabel("Nome da branch")).toHaveCount(0)
+    await expect(taskDialog.getByLabel("Harness / agente")).toHaveCount(0)
+    await expect(taskDialog.getByLabel("Prompt")).toHaveCount(0)
+    await expect(taskDialog.getByLabel("Criar uma worktree git")).toHaveCount(0)
+
+    await taskDialog.getByLabel("Título").fill("Revisão da planta baixa — 2º pavimento")
+    await taskDialog.getByLabel("Notas").fill("Conferir cotas estruturais e eixos hidráulicos.")
+    await taskDialog.getByLabel("Checklist passo a passo").fill("Validar eixos estruturais")
+    await taskDialog.getByRole("button", { name: "Adicionar etapa" }).click()
+    await taskDialog.getByLabel("Checklist passo a passo").fill("Compatibilizar prumada hidráulica")
+    await taskDialog.getByRole("button", { name: "Adicionar etapa" }).click()
+    await expect(taskDialog).toContainText("Validar eixos estruturais")
+    await expect(taskDialog).toContainText("Compatibilizar prumada hidráulica")
+    await taskDialog.getByRole("button", { name: "Criar tarefa" }).click()
+
+    // Verify all 5 Engineering & Architecture stage columns render in PT-BR
+    const expectedStages = [
+      "Briefing / Levantamento",
+      "Estudo Preliminar",
+      "Anteprojeto",
+      "Projeto Executivo",
+      "Aprovação / Entrega",
+    ]
+    for (const stage of expectedStages) {
+      await expect(page.locator(".kb-col-title", { hasText: stage })).toBeVisible()
+    }
+
+    const card = page.locator(".kb-card", { hasText: "Revisão da planta baixa — 2º pavimento" })
+    await expect(card).toBeVisible()
+    await expect(card).toContainText("0/2")
+    await expect(card.locator(".kb-card-branch")).toHaveCount(0)
+    await expect(card.locator(".kb-card-status")).toHaveCount(0)
+    await expect(card.locator(".kb-badge")).toHaveCount(0)
+    await expect(card).not.toContainText("$")
+
+    const engBoardPath = join(engFolder, "kanban-board.json")
+    const engBoardInitial = JSON.parse(await readFile(engBoardPath, "utf8")) as {
+      mode?: string
+      categories: { id: string; name: string }[]
+      tasks: { branch: string; manualTodos?: { content: string; completed: boolean }[] }[]
+    }
+    expect(engBoardInitial.mode).toBe("simple")
+    expect(engBoardInitial.categories.map((c) => c.id)).toEqual([
+      "briefing",
+      "estudo-preliminar",
+      "anteprojeto",
+      "projeto-executivo",
+      "entrega",
+    ])
+    expect(engBoardInitial.tasks).toHaveLength(1)
+    expect(engBoardInitial.tasks[0]!.branch).toBe("")
+    expect(engBoardInitial.tasks[0]!.manualTodos).toHaveLength(2)
+
+    // 4. Open card DetailView by double-clicking, verify no Git chrome, check off checklist item & persist
+    await card.dblclick()
+    const drawer = page.locator("aside.kb-drawer")
+    await expect(drawer).toBeVisible()
+    await expect(drawer.getByText("Checklist passo a passo")).toBeVisible()
+    await expect(drawer.getByText("0 de 2 concluídos")).toBeVisible()
+    await expect(drawer.getByText("Branch", { exact: true })).toHaveCount(0)
+    await expect(drawer.getByText("Command", { exact: true })).toHaveCount(0)
+    await expect(drawer.getByText("Prompt", { exact: true })).toHaveCount(0)
+    await expect(drawer.getByText("Alterações", { exact: true })).toHaveCount(0)
+    await expect(drawer.getByRole("button", { name: "Copiar comando" })).toHaveCount(0)
+    await expect(drawer.getByRole("button", { name: "Abrir no editor" })).toHaveCount(0)
+
+    await drawer.getByRole("checkbox", { name: "Validar eixos estruturais" }).check()
+    await expect(drawer.getByText("1 de 2 concluídos")).toBeVisible()
+    await expect(card).toContainText("1/2")
+
+    await expect
+      .poll(async () => {
+        const json = JSON.parse(await readFile(engBoardPath, "utf8")) as {
+          tasks: { manualTodos?: { completed: boolean }[] }[]
+        }
+        return json.tasks[0]?.manualTodos?.map((item) => item.completed)
+      })
+      .toEqual([true, false])
+
+    // Reload and verify checklist completion, PT-BR, and Simplified Engineering board persist
+    await page.reload({ waitUntil: "networkidle" })
+    await expect(page.locator(".kb-col-title")).toHaveCount(5)
+    const reloadedCard = page.locator(".kb-card", { hasText: "Revisão da planta baixa — 2º pavimento" })
+    await expect(reloadedCard).toBeVisible()
+    await expect(reloadedCard).toContainText("1/2")
+    await expect(modeSwitch.locator('[data-mode-option="simple"]')).toHaveAttribute("aria-pressed", "true")
+
+    await maybeScreenshot(page, "simplified-engineering-ptbr.png")
+
+    // 5. Lossless mode switching: Simplified -> Full -> Simplified via topbar .kb-mode-switch
+    await modeSwitch.locator('[data-mode-option="full"]').click()
+    await expect(modeSwitch.locator('[data-mode-option="full"]')).toHaveAttribute("aria-pressed", "true")
+    await expect(reloadedCard).toBeVisible()
+    await expect(reloadedCard).toContainText("1/2")
+
+    await reloadedCard.click()
+    const fullDrawer = page.locator("aside.kb-drawer")
+    await expect(fullDrawer).toBeVisible()
+    await expect(fullDrawer.getByText("Branch", { exact: true })).toBeVisible()
+    await expect(fullDrawer.getByText("Command", { exact: true })).toBeVisible()
+    await expect(fullDrawer.getByText("Alterações", { exact: true })).toBeVisible()
+    await expect(fullDrawer.getByRole("button", { name: "Copiar comando" }).first()).toBeVisible()
+
+    await modeSwitch.locator('[data-mode-option="simple"]').click()
+    await expect(modeSwitch.locator('[data-mode-option="simple"]')).toHaveAttribute("aria-pressed", "true")
+    await expect(reloadedCard).toBeVisible()
+    await expect(reloadedCard).toContainText("1/2")
+    await expect(fullDrawer.getByText("Branch", { exact: true })).toHaveCount(0)
+    await expect(fullDrawer.getByText("Command", { exact: true })).toHaveCount(0)
+    await expect(fullDrawer.getByText("Alterações", { exact: true })).toHaveCount(0)
+
+    await expect
+      .poll(async () => {
+        const json = JSON.parse(await readFile(engBoardPath, "utf8")) as {
+          mode?: string
+          tasks: { title: string; manualTodos?: { completed: boolean }[] }[]
+        }
+        return {
+          mode: json.mode,
+          title: json.tasks[0]?.title,
+          completed: json.tasks[0]?.manualTodos?.map((item) => item.completed),
+        }
+      })
+      .toEqual({
+        mode: "simple",
+        title: "Revisão da planta baixa — 2º pavimento",
+        completed: [true, false],
+      })
+
+    // 6. Apply Engineering preset from ColumnsDialog without losing existing cards
+    await page.getByRole("button", { name: "Projetos" }).click()
+    const projectsDialog2 = page.getByRole("dialog", { name: "Projetos" })
+    await projectsDialog2.getByLabel("Caminho da pasta local").fill(defaultFolder)
+    await projectsDialog2.getByLabel("Tipo de Kanban").selectOption("simple")
+    await projectsDialog2.getByLabel("Modelo de etapas").selectOption("default")
+    await projectsDialog2.getByRole("button", { name: "Adicionar projeto" }).click()
+    await projectsDialog2.locator(`[title="${defaultFolder}"]`).waitFor({ state: "visible" })
+    await projectsDialog2.getByRole("button", { name: "Fechar" }).first().click()
+
+    await page.getByRole("button", { name: "Nova tarefa" }).first().click()
+    const defaultTaskDialog = page.getByRole("dialog", { name: "Nova tarefa" })
+    await defaultTaskDialog.getByLabel("Título").fill("Estudo de viabilidade")
+    await defaultTaskDialog.getByLabel("Coluna").selectOption("in-progress")
+    await defaultTaskDialog.getByRole("button", { name: "Criar tarefa" }).click()
+    await expect(page.locator(".kb-col-title")).toHaveCount(3)
+    await expect(page.locator('[data-column-id="in-progress"] .kb-card', { hasText: "Estudo de viabilidade" })).toBeVisible()
+
+    await page.getByRole("button", { name: "Colunas", exact: true }).click()
+    const columnsDialog = page.getByRole("dialog", { name: "Colunas" })
+    await columnsDialog.getByRole("button", { name: "Aplicar etapas de Engenharia / Arquitetura" }).click()
+    const confirmPreset = page.getByRole("dialog", { name: "Aplicar etapas de Engenharia / Arquitetura?" })
+    await expect(confirmPreset).toBeVisible()
+    await confirmPreset.getByRole("button", { name: "Salvar" }).click()
+    await columnsDialog.getByRole("button", { name: "Fechar" }).first().click()
+
+    for (const stage of expectedStages) {
+      await expect(page.locator(".kb-col-title", { hasText: stage })).toBeVisible()
+    }
+    await expect(page.locator('[data-column-id="briefing"] .kb-card', { hasText: "Estudo de viabilidade" })).toBeVisible()
+
+    const defaultBoardPath = join(defaultFolder, "kanban-board.json")
+    await expect
+      .poll(async () => {
+        const json = JSON.parse(await readFile(defaultBoardPath, "utf8")) as {
+          categories: { id: string }[]
+          tasks: { title: string; categoryID: string }[]
+        }
+        return {
+          cols: json.categories.map((c) => c.id),
+          task: json.tasks.map((t) => ({ title: t.title, categoryID: t.categoryID })),
+        }
+      })
+      .toEqual({
+        cols: ["briefing", "estudo-preliminar", "anteprojeto", "projeto-executivo", "entrega"],
+        task: [{ title: "Estudo de viabilidade", categoryID: "briefing" }],
+      })
+
+    expect(consoleErrors).toEqual([])
+    expect(pageErrors).toEqual([])
+  } finally {
+    server.proc.kill("SIGTERM")
+    await new Promise((r) => setTimeout(r, 300))
+    await rm(configDir, { recursive: true, force: true }).catch(() => undefined)
+    await rm(dataDir, { recursive: true, force: true }).catch(() => undefined)
+    await rm(engFolder, { recursive: true, force: true }).catch(() => undefined)
+    await rm(defaultFolder, { recursive: true, force: true }).catch(() => undefined)
   }
 })

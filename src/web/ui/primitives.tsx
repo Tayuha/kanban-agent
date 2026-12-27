@@ -127,8 +127,18 @@ export function Select<T extends string>(props: {
   disabled?: boolean
   onChange(value: T): void
 }) {
+  let ref: HTMLSelectElement | undefined
+  createEffect(() => {
+    const next = props.value ?? ""
+    // Track options so the selected value is re-applied if <For> replaces <option> nodes.
+    void props.options
+    if (ref && ref.value !== next) {
+      ref.value = next
+    }
+  })
   return (
     <select
+      ref={ref}
       class="kb-select"
       aria-label={props.label}
       value={props.value ?? ""}
@@ -136,12 +146,16 @@ export function Select<T extends string>(props: {
       onChange={(event) => props.onChange(event.currentTarget.value as T)}
     >
       <Show when={props.placeholder && !props.value}>
-        <option value="" disabled>
+        <option value="" disabled selected={!props.value}>
           {props.placeholder}
         </option>
       </Show>
       <For each={props.options}>
-        {(opt) => <option value={opt.value}>{opt.label}</option>}
+        {(opt) => (
+          <option value={opt.value} selected={opt.value === props.value}>
+            {opt.label}
+          </option>
+        )}
       </For>
     </select>
   )

@@ -487,8 +487,8 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--kb-tag) 22%, transpa
 }
 
 .kb-progress { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1 1 50px; }
-.kb-progress-track { flex: 1 1 auto; min-width: 24px; height: 4px; border-radius: 999px; background: var(--kb-track); overflow: hidden; }
-.kb-progress-fill { height: 100%; background: var(--kb-success); border-radius: 999px; }
+.kb-progress-track { display: block; flex: 1 1 auto; min-width: 24px; height: 4px; border-radius: 999px; background: var(--kb-track); overflow: hidden; }
+.kb-progress-fill { display: block; height: 100%; background: var(--kb-success); border-radius: 999px; }
 .kb-progress-label { flex: none; font-variant-numeric: tabular-nums; font-size: 10.5px; }
 
 .kb-col-empty {
