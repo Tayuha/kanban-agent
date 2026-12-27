@@ -3,7 +3,9 @@ import { readFile, stat } from "node:fs/promises"
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import { extname, join, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
+import { applyAutomations } from "../shared/automations.ts"
 import {
+  appendTaskRun,
   defaultBoard,
   hasManagedWorktree,
   isBoardLike,
@@ -12,6 +14,7 @@ import {
   normalizeKanbanMode,
   presetCategories,
   presetTags,
+  sameBoard,
 } from "../shared/board.ts"
 import { resolveLocale } from "../shared/i18n.ts"
 import type {
@@ -215,6 +218,21 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
   })
   watcher.sync(registry.listProjects())
 
+  const projectWriteChains = new Map<string, Promise<void>>()
+  const enqueueProjectWrite = (projectID: string, work: () => Promise<void>): Promise<void> => {
+    const prev = projectWriteChains.get(projectID) ?? Promise.resolve()
+    const next = prev.then(work, work).catch((error) => {
+      console.error(`[kanban-agent] background board update failed for ${projectID}:`, error)
+    })
+    projectWriteChains.set(projectID, next)
+    void next.finally(() => {
+      if (projectWriteChains.get(projectID) === next) {
+        projectWriteChains.delete(projectID)
+      }
+    })
+    return next
+  }
+
   const live = new LiveAggregator({
     defaultTtlMs: options.ttlMs,
     onUpdate: (projectID, taskID) => {
@@ -222,6 +240,37 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
     },
     onCompleted: (event) => {
       broadcast("task.completed", event)
+      if (!event.projectID) return
+      void enqueueProjectWrite(event.projectID, async () => {
+        const project = registry.getProject(event.projectID)
+        if (!project) return
+        const loaded = await loadProjectBoard(project)
+        if (loaded.error) return
+        const withRun = appendTaskRun(loaded.board, event.taskID, event.run, event.updatedAt)
+        const autoResult = applyAutomations(
+          withRun,
+          {
+            kind: "agent_idle_all_todos_done",
+            taskID: event.taskID,
+            allTodosDone: event.allTodosDone,
+          },
+          event.updatedAt,
+        )
+        const nextBoard = autoResult.board
+        if (sameBoard(loaded.board, nextBoard)) return
+        const json = JSON.stringify(nextBoard, null, 2) + "\n"
+        const written = await writeBoardFile(project.root, json, "board")
+        if (!written.ok) return
+        const etag = boardEtag(nextBoard)
+        watcher.markWritten(project.id, json, etag)
+        broadcast("board.changed", {
+          projectID: project.id,
+          etag,
+          board: nextBoard,
+          source: "automation",
+          ...(autoResult.appliedRuleIDs.length > 0 ? { appliedRuleIDs: autoResult.appliedRuleIDs } : {}),
+        })
+      })
     },
   })
 
@@ -710,6 +759,10 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
         sendJson(res, 404, { matched: false, error: "No matching task found for event." })
         return
       }
+      if (result.projectID) {
+        const pending = projectWriteChains.get(result.projectID)
+        if (pending) await pending
+      }
       sendJson(res, 200, result)
       return
     }
@@ -826,6 +879,7 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
       watcher.close()
       live.dispose()
       claims.dispose()
+      await Promise.allSettled([...projectWriteChains.values()])
       if (options.writeRuntimeFile !== false) {
         await removeServerInfo(registry.configDir)
       }

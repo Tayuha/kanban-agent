@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest"
 import {
+  addAutomation,
   addCategory,
   adoptProject,
   addTag,
+  appendTaskRun,
   applyBoardPreset,
   archiveTask,
   archivedTasks,
@@ -14,6 +16,7 @@ import {
   createTask,
   defaultBoard,
   DEFAULT_PREFS,
+  deleteAutomation,
   deleteCategory,
   deleteTag,
   deleteTask,
@@ -24,6 +27,8 @@ import {
   hasBranch,
   hasManagedWorktree,
   isBoardLike,
+  MAX_BOARD_AUTOMATIONS,
+  MAX_TASK_RUNS,
   mergeChecklistItems,
   mergeSessionBindings,
   moveCategory,
@@ -50,6 +55,7 @@ import {
   tagsOf,
   taskDirectory,
   tasksFor,
+  toggleAutomation,
   updateCategory,
   updateTag,
   updateTask,
@@ -1390,5 +1396,131 @@ describe("v1.2 dependencies, assignee, approval, WIP limits, and stage age", () 
     expect(cyclic.tasks.find((t) => t.id === "x")!.blockedBy).toEqual(["y"])
     expect(cyclic.tasks.find((t) => t.id === "y")!.blockedBy).toBeUndefined()
     expect(wouldCreateCycle(cyclic, "y", "x")).toBe(true)
+  })
+})
+
+describe("v1.4 task runs and board automations", () => {
+  it("appends task runs, caps at MAX_TASK_RUNS (30), and sanitizes invalid runs in normalizeBoard", () => {
+    let board = createTask(defaultBoard(), input({ id: "t_runs", now: 1 }))
+    expect("runs" in board.tasks[0]!).toBe(false)
+
+    for (let i = 1; i <= 35; i++) {
+      board = appendTaskRun(
+        board,
+        "t_runs",
+        {
+          id: `run_${i}`,
+          harness: "claude-code",
+          model: "opus",
+          startedAt: i * 1000,
+          finishedAt: i * 1000 + 500,
+          durationMs: 500,
+          cost: i * 0.01,
+          outcome: i % 2 === 0 ? "expired" : "idle",
+        },
+        i * 2000,
+      )
+    }
+
+    const runs = board.tasks[0]!.runs!
+    expect(MAX_TASK_RUNS).toBe(30)
+    expect(runs).toHaveLength(30)
+    expect(runs[0]!.id).toBe("run_6")
+    expect(runs[29]!.id).toBe("run_35")
+    expect(board.tasks[0]!.updatedAt).toBe(70_000)
+
+    // Unknown task or invalid run leaves board unchanged
+    expect(appendTaskRun(board, "missing", runs[0]!)).toBe(board)
+    expect(
+      appendTaskRun(board, "t_runs", { ...runs[0]!, outcome: "failed" as never }),
+    ).toBe(board)
+
+    // normalizeBoard strips invalid entries and enforces cap
+    const raw = {
+      ...board,
+      tasks: [
+        {
+          ...board.tasks[0]!,
+          runs: [
+            { id: "", startedAt: 1, finishedAt: 2, durationMs: 1, cost: 0, outcome: "idle" },
+            { id: "bad_cost", startedAt: 1, finishedAt: 2, durationMs: 1, cost: -1, outcome: "idle" },
+            { id: "bad_out", startedAt: 1, finishedAt: 2, durationMs: 1, cost: 0, outcome: "crash" },
+            ...Array.from({ length: 32 }, (_, idx) => ({
+              id: `valid_${idx}`,
+              harness: "  codex  ",
+              model: "   ",
+              startedAt: idx,
+              finishedAt: idx + 10,
+              durationMs: 10,
+              cost: 0.1,
+              outcome: "idle" as const,
+            })),
+          ] as never,
+        },
+      ],
+    }
+    const normalized = normalizeBoard(raw)
+    expect(normalized.tasks[0]!.runs).toHaveLength(30)
+    expect(normalized.tasks[0]!.runs![0]!.id).toBe("valid_2")
+    expect(normalized.tasks[0]!.runs![0]!.harness).toBe("codex")
+    expect("model" in normalized.tasks[0]!.runs![0]!).toBe(false)
+  })
+
+  it("adds, toggles, deletes, normalizes, and caps board automations at 50 rules", () => {
+    let board = defaultBoard()
+    expect("automations" in board).toBe(false)
+
+    board = addAutomation(board, {
+      id: "a1",
+      enabled: true,
+      trigger: "agent_idle_all_todos_done",
+      fromCategoryID: "in-progress",
+      toCategoryID: "done",
+    })
+    board = addAutomation(board, {
+      id: "a2",
+      enabled: false,
+      trigger: "moved_to_category",
+      fromCategoryID: "done",
+      setApprovalStatus: "approved",
+    })
+    expect(board.automations).toHaveLength(2)
+
+    // Invalid trigger and duplicate ID are ignored
+    expect(
+      addAutomation(board, { id: "a3", enabled: true, trigger: "invalid" as never }),
+    ).toBe(board)
+    expect(
+      addAutomation(board, { id: "a1", enabled: true, trigger: "all_manual_todos_done" }),
+    ).toBe(board)
+
+    board = toggleAutomation(board, "a2", true)
+    expect(board.automations![1]!.enabled).toBe(true)
+    expect(toggleAutomation(board, "missing", false)).toBe(board)
+    expect(toggleAutomation(board, "a2", true)).toBe(board)
+
+    board = deleteAutomation(board, "a1")
+    expect(board.automations?.map((r) => r.id)).toEqual(["a2"])
+    board = deleteAutomation(board, "a2")
+    expect("automations" in board).toBe(false)
+
+    // Cap at 50 rules
+    expect(MAX_BOARD_AUTOMATIONS).toBe(50)
+    const many = Array.from({ length: 55 }, (_, i) => ({
+      id: `r_${i}`,
+      enabled: true,
+      trigger: "all_manual_todos_done" as const,
+      toCategoryID: "done",
+    }))
+    const capped = normalizeBoard({
+      ...defaultBoard(),
+      automations: [
+        { id: "bad_trig", enabled: true, trigger: "nope" as never },
+        ...many,
+      ],
+    })
+    expect(capped.automations).toHaveLength(50)
+    expect(capped.automations![0]!.id).toBe("r_0")
+    expect(addAutomation(capped, { id: "r_overflow", enabled: true, trigger: "all_manual_todos_done" })).toBe(capped)
   })
 })

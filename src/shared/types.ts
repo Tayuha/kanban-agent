@@ -35,6 +35,32 @@ export type TodoSummary = {
   done: number
 }
 
+export type TaskRunRecord = {
+  id: string
+  harness?: string
+  model?: string
+  startedAt: number
+  finishedAt: number
+  durationMs: number
+  cost: number
+  outcome: "idle" | "expired"
+}
+
+export type AutomationTrigger =
+  | "agent_idle_all_todos_done"
+  | "all_manual_todos_done"
+  | "moved_to_category"
+
+export type BoardAutomationRule = {
+  id: string
+  enabled: boolean
+  trigger: AutomationTrigger
+  fromCategoryID?: string
+  toCategoryID?: string
+  addTagID?: string
+  setApprovalStatus?: ApprovalStatus
+}
+
 export type Task = {
   id: string
   title: string
@@ -76,6 +102,8 @@ export type Task = {
   approvalStatus?: ApprovalStatus
   /** Optional epoch ms timestamp when the task entered its current column. */
   stageEnteredAt?: number
+  /** Optional bounded execution history (capped at newest 30 records). */
+  runs?: readonly TaskRunRecord[]
   notes?: string
   createdAt: number
   updatedAt: number
@@ -95,6 +123,8 @@ export type Board = {
   categories: readonly Category[]
   /** Independent column sets keyed by project id (accepted from legacy multi-project files). */
   categoriesByProject?: Readonly<Record<string, readonly Category[]>>
+  /** Optional declarative board automation rules (capped at 50 rules). */
+  automations?: readonly BoardAutomationRule[]
   tasks: readonly Task[]
 }
 

@@ -1,6 +1,8 @@
 import type {
   ApprovalStatus,
+  AutomationTrigger,
   Board,
+  BoardAutomationRule,
   BoardPreset,
   Category,
   KanbanMode,
@@ -9,11 +11,14 @@ import type {
   RegisteredProject,
   Tag,
   Task,
+  TaskRunRecord,
   TodoItem,
   WorktreeMode,
 } from "./types.ts"
 
 export const BOARD_VERSION = 1
+export const MAX_TASK_RUNS = 30
+export const MAX_BOARD_AUTOMATIONS = 50
 
 export const COLORS = [
   "#5b8def",
@@ -175,6 +180,158 @@ export function normalizeWipLimit(value: unknown): number | undefined {
   }
   if (value < 1 || value > 999) return undefined
   return value
+}
+
+export const VALID_AUTOMATION_TRIGGERS: readonly AutomationTrigger[] = [
+  "agent_idle_all_todos_done",
+  "all_manual_todos_done",
+  "moved_to_category",
+]
+
+export function normalizeAutomationTrigger(value: unknown): AutomationTrigger | undefined {
+  return typeof value === "string" && (VALID_AUTOMATION_TRIGGERS as readonly string[]).includes(value)
+    ? (value as AutomationTrigger)
+    : undefined
+}
+
+function normalizeTaskRun(raw: unknown): TaskRunRecord | undefined {
+  if (!isRecord(raw)) return undefined
+  if (typeof raw.id !== "string") return undefined
+  const id = raw.id.trim()
+  if (!id) return undefined
+  const outcome = raw.outcome === "idle" || raw.outcome === "expired" ? raw.outcome : undefined
+  if (!outcome) return undefined
+  if (typeof raw.startedAt !== "number" || !Number.isFinite(raw.startedAt) || raw.startedAt < 0) return undefined
+  if (typeof raw.finishedAt !== "number" || !Number.isFinite(raw.finishedAt) || raw.finishedAt < 0) return undefined
+  if (typeof raw.durationMs !== "number" || !Number.isFinite(raw.durationMs) || raw.durationMs < 0) return undefined
+  if (typeof raw.cost !== "number" || !Number.isFinite(raw.cost) || raw.cost < 0) return undefined
+  const harness = typeof raw.harness === "string" && raw.harness.trim() ? raw.harness.trim() : undefined
+  const model = typeof raw.model === "string" && raw.model.trim() ? raw.model.trim() : undefined
+  return {
+    id,
+    ...(harness ? { harness } : {}),
+    ...(model ? { model } : {}),
+    startedAt: raw.startedAt,
+    finishedAt: raw.finishedAt,
+    durationMs: raw.durationMs,
+    cost: raw.cost,
+    outcome,
+  }
+}
+
+function normalizeTaskRuns(value: unknown): TaskRunRecord[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const runs: TaskRunRecord[] = []
+  for (const raw of value) {
+    const record = normalizeTaskRun(raw)
+    if (record) runs.push(record)
+  }
+  if (runs.length === 0) return undefined
+  return runs.length > MAX_TASK_RUNS ? runs.slice(-MAX_TASK_RUNS) : runs
+}
+
+function normalizeAutomationRule(raw: unknown): BoardAutomationRule | undefined {
+  if (!isRecord(raw)) return undefined
+  if (typeof raw.id !== "string") return undefined
+  const id = raw.id.trim()
+  if (!id) return undefined
+  const trigger = normalizeAutomationTrigger(raw.trigger)
+  if (!trigger) return undefined
+  const enabled = raw.enabled === true
+  const fromCategoryID =
+    typeof raw.fromCategoryID === "string" && raw.fromCategoryID.trim() ? raw.fromCategoryID.trim() : undefined
+  const toCategoryID =
+    typeof raw.toCategoryID === "string" && raw.toCategoryID.trim() ? raw.toCategoryID.trim() : undefined
+  const addTagID = typeof raw.addTagID === "string" && raw.addTagID.trim() ? raw.addTagID.trim() : undefined
+  const setApprovalStatus = normalizeApprovalStatus(raw.setApprovalStatus)
+  return {
+    id,
+    enabled,
+    trigger,
+    ...(fromCategoryID ? { fromCategoryID } : {}),
+    ...(toCategoryID ? { toCategoryID } : {}),
+    ...(addTagID ? { addTagID } : {}),
+    ...(setApprovalStatus ? { setApprovalStatus } : {}),
+  }
+}
+
+function normalizeAutomations(value: unknown): BoardAutomationRule[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const rules: BoardAutomationRule[] = []
+  const seen = new Set<string>()
+  for (const raw of value) {
+    const rule = normalizeAutomationRule(raw)
+    if (!rule || seen.has(rule.id)) continue
+    seen.add(rule.id)
+    rules.push(rule)
+    if (rules.length >= MAX_BOARD_AUTOMATIONS) break
+  }
+  return rules.length > 0 ? rules : undefined
+}
+
+/** Appends a run record to a task's history, keeping the newest MAX_TASK_RUNS entries. */
+export function appendTaskRun(board: Board, taskID: string, run: TaskRunRecord, now = Date.now()): Board {
+  const validRun = normalizeTaskRun(run)
+  if (!validRun) return board
+  if (!board.tasks.some((task) => task.id === taskID)) return board
+  return {
+    ...board,
+    tasks: board.tasks.map((task) => {
+      if (task.id !== taskID) return task
+      const nextRuns = [...(task.runs ?? []), validRun].slice(-MAX_TASK_RUNS)
+      return {
+        ...task,
+        runs: nextRuns,
+        updatedAt: now,
+      }
+    }),
+  }
+}
+
+/** Adds a declarative automation rule to the board (capped at MAX_BOARD_AUTOMATIONS). */
+export function addAutomation(
+  board: Board,
+  rule: Omit<BoardAutomationRule, "id"> & { id?: string },
+): Board {
+  const current = board.automations ?? []
+  if (current.length >= MAX_BOARD_AUTOMATIONS) return board
+  const candidate = normalizeAutomationRule({
+    ...rule,
+    id: rule.id?.trim() || newID("auto"),
+  })
+  if (!candidate) return board
+  if (current.some((item) => item.id === candidate.id)) return board
+  return {
+    ...board,
+    automations: [...current, candidate],
+  }
+}
+
+/** Enables or disables an existing automation rule. */
+export function toggleAutomation(board: Board, ruleID: string, enabled: boolean): Board {
+  const current = board.automations
+  if (!current || current.length === 0) return board
+  let changed = false
+  const next = current.map((rule) => {
+    if (rule.id !== ruleID) return rule
+    if (rule.enabled === enabled) return rule
+    changed = true
+    return { ...rule, enabled }
+  })
+  return changed ? { ...board, automations: next } : board
+}
+
+/** Deletes an automation rule, omitting `board.automations` when none remain. */
+export function deleteAutomation(board: Board, ruleID: string): Board {
+  const current = board.automations
+  if (!current || current.length === 0) return board
+  const next = current.filter((rule) => rule.id !== ruleID)
+  if (next.length === current.length) return board
+  if (next.length === 0) {
+    const { automations: _removed, ...rest } = board
+    return rest
+  }
+  return { ...board, automations: next }
 }
 
 export function normalizeKanbanMode(value: unknown): KanbanMode | undefined {
@@ -1532,6 +1689,10 @@ export function normalizeBoard(input: Partial<Board> | undefined): Board {
         typeof raw.stageEnteredAt === "number" && Number.isFinite(raw.stageEnteredAt)
           ? raw.stageEnteredAt
           : undefined,
+      ...(() => {
+        const runs = normalizeTaskRuns(raw.runs)
+        return runs ? { runs } : {}
+      })(),
       notes: typeof raw.notes === "string" ? raw.notes : undefined,
       createdAt,
       updatedAt: typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) ? raw.updatedAt : createdAt,
@@ -1577,6 +1738,7 @@ export function normalizeBoard(input: Partial<Board> | undefined): Board {
   }
 
   const mode = normalizeKanbanMode(input?.mode)
+  const automations = normalizeAutomations(input?.automations)
   return {
     version: BOARD_VERSION,
     ...(mode ? { mode } : {}),
@@ -1584,6 +1746,7 @@ export function normalizeBoard(input: Partial<Board> | undefined): Board {
     ...(Object.keys(tagsByProject).length > 0 ? { tagsByProject } : {}),
     categories: orderedCategories,
     ...(Object.keys(byProject).length > 0 ? { categoriesByProject: byProject } : {}),
+    ...(automations ? { automations } : {}),
     tasks: renumbered,
   }
 }

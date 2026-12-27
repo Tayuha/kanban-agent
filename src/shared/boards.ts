@@ -58,13 +58,21 @@ export function withBoard(map: BoardMap, key: string, board: Board): BoardMap {
 }
 
 function projectSlice(board: Board, key: string, projectID?: string): Board {
-  const withMode = (next: Board): Board => (board.mode ? { ...next, mode: board.mode } : next)
-  if (!key && !projectID) return withMode(defaultBoard())
+  const hasAutomations = Boolean(board.automations && board.automations.length > 0)
+  const withMeta = (next: Board): Board => {
+    if (!board.mode && !hasAutomations) return next
+    return {
+      ...next,
+      ...(board.mode ? { mode: board.mode } : {}),
+      ...(hasAutomations ? { automations: board.automations } : {}),
+    }
+  }
+  if (!key && !projectID) return withMeta(defaultBoard())
   const match = (task: Task) =>
     (!!key && projectKey(task.projectRoot, task.projectID) === key) ||
     (!!projectID && !task.projectRoot && task.projectID === projectID)
   const tasks = board.tasks.filter(match)
-  if (tasks.length === 0) return withMode(defaultBoard())
+  if (tasks.length === 0) return withMeta(defaultBoard())
 
   const owner = tasks[0]!.projectID
   const columns: readonly Category[] =
@@ -73,6 +81,7 @@ function projectSlice(board: Board, key: string, projectID?: string): Board {
   return normalizeBoard({
     version: BOARD_VERSION,
     ...(board.mode ? { mode: board.mode } : {}),
+    ...(hasAutomations ? { automations: board.automations } : {}),
     categories: columns,
     tags: [...tags],
     tasks,
@@ -109,6 +118,9 @@ export function splitLegacyBoard(legacy: Board): BoardMap {
     map[key] = normalizeBoard({
       version: BOARD_VERSION,
       ...(normalized.mode ? { mode: normalized.mode } : {}),
+      ...(normalized.automations && normalized.automations.length > 0
+        ? { automations: normalized.automations }
+        : {}),
       categories: columns,
       tags: [...tags],
       tasks,

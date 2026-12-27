@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
 import { afterEach, describe, expect, it } from "vitest"
-import { createTask, defaultBoard, tagsOf } from "../shared/board.ts"
+import { addAutomation, createTask, defaultBoard, tagsOf } from "../shared/board.ts"
 import { startKanbanServer, type KanbanServer } from "./http.ts"
 
 const execFileAsync = promisify(execFile)
@@ -677,6 +677,132 @@ describe("HTTP + SSE server", () => {
     const stream = await readUntil("event: claims.updated")
     expect(stream).toContain("event: claims.updated")
     expect(stream).toContain("task_c1")
+
+    sseAbort.abort()
+  })
+
+  it("persists TaskRunRecord and applies agent_idle_all_todos_done automation on running -> idle", async () => {
+    const configDir = await makeTempDir("ka-cfg-")
+    const dataDir = await makeTempDir("ka-data-")
+    const folder = await makeTempDir("ka-auto-")
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
+    servers.push(server)
+    const authHeaders = {
+      Authorization: `Bearer ${server.token}`,
+      "Content-Type": "application/json",
+    }
+
+    const addRes = await fetch(`${server.url}/api/projects`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: folder, kanbanMode: "full" }),
+    })
+    const { project } = (await addRes.json()) as { project: { id: string; root: string; name: string } }
+
+    let board = createTask(defaultBoard(), {
+      id: "task_auto_1",
+      title: "Auto complete me",
+      branch: "feature/auto-1",
+      projectID: project.id,
+      projectRoot: project.root,
+      projectName: project.name,
+      categoryID: "in-progress",
+      now: 1,
+    })
+    board = addAutomation(board, {
+      id: "rule_done",
+      enabled: true,
+      trigger: "agent_idle_all_todos_done",
+      fromCategoryID: "in-progress",
+      toCategoryID: "done",
+    })
+    const putRes = await fetch(`${server.url}/api/projects/${project.id}/board`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ board }),
+    })
+    expect(putRes.status).toBe(200)
+
+    const sseAbort = new AbortController()
+    const sseRes = await fetch(`${server.url}/api/events`, {
+      headers: { Authorization: `Bearer ${server.token}` },
+      signal: sseAbort.signal,
+    })
+    const reader = sseRes.body!.getReader()
+    const decoder = new TextDecoder()
+    let sseBuffer = ""
+    const readUntil = async (needle: string) => {
+      const deadline = Date.now() + 3000
+      while (!sseBuffer.includes(needle) && Date.now() < deadline) {
+        const { value, done } = await reader.read()
+        if (done) break
+        sseBuffer += decoder.decode(value, { stream: true })
+      }
+      return sseBuffer
+    }
+
+    // Start running with partial todos
+    const runRes = await fetch(`${server.url}/api/agent/events`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        taskId: "task_auto_1",
+        status: "running",
+        harness: "claude-code",
+        model: "claude-opus-5-6",
+        cost: 0.2,
+        todos: [
+          { content: "Write code", status: "completed" },
+          { content: "Run tests", status: "in_progress" },
+        ],
+      }),
+    })
+    expect(runRes.status).toBe(200)
+
+    // Finish running -> idle with 100% todos done
+    const idleRes = await fetch(`${server.url}/api/agent/events`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        taskId: "task_auto_1",
+        status: "idle",
+        cost: 0.45,
+        todos: [
+          { content: "Write code", status: "completed" },
+          { content: "Run tests", status: "completed" },
+        ],
+      }),
+    })
+    expect(idleRes.status).toBe(200)
+
+    // Board persisted on disk has run record + moved to "done"
+    const boardRes = await fetch(`${server.url}/api/projects/${project.id}/board`, { headers: authHeaders })
+    expect(boardRes.status).toBe(200)
+    const { board: updated } = (await boardRes.json()) as {
+      board: {
+        tasks: Array<{
+          id: string
+          categoryID: string
+          runs?: Array<{ harness?: string; model?: string; cost: number; outcome: string; durationMs: number }>
+        }>
+      }
+    }
+    const task = updated.tasks.find((t) => t.id === "task_auto_1")!
+    expect(task.categoryID).toBe("done")
+    expect(task.runs).toHaveLength(1)
+    expect(task.runs![0]).toMatchObject({
+      harness: "claude-code",
+      model: "claude-opus-5-6",
+      cost: 0.45,
+      outcome: "idle",
+    })
+    expect(task.runs![0]!.durationMs).toBeGreaterThanOrEqual(0)
+
+    // SSE broadcast includes source: "automation"
+    const stream = await readUntil('"source":"automation"')
+    expect(stream).toContain("event: board.changed")
+    expect(stream).toContain('"source":"automation"')
+    expect(stream).toContain('"rule_done"')
 
     sseAbort.abort()
   })

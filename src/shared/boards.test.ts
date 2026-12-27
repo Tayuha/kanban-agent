@@ -10,6 +10,7 @@ import {
   withBoard,
 } from "./boards.ts"
 import {
+  addAutomation,
   addTag,
   createTask,
   defaultBoard,
@@ -111,6 +112,21 @@ describe("splitLegacyBoard", () => {
     expect(map[ROOT]?.mode).toBe("simple")
     expect(map[OTHER]?.mode).toBe("simple")
   })
+
+  it("preserves board.automations on split boards", () => {
+    let legacy = addAutomation(defaultBoard(), {
+      id: "auto_1",
+      enabled: true,
+      trigger: "agent_idle_all_todos_done",
+      toCategoryID: "done",
+    })
+    legacy = task(legacy, { id: "task_a", projectID: "p", projectRoot: ROOT })
+    legacy = task(legacy, { id: "task_b", projectID: "q", projectRoot: OTHER })
+
+    const map = splitLegacyBoard(legacy)
+    expect(map[ROOT]?.automations?.map((r) => r.id)).toEqual(["auto_1"])
+    expect(map[OTHER]?.automations?.map((r) => r.id)).toEqual(["auto_1"])
+  })
 })
 
 describe("scopeBoardToProject", () => {
@@ -142,5 +158,21 @@ describe("scopeBoardToProject", () => {
 
     const v1 = task(defaultBoard(), { id: "task_b", projectID: "p", projectRoot: ROOT })
     expect("mode" in scopeBoardToProject(v1, ROOT, "p")).toBe(false)
+  })
+
+  it("preserves board.automations with or without tasks and omits it on v1 boards", () => {
+    const emptyWithAuto = addAutomation(defaultBoard(), {
+      id: "auto_1",
+      enabled: true,
+      trigger: "all_manual_todos_done",
+      toCategoryID: "done",
+    })
+    expect(scopeBoardToProject(emptyWithAuto, ROOT, "p").automations?.map((r) => r.id)).toEqual(["auto_1"])
+
+    const withTask = task(emptyWithAuto, { id: "task_a", projectID: "p", projectRoot: ROOT })
+    expect(scopeBoardToProject(withTask, ROOT, "p").automations?.map((r) => r.id)).toEqual(["auto_1"])
+
+    const v1 = task(defaultBoard(), { id: "task_b", projectID: "p", projectRoot: ROOT })
+    expect("automations" in scopeBoardToProject(v1, ROOT, "p")).toBe(false)
   })
 })

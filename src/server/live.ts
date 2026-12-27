@@ -1,3 +1,4 @@
+import { newID } from "../shared/board.ts"
 import { normalizePath } from "../shared/status.ts"
 import { normalizeTodos } from "../shared/todo.ts"
 import type {
@@ -8,6 +9,7 @@ import type {
   RegisteredProject,
   SubagentLive,
   Task,
+  TaskRunRecord,
   TaskStatus,
   TodoSummary,
 } from "../shared/types.ts"
@@ -22,7 +24,10 @@ export type TaskCompletedEvent = {
   taskTitle: string
   sessionID?: string
   harness?: string
+  model?: string
   updatedAt: number
+  run: TaskRunRecord
+  allTodosDone: boolean
 }
 
 type StoredLiveRecord = {
@@ -36,6 +41,7 @@ type StoredLiveRecord = {
   cost: number
   subagents: SubagentLive[]
   todos?: TodoSummary
+  startedAt?: number
   updatedAt: number
   expiresAt?: number
 }
@@ -133,19 +139,41 @@ export class LiveAggregator {
     task: Task | undefined,
     project: RegisteredProject | undefined,
     record: StoredLiveRecord,
+    startedAt: number,
+    outcome: "idle" | "expired",
   ): void {
     const key = `${record.taskID}:${record.sessionID ?? ""}:${record.updatedAt}`
     if (this.notified.has(key)) return
     this.notified.add(key)
     if (this.notified.size > MAX_DEDUPE_KEYS) this.notified.clear()
+    const harness = record.harness ?? task?.harness
+    const model = record.model ?? task?.model
+    const finishedAt = record.updatedAt
+    const durationMs = Math.max(0, finishedAt - startedAt)
+    const run: TaskRunRecord = {
+      id: newID("run"),
+      ...(harness ? { harness } : {}),
+      ...(model ? { model } : {}),
+      startedAt,
+      finishedAt,
+      durationMs,
+      cost: record.cost,
+      outcome,
+    }
+    const allTodosDone = Boolean(
+      record.todos && record.todos.total > 0 && record.todos.done === record.todos.total,
+    )
     this.onCompleted?.({
       projectID: record.projectID ?? project?.id ?? task?.projectID ?? "",
       projectName: project?.name ?? task?.projectName ?? "",
       taskID: record.taskID,
       taskTitle: task?.title ?? record.taskID,
       sessionID: record.sessionID,
-      harness: record.harness ?? task?.harness,
+      harness,
+      model,
       updatedAt: record.updatedAt,
+      run,
+      allTodosDone,
     })
   }
 
@@ -202,6 +230,15 @@ export class LiveAggregator {
         ? input.cost
         : (previous?.cost ?? 0)
 
+    const wasRunning = previous?.status === "running"
+    const runStartedAt =
+      status === "running"
+        ? wasRunning
+          ? (previous?.startedAt ?? previous?.updatedAt ?? now)
+          : now
+        : undefined
+    const completedStart = wasRunning ? (previous?.startedAt ?? previous?.updatedAt ?? now) : undefined
+
     const next: StoredLiveRecord = {
       taskID,
       projectID,
@@ -213,13 +250,14 @@ export class LiveAggregator {
       cost,
       subagents,
       todos: parsedTodos,
+      startedAt: runStartedAt,
       updatedAt: now,
       expiresAt: status === "running" ? now + ttlMs : undefined,
     }
     this.records.set(taskID, next)
 
-    if (previous?.status === "running" && (status === "idle" || status === "none")) {
-      this.emitCompleted(task, project, next)
+    if (wasRunning && (status === "idle" || status === "none")) {
+      this.emitCompleted(task, project, next, completedStart ?? now, "idle")
     }
     this.onUpdate?.(projectID, taskID)
 
@@ -246,15 +284,17 @@ export class LiveAggregator {
     const expiredIDs: string[] = []
     for (const [taskID, record] of this.records) {
       if (record.status !== "running" || !record.expiresAt || record.expiresAt > now) continue
+      const startedAt = record.startedAt ?? record.updatedAt
       const updated: StoredLiveRecord = {
         ...record,
         status: "idle",
+        startedAt: undefined,
         updatedAt: now,
         expiresAt: undefined,
       }
       this.records.set(taskID, updated)
       expiredIDs.push(taskID)
-      this.emitCompleted(undefined, undefined, updated)
+      this.emitCompleted(undefined, undefined, updated, startedAt, "expired")
       this.onUpdate?.(updated.projectID, taskID)
     }
     return expiredIDs
