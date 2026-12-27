@@ -1087,3 +1087,136 @@ test("v1.2: WIP limit warning, blockers DAG, assignee/approval badges, DetailVie
     await rm(projFolder, { recursive: true, force: true }).catch(() => undefined)
   }
 })
+
+test("v1.3: execution profiles, portable brief copy, and live task claims over SSE", async ({
+  page,
+}) => {
+  const configDir = await mkdtemp(join(tmpdir(), "ka-e2e-v13-cfg-"))
+  const dataDir = await mkdtemp(join(tmpdir(), "ka-e2e-v13-data-"))
+  const repo = await mkdtemp(join(tmpdir(), "ka-e2e-v13-repo-"))
+
+  await execFileAsync("git", ["init", "-b", "main"], { cwd: repo })
+  await execFileAsync("git", ["config", "user.email", "e2e@example.com"], { cwd: repo })
+  await execFileAsync("git", ["config", "user.name", "E2E"], { cwd: repo })
+  await writeFile(join(repo, "README.md"), "# v1.3 Repo\n", "utf8")
+  await execFileAsync("git", ["add", "README.md"], { cwd: repo })
+  await execFileAsync("git", ["commit", "-m", "initial"], { cwd: repo })
+
+  const server = await startServerProcess(configDir, dataDir)
+  const consoleErrors: string[] = []
+  const pageErrors: string[] = []
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text())
+  })
+  page.on("pageerror", (error) => pageErrors.push(error.message))
+
+  try {
+    await page.emulateMedia({ colorScheme: "light" })
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.goto(server.authUrl, { waitUntil: "networkidle" })
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: server.url })
+
+    // Dismiss first-visit tour banner
+    const dismissBanner = page.locator('[data-tour-banner="true"]').getByRole("button", { name: "Not now" })
+    if ((await dismissBanner.count()) > 0) {
+      await dismissBanner.click()
+    }
+
+    // Register git repo in full mode
+    await page.getByRole("button", { name: "Add project" }).click()
+    const projectsDialog = page.getByRole("dialog", { name: "Projects" })
+    await projectsDialog.getByLabel("Local directory path").fill(repo)
+    await projectsDialog.getByRole("button", { name: "Add project" }).click()
+    await expect(projectsDialog.getByText("Git repo")).toBeVisible()
+    await projectsDialog.getByRole("button", { name: "Close" }).first().click()
+
+    // Create a task in "todo"
+    await page.getByRole("button", { name: "New task" }).first().click()
+    const taskDialog = page.getByRole("dialog", { name: "New task" })
+    await taskDialog.getByLabel("Title").fill("Implement v1.3 queue UI")
+    await taskDialog.getByLabel("Branch name").fill("feature/v13-queue")
+    await taskDialog.getByLabel("Prompt").fill("Wire profiles, brief copy, and live claims.")
+    await taskDialog.getByRole("button", { name: "Create task" }).click()
+
+    const card = page.locator(".kb-card", { hasText: "Implement v1.3 queue UI" })
+    await expect(card).toBeVisible()
+
+    // 1. Add an Execution Profile in SettingsDialog and confirm persistence
+    await page.getByRole("button", { name: "Settings" }).click()
+    const settingsDialog = page.getByRole("dialog", { name: "Settings" })
+    const profilesSection = settingsDialog.locator('[data-settings-profiles="true"]')
+    await expect(profilesSection).toBeVisible()
+    await profilesSection.locator('[data-field="profile-name"]').fill("Claude · Opus")
+    await profilesSection.locator('[data-field="profile-harness"]').fill("claude-code")
+    await profilesSection.locator('[data-field="profile-model"]').fill("claude-opus-5-6")
+    await profilesSection.locator('[data-action="add-profile"]').click()
+    await expect(profilesSection.locator(".kb-profile-row")).toHaveCount(1)
+    await expect(profilesSection).toContainText("Claude · Opus")
+    await expect(profilesSection).toContainText("claude-code · claude-opus-5-6")
+    await settingsDialog.getByRole("button", { name: "Close" }).first().click()
+
+    // Reload and verify Execution Profile persisted & renders in DetailView
+    await page.reload({ waitUntil: "networkidle" })
+    await expect(card).toBeVisible()
+    await card.locator(".kb-card-title").click()
+    const drawer = page.locator("aside.kb-drawer")
+    await expect(drawer).toBeVisible()
+    const profileBtn = drawer.locator("[data-profile-id]").first()
+    await expect(profileBtn).toBeVisible()
+    await expect(profileBtn).toHaveText("Claude · Opus")
+
+    // Clicking profile button copies command and shows profile toast
+    await profileBtn.click()
+    await expect(page.locator(".kb-toast", { hasText: "Copied command for Claude · Opus." })).toBeVisible()
+
+    // 2. Claim the task via authenticated API and verify live SSE update on card + DetailView
+    const projRes = await fetch(`${server.url}/api/projects`, {
+      headers: { Authorization: `Bearer ${server.token}` },
+    })
+    const { projects } = (await projRes.json()) as { projects: { id: string }[] }
+    const projectID = projects[0]!.id
+
+    const claimRes = await fetch(`${server.url}/api/projects/${encodeURIComponent(projectID)}/claims/next`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${server.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ owner: "claude-agent-1", harness: "claude-code", model: "claude-opus-5-6" }),
+    })
+    expect(claimRes.status).toBe(200)
+    const claimData = (await claimRes.json()) as { claimed: boolean; claim: { owner: string } }
+    expect(claimData.claimed).toBe(true)
+
+    await expect(card.locator('[data-badge="claim"]')).toHaveText("Claimed by claude-agent-1")
+    await expect(drawer.locator('[data-detail="claim"]')).toContainText("claude-agent-1")
+    await expect(drawer.locator('[data-detail="claim"]')).toContainText(/expires in \d+m/)
+
+    // Release the lock from DetailView and verify it clears live
+    await drawer.locator('[data-action="release-claim"]').click()
+    await expect(page.locator(".kb-toast", { hasText: "Claim lock released." })).toBeVisible()
+    await expect(card.locator('[data-badge="claim"]')).toHaveCount(0)
+    await expect(drawer.locator('[data-detail="claim"]')).toHaveCount(0)
+
+    // 3. Copy portable brief in DetailView and verify toast confirmation
+    await drawer.locator('[data-action="copy-brief"]').click()
+    await expect(page.locator(".kb-toast", { hasText: "Task brief copied as Markdown." })).toBeVisible()
+
+    // 4. Switch to simple mode: profiles hidden, Copy brief still available and works
+    const modeSwitch = page.locator(".kb-mode-switch")
+    await modeSwitch.locator('[data-mode-option="simple"]').click()
+    await expect(drawer.locator("[data-profile-id]")).toHaveCount(0)
+    await expect(drawer.locator('[data-action="copy-brief"]')).toBeVisible()
+    await drawer.locator('[data-action="copy-brief"]').click()
+    await expect(page.locator(".kb-toast", { hasText: "Task brief copied as Markdown." }).first()).toBeVisible()
+
+    expect(consoleErrors).toEqual([])
+    expect(pageErrors).toEqual([])
+  } finally {
+    server.proc.kill("SIGTERM")
+    await new Promise((r) => setTimeout(r, 300))
+    await rm(configDir, { recursive: true, force: true }).catch(() => undefined)
+    await rm(dataDir, { recursive: true, force: true }).catch(() => undefined)
+    await rm(repo, { recursive: true, force: true }).catch(() => undefined)
+  }
+})

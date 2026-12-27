@@ -24,12 +24,14 @@ import {
   taskDirectory,
   updateTask as updateTaskModel,
 } from "../shared/board.ts"
+import { renderTaskBriefMarkdown } from "../shared/brief.ts"
 import { editorUri, renderCommandTemplate, safeExternalUrl } from "../shared/handoff.ts"
 import { resolveLocale, t as translate } from "../shared/i18n.ts"
 import type {
   ApprovalStatus,
   Board,
   BoardPreset,
+  ExecutionProfile,
   HandoffAction,
   KanbanMode,
   LiveSnapshot,
@@ -37,7 +39,9 @@ import type {
   Prefs,
   RegisteredProject,
   Task,
+  TaskClaim,
   TodoItem,
+  VcsSummary,
   WorktreeMode,
 } from "../shared/types.ts"
 import { api, ApiError, subscribeEvents, type BranchList, type ConnectionState } from "./api-client.ts"
@@ -177,8 +181,13 @@ type AppContextValue = {
   restoreTask(task: Task): Promise<void>
   deleteTask(task: Task, removeWorktree: boolean): Promise<void>
   branches(projectID: string): Promise<BranchList>
-  copy(text: string, messageKey?: string): Promise<void>
+  copy(text: string, messageKey?: string, params?: Record<string, string | number>): Promise<void>
   commandFor(task: Task): string
+  commandForProfile(task: Task, profile: ExecutionProfile): string
+  copyWithProfile(task: Task, profile: ExecutionProfile): Promise<void>
+  copyBrief(task: Task, vcsSummary?: VcsSummary | null): Promise<void>
+  claimFor(projectID: string, taskID: string): TaskClaim | undefined
+  releaseClaim(projectID: string, taskID: string): Promise<void>
   openEditor(task: Task): void
   copyCommand(task: Task): Promise<void>
   copyPrompt(task: Task): Promise<void>
@@ -202,6 +211,7 @@ export function AppProvider(props: { children: JSX.Element }) {
   const [etags, setEtags] = createSignal<Record<string, string>>({})
   const [conflictProjectID, setConflictProjectID] = createSignal<string | undefined>()
   const [liveMap, setLiveMap] = createSignal<Record<string, LiveSnapshot>>({})
+  const [claimsMap, setClaimsMap] = createSignal<Record<string, TaskClaim[]>>({})
   const [prefs, setPrefs] = createSignal<Prefs>({ ...DEFAULT_PREFS })
   const [connection, setConnection] = createSignal<ConnectionState>("reconnecting")
   const [selectedTaskID, setSelectedTaskID] = createSignal<string | undefined>()
@@ -311,11 +321,38 @@ export function AppProvider(props: { children: JSX.Element }) {
     }
   }
 
+  const refreshClaims = async (projectID: string) => {
+    try {
+      const res = await api.listClaims(projectID)
+      setClaimsMap((prev) => ({ ...prev, [projectID]: res.claims }))
+    } catch {
+      // Keep last good claims snapshot
+    }
+  }
+
+  const claimFor = (projectID: string, taskID: string): TaskClaim | undefined => {
+    const list = claimsMap()[projectID]
+    if (!list) return undefined
+    const now = Date.now()
+    return list.find((item) => item.taskID === taskID && item.expiresAt > now)
+  }
+
+  const releaseClaim = async (projectID: string, taskID: string) => {
+    try {
+      await api.releaseClaim(projectID, taskID)
+      await refreshClaims(projectID)
+      toast("success", t("toast.claimReleased"))
+    } catch (error) {
+      toast("error", t("toast.error"), errorMessage(error))
+    }
+  }
+
   const setActiveProjectID = (id: string) => {
     setActiveProjectIDRaw(id)
     setSelectedTaskID(undefined)
     void loadBoard(id)
     void refreshLive(id)
+    void refreshClaims(id)
     void updatePrefs({ lastProjectID: id })
   }
 
@@ -345,7 +382,7 @@ export function AppProvider(props: { children: JSX.Element }) {
       const next = res.projects.find((p) => p.id === preferred)?.id ?? res.projects[0]?.id
       setActiveProjectIDRaw(next)
       if (next) {
-        await Promise.all([loadBoard(next), refreshLive(next)])
+        await Promise.all([loadBoard(next), refreshLive(next), refreshClaims(next)])
       }
     }
   }
@@ -463,10 +500,10 @@ export function AppProvider(props: { children: JSX.Element }) {
     }
   }
 
-  const copy = async (text: string, messageKey = "toast.copied") => {
+  const copy = async (text: string, messageKey = "toast.copied", params?: Record<string, string | number>) => {
     try {
       await navigator.clipboard.writeText(text)
-      toast("success", t(messageKey))
+      toast("success", t(messageKey, params))
     } catch {
       toast("error", t("toast.copyFailed"))
     }
@@ -482,6 +519,30 @@ export function AppProvider(props: { children: JSX.Element }) {
       model: task.model || prefs().defaultModel,
       taskId: task.id,
     })
+
+  const commandForProfile = (task: Task, profile: ExecutionProfile) =>
+    renderCommandTemplate(profile.commandTemplate || prefs().handoffCommandTemplate, {
+      dir: taskDirectory(task),
+      branch: task.branch,
+      title: task.title,
+      prompt: task.prompt ?? "",
+      harness: profile.harness,
+      model: profile.model || task.model || prefs().defaultModel,
+      taskId: task.id,
+    })
+
+  const copyWithProfile = async (task: Task, profile: ExecutionProfile) => {
+    await copy(commandForProfile(task, profile), "toast.profileCommandCopied", { profile: profile.name })
+  }
+
+  const copyBrief = async (task: Task, vcsSummary?: VcsSummary | null) => {
+    const markdown = renderTaskBriefMarkdown(board(task.projectID), task, {
+      locale: locale(),
+      mode: kanbanMode(task.projectID),
+      vcsSummary,
+    })
+    await copy(markdown, "toast.briefCopied")
+  }
 
   const openEditor = (task: Task) => {
     const uri = editorUri(prefs().handoffEditor, taskDirectory(task), prefs().handoffCustomUri)
@@ -780,7 +841,7 @@ export function AppProvider(props: { children: JSX.Element }) {
           projRes.projects.find((p) => p.id === loadedPrefs.lastProjectID)?.id ?? projRes.projects[0]?.id
         if (initial) {
           setActiveProjectIDRaw(initial)
-          await Promise.all([loadBoard(initial), refreshLive(initial)])
+          await Promise.all([loadBoard(initial), refreshLive(initial), refreshClaims(initial)])
         }
       } catch (error) {
         setConnection("offline")
@@ -824,10 +885,13 @@ export function AppProvider(props: { children: JSX.Element }) {
           if (cur && !payload.projects.some((p) => p.id === cur)) {
             const next = payload.projects[0]?.id
             setActiveProjectIDRaw(next)
-            if (next) void Promise.all([loadBoard(next), refreshLive(next)])
+            if (next) void Promise.all([loadBoard(next), refreshLive(next), refreshClaims(next)])
           }
         },
         onPrefsChanged: (next) => setPrefs(next),
+        onClaimsUpdated: (payload) => {
+          setClaimsMap((prev) => ({ ...prev, [payload.projectID]: payload.claims }))
+        },
       })
     })()
 
@@ -876,6 +940,11 @@ export function AppProvider(props: { children: JSX.Element }) {
     branches: api.listBranches,
     copy,
     commandFor,
+    commandForProfile,
+    copyWithProfile,
+    copyBrief,
+    claimFor,
+    releaseClaim,
     openEditor,
     copyCommand,
     copyPrompt,

@@ -1,8 +1,9 @@
-import { Show, createSignal } from "solid-js"
-import { categories } from "../../shared/board.ts"
+import { For, Show, createSignal } from "solid-js"
+import { categories, newID } from "../../shared/board.ts"
 import type {
   Alignment,
   Density,
+  ExecutionProfile,
   HandoffAction,
   HandoffEditor,
   KanbanMode,
@@ -48,6 +49,34 @@ export function SettingsDialog(props: { onClose(): void }) {
   const [notifPermission, setNotifPermission] = createSignal(
     typeof Notification !== "undefined" ? Notification.permission : "unsupported",
   )
+  const [profileName, setProfileName] = createSignal("")
+  const [profileHarness, setProfileHarness] = createSignal("")
+  const [profileModel, setProfileModel] = createSignal("")
+  const [profileCommand, setProfileCommand] = createSignal("")
+
+  const profiles = () => prefs().executionProfiles ?? []
+
+  const addProfile = async () => {
+    const name = profileName().trim()
+    const harness = profileHarness().trim()
+    if (!name || !harness) return
+    const next: ExecutionProfile = {
+      id: newID("prof"),
+      name,
+      harness,
+      ...(profileModel().trim() ? { model: profileModel().trim() } : {}),
+      ...(profileCommand().trim() ? { commandTemplate: profileCommand().trim() } : {}),
+    }
+    await app.updatePrefs({ executionProfiles: [...profiles(), next] })
+    setProfileName("")
+    setProfileHarness("")
+    setProfileModel("")
+    setProfileCommand("")
+  }
+
+  const removeProfile = async (id: string) => {
+    await app.updatePrefs({ executionProfiles: profiles().filter((item) => item.id !== id) })
+  }
 
   const requestNotifications = async () => {
     if (typeof Notification === "undefined") return
@@ -255,6 +284,89 @@ export function SettingsDialog(props: { onClose(): void }) {
               onInput={(initialPrompt) => void app.updatePrefs({ initialPrompt })}
             />
           </SettingsRow>
+          <div class="kb-section" data-settings-profiles="true">
+            <div class="kb-switch-copy">
+              <span class="kb-switch-label">{app.t("settings.profiles.title")}</span>
+              <span class="kb-switch-description">{app.t("settings.profiles.description")}</span>
+            </div>
+            <Show
+              when={profiles().length > 0}
+              fallback={<span class="kb-note">{app.t("settings.profiles.empty")}</span>}
+            >
+              <div class="kb-profiles-list">
+                <For each={profiles()}>
+                  {(profile) => (
+                    <div class="kb-profile-row" data-profile-row={profile.id}>
+                      <div class="kb-profile-info">
+                        <span class="kb-profile-name">{profile.name}</span>
+                        <span class="kb-profile-meta kb-mono">
+                          {profile.harness}
+                          <Show when={profile.model}> · {profile.model}</Show>
+                          <Show when={profile.commandTemplate}> · {profile.commandTemplate}</Show>
+                        </span>
+                      </div>
+                      <Button
+                        variant="ghost"
+                        size="small"
+                        icon="trash"
+                        onClick={() => void removeProfile(profile.id)}
+                      >
+                        {app.t("action.remove")}
+                      </Button>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+            <form
+              class="kb-profile-form"
+              onSubmit={(event) => {
+                event.preventDefault()
+                void addProfile()
+              }}
+            >
+              <TextInput
+                label={app.t("settings.profiles.name")}
+                data-field="profile-name"
+                value={profileName()}
+                placeholder={app.t("settings.profiles.name.placeholder")}
+                onInput={setProfileName}
+              />
+              <TextInput
+                label={app.t("task.field.harness")}
+                data-field="profile-harness"
+                value={profileHarness()}
+                placeholder="claude-code"
+                onInput={setProfileHarness}
+              />
+              <TextInput
+                label={app.t("task.field.model")}
+                data-field="profile-model"
+                value={profileModel()}
+                placeholder={app.t("task.field.model.placeholder")}
+                onInput={setProfileModel}
+              />
+              <TextInput
+                label={app.t("settings.profiles.command")}
+                data-field="profile-command"
+                value={profileCommand()}
+                placeholder={prefs().handoffCommandTemplate}
+                onInput={setProfileCommand}
+              />
+              <div class="kb-profile-form-actions">
+                <Button
+                  type="submit"
+                  variant="neutral"
+                  size="small"
+                  icon="plus"
+                  data-action="add-profile"
+                  disabled={!profileName().trim() || !profileHarness().trim()}
+                >
+                  {app.t("settings.profiles.add")}
+                </Button>
+              </div>
+            </form>
+          </div>
           </SettingsSection>
         </Show>
 

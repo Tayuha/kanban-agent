@@ -5,6 +5,7 @@ import type {
   LiveSnapshot,
   Prefs,
   RegisteredProject,
+  TaskClaim,
   VcsSummary,
   WorktreeMode,
 } from "../shared/types.ts"
@@ -152,6 +153,20 @@ export const api = {
 
   getLive: (projectID: string) =>
     requestJson<LiveSnapshot>(`/api/live?projectId=${encodeURIComponent(projectID)}`),
+
+  listClaims: (projectID: string) =>
+    requestJson<{ claims: TaskClaim[] }>(
+      `/api/projects/${encodeURIComponent(projectID)}/claims`,
+    ),
+
+  releaseClaim: (projectID: string, taskId: string, owner?: string) =>
+    requestJson<{ released: boolean }>(
+      `/api/projects/${encodeURIComponent(projectID)}/claims/${encodeURIComponent(taskId)}/release`,
+      {
+        method: "POST",
+        body: JSON.stringify(owner ? { owner } : {}),
+      },
+    ),
 }
 
 export type ConnectionState = "connected" | "reconnecting" | "offline"
@@ -170,6 +185,7 @@ export type SseHandlers = {
   }): void
   onProjectsChanged(payload: { projects: RegisteredProject[] }): void
   onPrefsChanged(prefs: Prefs): void
+  onClaimsUpdated?: (payload: { projectID: string; claims: TaskClaim[] }) => void
 }
 
 export function subscribeEvents(handlers: SseHandlers): () => void {
@@ -218,6 +234,13 @@ export function subscribeEvents(handlers: SseHandlers): () => void {
     source.addEventListener("prefs.changed", (event) => {
       try {
         handlers.onPrefsChanged(JSON.parse((event as MessageEvent<string>).data))
+      } catch {
+        // Ignore malformed payloads
+      }
+    })
+    source.addEventListener("claims.updated", (event) => {
+      try {
+        handlers.onClaimsUpdated?.(JSON.parse((event as MessageEvent<string>).data))
       } catch {
         // Ignore malformed payloads
       }

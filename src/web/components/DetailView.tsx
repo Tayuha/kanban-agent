@@ -74,6 +74,8 @@ export function DetailView(props: DetailViewProps) {
   )
 
   const live = () => (props.task ? app.live(props.task.projectID)?.tasks[props.task.id] : undefined)
+  const claim = () => (props.task ? app.claimFor(props.task.projectID, props.task.id) : undefined)
+  const profiles = () => app.prefs().executionProfiles ?? []
   const modelLabel = () => live()?.model ?? props.task?.model
   const board = () => app.board(props.task?.projectID)
   const tags = () => (props.task ? taskTags(board(), props.task) : [])
@@ -263,7 +265,31 @@ export function DetailView(props: DetailViewProps) {
                   {app.t("action.copyPrompt")}
                 </Button>
               </Show>
+              <For each={profiles()}>
+                {(profile) => (
+                  <button
+                    type="button"
+                    class="kb-btn"
+                    data-variant="neutral"
+                    data-size="small"
+                    data-profile-id={profile.id}
+                    title={app.commandForProfile(task(), profile)}
+                    onClick={() => void app.copyWithProfile(task(), profile)}
+                  >
+                    <span>{profile.name}</span>
+                  </button>
+                )}
+              </For>
             </Show>
+            <Button
+              variant={isSimple() ? "neutral" : "ghost"}
+              size="small"
+              icon="file-text"
+              data-action="copy-brief"
+              onClick={() => void app.copyBrief(task(), isSimple() ? undefined : changes())}
+            >
+              {app.t("action.copyBrief")}
+            </Button>
             <Show when={externalUrl()}>
               <Button variant={isSimple() ? "neutral" : "ghost"} size="small" icon="link" onClick={() => app.openUrl(task())}>
                 {app.t("action.openUrl")}
@@ -307,6 +333,33 @@ export function DetailView(props: DetailViewProps) {
           <dl class="kb-grid">
             <dt>{app.t("detail.project")}</dt>
             <dd>{task().projectName}</dd>
+            <Show when={claim()}>
+              {(activeClaim) => {
+                const remainingMin = () =>
+                  Math.max(1, Math.ceil((activeClaim().expiresAt - Date.now()) / 60_000))
+                return (
+                  <>
+                    <dt>{app.t("detail.claim")}</dt>
+                    <dd data-detail="claim">
+                      <span class="kb-badge kb-badge-claim">
+                        {activeClaim().owner}
+                      </span>
+                      <span class="kb-note">
+                        {app.t("detail.claim.expires", { min: remainingMin() })}
+                      </span>
+                      <Button
+                        variant="ghost"
+                        size="small"
+                        data-action="release-claim"
+                        onClick={() => void app.releaseClaim(task().projectID, task().id)}
+                      >
+                        {app.t("action.releaseClaim")}
+                      </Button>
+                    </dd>
+                  </>
+                )
+              }}
+            </Show>
             <Show when={!isSimple()}>
               <dt>{app.t("detail.branch")}</dt>
               <dd class="kb-mono">

@@ -233,6 +233,13 @@ export function Workspace() {
       { id: "reload", label: app.t("command.reloadBoard"), icon: "download", disabled: !hasProject, run: () => void app.reloadBoard(projectID(), true) },
       { id: "backup", label: app.t("command.exportBoard"), icon: "upload", disabled: !hasProject, run: () => void app.backupBoard(projectID()) },
     ]
+    list.push({
+      id: "copy-brief",
+      label: app.t("command.copyBrief"),
+      icon: "file-text",
+      disabled: !task,
+      run: () => task && void app.copyBrief(task),
+    })
     if (!simple) {
       list.push(
         { id: "copy-cmd", label: app.t("command.copyCommand"), icon: "terminal", disabled: !task, run: () => task && void app.copyCommand(task) },

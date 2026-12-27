@@ -262,8 +262,10 @@ export function BoardView(props: BoardViewProps) {
                       }
                       const blockers = () => blockingTasks(board(), task)
                       const stageAge = () => daysInStage(task)
+                      const claim = () => app.claimFor(props.projectID, task.id)
                       const showFoot = () =>
                         !isSimple() ||
+                        Boolean(claim()) ||
                         Boolean(task.revision) ||
                         Boolean(task.dueDate) ||
                         blockers().length > 0 ||
@@ -339,10 +341,16 @@ export function BoardView(props: BoardViewProps) {
                               <Menu
                                 label={task.title}
                                 items={[
+                                  { label: app.t("action.copyBrief"), icon: "file-text" as const, onSelect: () => void app.copyBrief(task) },
                                   ...(isSimple()
-                                    ? []
+                                    ? [{ type: "separator" as const }]
                                     : [
                                         { label: app.t("action.copyCommand"), icon: "terminal" as const, onSelect: () => void app.copyCommand(task) },
+                                        ...(app.prefs().executionProfiles ?? []).map((profile) => ({
+                                          label: `${app.t("action.copyWithProfile")}: ${profile.name}`,
+                                          icon: "terminal" as const,
+                                          onSelect: () => void app.copyWithProfile(task, profile),
+                                        })),
                                         { label: app.t("action.openEditor"), icon: "external" as const, onSelect: () => app.openEditor(task) },
                                         ...(task.prompt
                                           ? [{ label: app.t("action.copyPrompt"), icon: "prompt" as const, onSelect: () => void app.copyPrompt(task) }]
@@ -425,6 +433,13 @@ export function BoardView(props: BoardViewProps) {
                               </Show>
                               <Show when={!isSimple() && modelLabel()}>
                                 <span class="kb-badge kb-badge-model" data-badge="model">{modelLabel()}</span>
+                              </Show>
+                              <Show when={claim()}>
+                                {(activeClaim) => (
+                                  <span class="kb-badge kb-badge-claim" data-badge="claim">
+                                    {app.t("card.claimed", { owner: activeClaim().owner })}
+                                  </span>
+                                )}
                               </Show>
                               <Show when={task.revision}>
                                 <span class="kb-badge kb-badge-rev" data-badge="revision">{task.revision}</span>
