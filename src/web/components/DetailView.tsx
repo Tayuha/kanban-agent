@@ -1,5 +1,12 @@
 import { For, Show, createEffect, createSignal, on } from "solid-js"
-import { hasManagedWorktree, taskDirectory, taskTags } from "../../shared/board.ts"
+import {
+  dueDateState,
+  hasManagedWorktree,
+  mergeChecklistItems,
+  stageChecklistTemplate,
+  taskDirectory,
+  taskTags,
+} from "../../shared/board.ts"
 import { baseName, formatCost, shortID, timeAgo } from "../../shared/format.ts"
 import { safeExternalUrl } from "../../shared/handoff.ts"
 import { statusLabelKey } from "../../shared/select.ts"
@@ -88,6 +95,18 @@ export function DetailView(props: DetailViewProps) {
             <span class="kb-section-detail">
               {app.t("detail.todos.progress", { done: summary()!.done, total: summary()!.total })}
             </span>
+          </Show>
+          <Show when={isSimple() && !showLive()}>
+            <span class="kb-foot-grow" />
+            <Button
+              variant="ghost"
+              size="small"
+              icon="plus"
+              data-action="load-checklist-template"
+              onClick={() => loadTemplateChecklist(task)}
+            >
+              {app.t("checklist.loadTemplate")}
+            </Button>
           </Show>
         </div>
         <Show when={summary() && summary()!.total > 0}>
@@ -185,6 +204,16 @@ export function DetailView(props: DetailViewProps) {
   const removeManualTodo = (task: Task, index: number) => {
     const next = (task.manualTodos ?? []).filter((_, i) => i !== index)
     void app.updateTask(task, { manualTodos: next })
+  }
+
+  const loadTemplateChecklist = (task: Task) => {
+    const merged = mergeChecklistItems(task.manualTodos, stageChecklistTemplate(task.categoryID, app.locale()))
+    if (merged.added > 0) {
+      void app.updateTask(task, { manualTodos: merged.items })
+      app.toast("success", app.t("checklist.templateLoaded", { count: merged.added }))
+    } else {
+      app.toast("default", app.t("checklist.templateNoNew"))
+    }
   }
 
   return (
@@ -299,8 +328,40 @@ export function DetailView(props: DetailViewProps) {
                 </dd>
               </Show>
             </Show>
+            <Show when={task().revision}>
+              <dt>{app.t("detail.revision")}</dt>
+              <dd class="kb-mono" data-detail="revision">
+                <span class="kb-badge kb-badge-rev">{task().revision}</span>
+              </dd>
+            </Show>
+            <Show when={task().dueDate}>
+              {(due) => {
+                const state = () => dueDateState(due())
+                return (
+                  <>
+                    <dt>{app.t("detail.dueDate")}</dt>
+                    <dd class="kb-mono" data-detail="dueDate">
+                      <span>{due()}</span>
+                      <Show when={state()}>
+                        {(st) => (
+                          <span class="kb-badge kb-badge-due" data-due={st()}>
+                            {app.t(
+                              st() === "overdue"
+                                ? "due.overdue"
+                                : st() === "soon"
+                                  ? "due.soon"
+                                  : "due.onTrack",
+                            )}
+                          </span>
+                        )}
+                      </Show>
+                    </dd>
+                  </>
+                )
+              }}
+            </Show>
             <Show when={task().directory}>
-              <dt>{app.t("detail.folder")}</dt>
+              <dt>{isSimple() ? app.t("detail.folder.simple") : app.t("detail.folder")}</dt>
               <dd class="kb-mono">
                 <span title={task().directory}>{task().directory}</span>{" "}
                 <IconButton

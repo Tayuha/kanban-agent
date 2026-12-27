@@ -9,7 +9,7 @@ export function ProjectManagerDialog(props: { onClose(): void }) {
   const [path, setPath] = createSignal("")
   const [name, setName] = createSignal("")
   const [kanbanMode, setKanbanMode] = createSignal<KanbanMode>(app.prefs().defaultKanbanMode)
-  const [preset, setPreset] = createSignal<BoardPreset>("engineering")
+  const [preset, setPreset] = createSignal<BoardPreset>("architecture")
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal<string | undefined>()
 
@@ -100,12 +100,14 @@ export function ProjectManagerDialog(props: { onClose(): void }) {
             <Show when={kanbanMode() === "simple"}>
               <Field
                 label={app.t("preset.label")}
-                hint={app.t(preset() === "engineering" ? "preset.engineering.description" : "preset.default.description")}
+                hint={app.t(`preset.${preset()}.description`)}
               >
                 <Select<BoardPreset>
                   label={app.t("preset.label")}
                   options={[
+                    { value: "architecture", label: app.t("preset.architecture") },
                     { value: "engineering", label: app.t("preset.engineering") },
+                    { value: "multidisciplinary", label: app.t("preset.multidisciplinary") },
                     { value: "default", label: app.t("preset.default") },
                   ]}
                   value={preset()}

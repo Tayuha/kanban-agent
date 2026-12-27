@@ -49,11 +49,14 @@ export type CreateTaskInputArgs = {
   branch?: string
   baseBranch?: string
   categoryID: string
+  directory?: string
   notes?: string
   prompt?: string
   harness?: string
   model?: string
   externalUrl?: string
+  revision?: string
+  dueDate?: string
   tagIDs?: string[]
   manualTodos?: readonly TodoItem[]
   makeWorktree: boolean
@@ -152,10 +155,13 @@ type AppContextValue = {
       notes?: string
       categoryID?: string
       tagIDs?: string[]
+      directory?: string
       harness?: string
       model?: string
       prompt?: string
       externalUrl?: string
+      revision?: string
+      dueDate?: string
       manualTodos?: readonly TodoItem[]
     },
   ): Promise<void>
@@ -538,10 +544,13 @@ export function AppProvider(props: { children: JSX.Element }) {
       tagIDs: input.tagIDs,
       worktreePath,
       worktreeMode,
+      directory: input.directory,
       harness: input.harness,
       model: input.model,
       prompt: input.prompt,
       externalUrl: input.externalUrl,
+      revision: input.revision,
+      dueDate: input.dueDate,
       manualTodos: input.manualTodos,
       notes: input.notes,
     })
@@ -572,10 +581,13 @@ export function AppProvider(props: { children: JSX.Element }) {
       notes?: string
       categoryID?: string
       tagIDs?: string[]
+      directory?: string
       harness?: string
       model?: string
       prompt?: string
       externalUrl?: string
+      revision?: string
+      dueDate?: string
       manualTodos?: readonly TodoItem[]
     },
   ) => {

@@ -9,14 +9,16 @@ import {
   deleteTag,
   generateBranch,
   hasBranch,
+  mergeChecklistItems,
   moveCategory,
+  stageChecklistTemplate,
   tagsOf,
   updateCategory,
   updateTag,
   validateBranch,
 } from "../../shared/board.ts"
 import { safeExternalUrl } from "../../shared/handoff.ts"
-import type { Task, TodoItem, WorktreeMode } from "../../shared/types.ts"
+import type { BoardPreset, Task, TodoItem, WorktreeMode } from "../../shared/types.ts"
 import type { BranchList } from "../api-client.ts"
 import { useApp } from "../context.tsx"
 import { Button, Dialog, Select, Switch, TextInput } from "../ui/primitives.tsx"
@@ -55,6 +57,9 @@ export function TaskDialog(props: {
   const [harness, setHarness] = createSignal(props.task?.harness ?? app.prefs().defaultHarness)
   const [model, setModel] = createSignal(props.task?.model ?? app.prefs().defaultModel)
   const [externalUrl, setExternalUrl] = createSignal(props.task?.externalUrl ?? "")
+  const [revision, setRevision] = createSignal(props.task?.revision ?? "")
+  const [dueDate, setDueDate] = createSignal(props.task?.dueDate ?? "")
+  const [directory, setDirectory] = createSignal(props.task?.directory ?? "")
   const [notes, setNotes] = createSignal(props.task?.notes ?? "")
   const [prompt, setPrompt] = createSignal(props.task?.prompt ?? app.prefs().initialPrompt)
   const [tagIDs, setTagIDs] = createSignal<string[]>(props.task?.tagIDs ? [...props.task.tagIDs] : [])
@@ -82,6 +87,16 @@ export function TaskDialog(props: {
 
   const removeChecklistItem = (index: number) => {
     setManualTodos((items) => items.filter((_, i) => i !== index))
+  }
+
+  const loadChecklistTemplate = () => {
+    const res = mergeChecklistItems(manualTodos(), stageChecklistTemplate(categoryID(), app.locale()))
+    if (res.added > 0) {
+      setManualTodos(res.items)
+      app.toast("success", app.t("checklist.templateLoaded", { count: res.added }))
+    } else {
+      app.toast("default", app.t("checklist.templateNoNew"))
+    }
   }
 
   createEffect(
@@ -167,12 +182,14 @@ export function TaskDialog(props: {
         title: title().trim(),
         notes: notes().trim(),
         ...(isSimple()
-          ? {}
+          ? { directory: directory().trim() }
           : {
               prompt: prompt().trim(),
               harness: harness().trim(),
               model: model().trim(),
             }),
+        revision: revision().trim(),
+        dueDate: dueDate().trim(),
         externalUrl: externalUrl().trim(),
         categoryID: categoryID(),
         tagIDs: tagIDs(),
@@ -189,9 +206,12 @@ export function TaskDialog(props: {
           title: title().trim(),
           branch: "",
           categoryID: categoryID(),
+          directory: directory().trim() || undefined,
           tagIDs: tagIDs(),
           notes: notes().trim() || undefined,
           externalUrl: externalUrl().trim() || undefined,
+          revision: revision().trim() || undefined,
+          dueDate: dueDate().trim() || undefined,
           manualTodos: manualTodos().length > 0 ? manualTodos() : undefined,
           makeWorktree: false,
           worktreeMode: worktreeMode(),
@@ -210,6 +230,8 @@ export function TaskDialog(props: {
           harness: harness().trim() || undefined,
           model: isSimple() ? undefined : (model().trim() || undefined),
           externalUrl: externalUrl().trim() || undefined,
+          revision: revision().trim() || undefined,
+          dueDate: dueDate().trim() || undefined,
           makeWorktree: branches().isRepo && makeWorktree(),
           worktreeMode: worktreeMode(),
           attachExisting: attachExisting(),
@@ -338,6 +360,39 @@ export function TaskDialog(props: {
           />
         </Field>
 
+        <Show when={isSimple()}>
+          <div class="kb-two-col">
+            <Field label={app.t("task.field.revision")}>
+              <TextInput
+                label={app.t("task.field.revision")}
+                value={revision()}
+                placeholder={app.t("task.field.revision.placeholder")}
+                data-field="revision"
+                onInput={setRevision}
+              />
+            </Field>
+            <Field label={app.t("task.field.dueDate")}>
+              <input
+                type="date"
+                class="kb-input"
+                aria-label={app.t("task.field.dueDate")}
+                data-field="dueDate"
+                value={dueDate()}
+                onInput={(event) => setDueDate(event.currentTarget.value)}
+              />
+            </Field>
+          </div>
+          <Field label={app.t("task.field.directory.simple")}>
+            <TextInput
+              label={app.t("task.field.directory.simple")}
+              value={directory()}
+              placeholder={app.t("task.field.directory.placeholder.simple")}
+              data-field="directory"
+              onInput={setDirectory}
+            />
+          </Field>
+        </Show>
+
         <Show when={!isSimple()}>
           <div class="kb-two-col">
             <Field label={app.t("task.field.harness")}>
@@ -391,7 +446,19 @@ export function TaskDialog(props: {
         </Show>
 
         <Show when={!editing() && isSimple()}>
-          <Field label={app.t("task.field.checklist")}>
+          <div class="kb-field">
+            <div class="kb-checklist-head">
+              <span class="kb-field-label">{app.t("task.field.checklist")}</span>
+              <Button
+                variant="ghost"
+                size="small"
+                icon="plus"
+                data-action="load-checklist-template"
+                onClick={loadChecklistTemplate}
+              >
+                {app.t("checklist.loadTemplate")}
+              </Button>
+            </div>
             <Show when={manualTodos().length > 0}>
               <div class="kb-list">
                 <For each={manualTodos()}>
@@ -426,7 +493,7 @@ export function TaskDialog(props: {
                 {app.t("task.field.checklist.add")}
               </Button>
             </div>
-          </Field>
+          </div>
         </Show>
 
         <Show when={!isSimple()}>
@@ -453,9 +520,9 @@ export function TaskDialog(props: {
           />
         </Field>
 
-        <Field label={app.t("task.field.url")}>
+        <Field label={isSimple() ? app.t("task.field.url.simple") : app.t("task.field.url")}>
           <TextInput
-            label={app.t("task.field.url")}
+            label={isSimple() ? app.t("task.field.url.simple") : app.t("task.field.url")}
             type="url"
             value={externalUrl()}
             placeholder={
@@ -503,6 +570,7 @@ export function ColumnsDialog(props: { projectID: string; projectName?: string; 
   const app = useApp()
   const board = () => app.board(props.projectID)
   const columns = () => categories(board(), props.projectID)
+  const [selectedPreset, setSelectedPreset] = createSignal<BoardPreset>("architecture")
   const save = (next: ReturnType<typeof addCategory>) => void app.saveBoard(props.projectID, next)
 
   const remove = async (id: string, name: string) => {
@@ -519,19 +587,21 @@ export function ColumnsDialog(props: { projectID: string; projectName?: string; 
     if (ok) save(deleteCategory(board(), props.projectID, id))
   }
 
-  const applyEngineering = async () => {
+  const applyPreset = async () => {
+    const preset = selectedPreset()
+    const presetLabel = app.t(`preset.${preset}`)
     const ok = await app.confirm({
       title: app.t("columns.applyPreset.confirm.title"),
-      description: app.t("columns.applyPreset.confirm.body"),
+      description: app.t("columns.applyPreset.confirm.body.tags", { preset: presetLabel }),
       confirmLabel: app.t("action.save"),
     })
     if (!ok) return
     const saved = await app.saveBoard(
       props.projectID,
-      applyBoardPreset(board(), props.projectID, "engineering", app.locale()),
+      applyBoardPreset(board(), props.projectID, preset, app.locale()),
     )
     if (saved) {
-      app.toast("success", app.t("toast.presetApplied", { preset: app.t("preset.engineering") }))
+      app.toast("success", app.t("toast.presetApplied", { preset: presetLabel }))
     }
   }
 
@@ -609,8 +679,29 @@ export function ColumnsDialog(props: { projectID: string; projectName?: string; 
           <Button variant="neutral" size="small" icon="plus" onClick={() => save(addCategory(board(), props.projectID, "New column"))}>
             {app.t("columns.add")}
           </Button>
-          <Button variant="ghost" size="small" icon="sliders" onClick={() => void applyEngineering()}>
-            {app.t("columns.applyEngineeringPreset")}
+        </div>
+        <hr class="kb-divider" />
+        <div class="kb-preset-bar" data-columns-preset="true">
+          <span class="kb-field-label">{app.t("columns.applyPreset.label")}</span>
+          <Select<BoardPreset>
+            label={app.t("columns.applyPreset.label")}
+            options={[
+              { value: "architecture", label: app.t("preset.architecture") },
+              { value: "engineering", label: app.t("preset.engineering") },
+              { value: "multidisciplinary", label: app.t("preset.multidisciplinary") },
+              { value: "default", label: app.t("preset.default") },
+            ]}
+            value={selectedPreset()}
+            onChange={setSelectedPreset}
+          />
+          <Button
+            variant="neutral"
+            size="small"
+            icon="sliders"
+            data-action="apply-preset"
+            onClick={() => void applyPreset()}
+          >
+            {app.t("columns.applyPreset.button")}
           </Button>
         </div>
       </div>

@@ -9,6 +9,7 @@ export function Button(props: {
   disabled?: boolean
   type?: "button" | "submit"
   title?: string
+  "data-action"?: string
   onClick?: () => void
   children: JSX.Element
 }) {
@@ -18,6 +19,7 @@ export function Button(props: {
       class="kb-btn"
       data-variant={props.variant ?? "neutral"}
       data-size={props.size ?? "normal"}
+      data-action={props["data-action"]}
       title={props.title}
       disabled={props.disabled || props.busy}
       onClick={() => props.onClick?.()}
@@ -89,6 +91,7 @@ export function TextInput(props: {
   size?: "normal" | "large"
   autofocus?: boolean
   disabled?: boolean
+  "data-field"?: string
   onInput(value: string): void
   onSubmit?(): void
 }) {
@@ -104,6 +107,7 @@ export function TextInput(props: {
       type={props.type ?? "text"}
       class="kb-input"
       data-size={props.size ?? "normal"}
+      data-field={props["data-field"]}
       aria-label={props.label}
       placeholder={props.placeholder}
       value={props.value}

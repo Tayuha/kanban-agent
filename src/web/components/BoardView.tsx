@@ -3,6 +3,7 @@ import {
   COLORS,
   categories,
   deleteCategory,
+  dueDateState,
   hasManagedWorktree,
   moveCategory,
   moveTask,
@@ -248,6 +249,8 @@ export function BoardView(props: BoardViewProps) {
                       }
                       const showFoot = () =>
                         !isSimple() ||
+                        Boolean(task.revision) ||
+                        Boolean(task.dueDate) ||
                         Boolean(cardTodos() && cardTodos()!.total > 0) ||
                         status() !== "none" ||
                         (live()?.runningSubagents ?? 0) > 0
@@ -403,6 +406,34 @@ export function BoardView(props: BoardViewProps) {
                               </Show>
                               <Show when={!isSimple() && modelLabel()}>
                                 <span class="kb-badge kb-badge-model" data-badge="model">{modelLabel()}</span>
+                              </Show>
+                              <Show when={task.revision}>
+                                <span class="kb-badge kb-badge-rev" data-badge="revision">{task.revision}</span>
+                              </Show>
+                              <Show when={task.dueDate}>
+                                {(due) => {
+                                  const state = () => dueDateState(due())
+                                  return (
+                                    <span
+                                      class="kb-badge kb-badge-due"
+                                      data-badge="dueDate"
+                                      data-due={state()}
+                                      title={
+                                        state()
+                                          ? app.t(
+                                              state() === "overdue"
+                                                ? "due.overdue"
+                                                : state() === "soon"
+                                                  ? "due.soon"
+                                                  : "due.onTrack",
+                                            )
+                                          : undefined
+                                      }
+                                    >
+                                      {due()}
+                                    </span>
+                                  )
+                                }}
                               </Show>
                               <Show when={cardTodos() && cardTodos()!.total > 0}>
                                 <Progress todos={cardTodos()} />
