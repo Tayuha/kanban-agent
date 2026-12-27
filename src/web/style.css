@@ -87,13 +87,44 @@ html, body, #root {
 
 .kb-topbar-project {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  flex: 1 1 220px;
-  max-width: 420px;
+  flex: 1 1 260px;
+  max-width: 620px;
   min-width: 0;
 }
-.kb-topbar-project > .kb-select { flex: 1 1 auto; min-width: 140px; }
+.kb-topbar-project > .kb-select { flex: 1 1 150px; min-width: 140px; }
+
+.kb-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--kb-border);
+  border-radius: 7px;
+  background: var(--kb-surface);
+  flex: none;
+}
+.kb-mode-switch button {
+  all: unset;
+  cursor: pointer;
+  border-radius: 5px;
+  padding: 3px 9px;
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--kb-muted);
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease;
+}
+.kb-mode-switch button:hover { color: var(--kb-fg); background: var(--kb-surface-strong); }
+.kb-mode-switch button[data-active="true"] {
+  color: var(--kb-fg);
+  background: var(--kb-panel-bg);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+.kb-mode-switch button:focus-visible { outline: 2px solid var(--kb-info); outline-offset: 1px; }
 
 .kb-actions {
   display: flex;
@@ -508,6 +539,32 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--kb-tag) 22%, transpa
 .kb-row-meta { flex: none; color: var(--kb-muted); font-variant-numeric: tabular-nums; font-size: 11.5px; }
 .kb-todo[data-done="true"] .kb-row-main { color: var(--kb-muted); text-decoration: line-through; }
 .kb-todo[data-active="true"] .kb-row-icon { color: var(--kb-info); }
+.kb-checklist-editor { display: flex; flex-direction: column; gap: 6px; }
+.kb-checklist-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--kb-border);
+  border-radius: 7px;
+  background: var(--kb-surface);
+  min-width: 0;
+}
+.kb-checklist-item input[type="checkbox"] {
+  flex: none;
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--kb-success);
+}
+.kb-checklist-item > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.kb-checklist-item[data-done="true"] > span {
+  color: var(--kb-muted);
+  text-decoration: line-through;
+}
 .kb-changes { display: flex; flex-direction: column; gap: 3px; font-family: var(--kb-mono); font-size: 11.5px; }
 .kb-change { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .kb-change-file { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -865,9 +922,15 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--kb-tag) 22%, transpa
 }
 .kb-toast-btn:hover { background: var(--kb-surface-strong); }
 
+@media (max-width: 900px) {
+  .kb-topbar-project { flex: 1 1 100%; max-width: none; }
+  .kb-actions { margin-left: 0; width: 100%; }
+}
+
 @media (max-width: 720px) {
   .kb-two-col, .kb-settings-row { grid-template-columns: 1fr; }
   .kb-settings-control { justify-content: flex-start; }
-  .kb-topbar { padding: 8px 10px; }
+  .kb-topbar { padding: 8px 10px; gap: 8px; }
   .kb-subbar, .kb-body { padding: 8px 10px; }
+  .kb-mode-switch button { padding: 3px 7px; font-size: 11px; }
 }

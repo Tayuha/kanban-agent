@@ -1,12 +1,15 @@
 import { For, Show, createSignal } from "solid-js"
+import type { BoardPreset, KanbanMode } from "../../shared/types.ts"
 import { useApp } from "../context.tsx"
-import { Button, Dialog, TextInput } from "../ui/primitives.tsx"
+import { Button, Dialog, Select, TextInput } from "../ui/primitives.tsx"
 import { Field } from "./common.tsx"
 
 export function ProjectManagerDialog(props: { onClose(): void }) {
   const app = useApp()
   const [path, setPath] = createSignal("")
   const [name, setName] = createSignal("")
+  const [kanbanMode, setKanbanMode] = createSignal<KanbanMode>(app.prefs().defaultKanbanMode)
+  const [preset, setPreset] = createSignal<BoardPreset>("engineering")
   const [busy, setBusy] = createSignal(false)
   const [error, setError] = createSignal<string | undefined>()
 
@@ -16,7 +19,10 @@ export function ProjectManagerDialog(props: { onClose(): void }) {
     setError(undefined)
     setBusy(true)
     try {
-      await app.addProject(trimmed, name().trim() || undefined)
+      await app.addProject(trimmed, name().trim() || undefined, {
+        kanbanMode: kanbanMode(),
+        preset: kanbanMode() === "simple" ? preset() : undefined,
+      })
       setPath("")
       setName("")
     } catch (cause) {
@@ -76,6 +82,38 @@ export function ProjectManagerDialog(props: { onClose(): void }) {
               {app.t("project.add")}
             </Button>
           </div>
+          <div class="kb-two-col">
+            <Field
+              label={app.t("mode.label")}
+              hint={app.t(kanbanMode() === "simple" ? "mode.simple.description" : "mode.full.description")}
+            >
+              <Select<KanbanMode>
+                label={app.t("mode.label")}
+                options={[
+                  { value: "full", label: app.t("mode.full") },
+                  { value: "simple", label: app.t("mode.simple") },
+                ]}
+                value={kanbanMode()}
+                onChange={setKanbanMode}
+              />
+            </Field>
+            <Show when={kanbanMode() === "simple"}>
+              <Field
+                label={app.t("preset.label")}
+                hint={app.t(preset() === "engineering" ? "preset.engineering.description" : "preset.default.description")}
+              >
+                <Select<BoardPreset>
+                  label={app.t("preset.label")}
+                  options={[
+                    { value: "engineering", label: app.t("preset.engineering") },
+                    { value: "default", label: app.t("preset.default") },
+                  ]}
+                  value={preset()}
+                  onChange={setPreset}
+                />
+              </Field>
+            </Show>
+          </div>
           <Show when={error()}>
             <div class="kb-error" role="alert">
               {error()}
@@ -90,40 +128,54 @@ export function ProjectManagerDialog(props: { onClose(): void }) {
             <span class="kb-note">{app.t("project.empty")}</span>
           </Show>
           <For each={app.projects()}>
-            {(project) => (
-              <div class="kb-archive-row" data-project-id={project.id}>
-                <div class="kb-archive-main">
-                  <span class="kb-archive-title">
-                    {project.name}{" "}
-                    <span class="kb-badge">{project.isGitRepo ? app.t("project.git") : app.t("project.nonGit")}</span>
-                    <Show when={project.hasBoardFile}>
-                      {" "}
-                      <span class="kb-badge">{app.t("project.hasBoard")}</span>
-                    </Show>
-                  </span>
-                  <span class="kb-archive-meta kb-mono" title={project.root}>
-                    {project.root}
-                  </span>
+            {(project) => {
+              const mode = () => app.kanbanMode(project.id)
+              return (
+                <div class="kb-archive-row" data-project-id={project.id}>
+                  <div class="kb-archive-main">
+                    <span class="kb-archive-title">
+                      {project.name}{" "}
+                      <span class="kb-badge" data-mode={mode()}>
+                        {mode() === "simple" ? app.t("mode.simple.short") : app.t("mode.full.short")}
+                      </span>{" "}
+                      <span class="kb-badge">{project.isGitRepo ? app.t("project.git") : app.t("project.nonGit")}</span>
+                      <Show when={project.hasBoardFile}>
+                        {" "}
+                        <span class="kb-badge">{app.t("project.hasBoard")}</span>
+                      </Show>
+                    </span>
+                    <span class="kb-archive-meta kb-mono" title={project.root}>
+                      {project.root}
+                    </span>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="small"
+                    title={app.t("command.toggleMode")}
+                    onClick={() => void app.setKanbanMode(project.id, mode() === "simple" ? "full" : "simple")}
+                  >
+                    {mode() === "simple" ? app.t("mode.full.short") : app.t("mode.simple.short")}
+                  </Button>
+                  <Button
+                    variant={app.activeProjectID() === project.id ? "contrast" : "neutral"}
+                    size="small"
+                    onClick={() => {
+                      app.setActiveProjectID(project.id)
+                      props.onClose()
+                    }}
+                  >
+                    {app.t("action.open")}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="small"
+                    onClick={() => void remove(project.id, project.name)}
+                  >
+                    {app.t("project.remove")}
+                  </Button>
                 </div>
-                <Button
-                  variant={app.activeProjectID() === project.id ? "contrast" : "neutral"}
-                  size="small"
-                  onClick={() => {
-                    app.setActiveProjectID(project.id)
-                    props.onClose()
-                  }}
-                >
-                  {app.t("action.open")}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="small"
-                  onClick={() => void remove(project.id, project.name)}
-                >
-                  {app.t("project.remove")}
-                </Button>
-              </div>
-            )}
+              )
+            }}
           </For>
         </div>
       </div>

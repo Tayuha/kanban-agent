@@ -1,7 +1,7 @@
 import { For, Match, Show, Switch, createEffect, createSignal, on, onCleanup } from "solid-js"
 import { categories, hasManagedWorktree, tagsOf } from "../../shared/board.ts"
 import { firstVisibleTask, visibleTasks } from "../../shared/select.ts"
-import type { BoardView as ViewMode, Task } from "../../shared/types.ts"
+import type { BoardView as ViewMode, LocalePref, Task } from "../../shared/types.ts"
 import { useApp } from "../context.tsx"
 import { Icon } from "../ui/icons.tsx"
 import { Button, IconButton, Select, Tooltip } from "../ui/primitives.tsx"
@@ -44,6 +44,7 @@ export function Workspace() {
   const board = () => app.board(projectID())
   const view = () => app.prefs().view
   const compact = () => app.prefs().density === "compact"
+  const isSimple = () => app.kanbanMode(projectID()) === "simple"
   const projectTags = () => tagsOf(board(), projectID())
 
   createEffect(
@@ -188,10 +189,17 @@ export function Workspace() {
         showPalette(),
     )
 
+  const cycleLocale = () => {
+    const order: LocalePref[] = ["auto", "pt-BR", "en"]
+    const next = order[(order.indexOf(app.prefs().locale) + 1) % order.length]!
+    void app.updatePrefs({ locale: next })
+  }
+
   const commands = (): PaletteCommand[] => {
     const task = selectedTask()
     const hasProject = Boolean(projectID())
-    return [
+    const simple = isSimple()
+    const list: PaletteCommand[] = [
       { id: "new-task", label: app.t("command.newTask"), icon: "plus", shortcut: "N", run: () => openNewTask() },
       { id: "projects", label: app.t("command.projects"), icon: "folder", run: () => setShowProjects(true) },
       { id: "columns", label: app.t("command.columns"), icon: "sliders", disabled: !hasProject, run: () => setShowColumns(true) },
@@ -200,6 +208,8 @@ export function Workspace() {
       { id: "search", label: app.t("command.search"), icon: "search", shortcut: "/", run: () => { setView("board"); queueMicrotask(() => searchRef?.focus()) } },
       { id: "compact", label: app.t("command.compact"), icon: compact() ? "expand" : "collapse", shortcut: "C", run: toggleCompact },
       { id: "theme", label: `${app.t("command.theme")} (${app.prefs().theme})`, icon: app.resolvedTheme() === "dark" ? "sun" : "moon", run: () => app.cycleTheme() },
+      { id: "toggle-mode", label: `${app.t("command.toggleMode")} (${simple ? app.t("mode.full.short") : app.t("mode.simple.short")})`, icon: "sliders", disabled: !hasProject, run: () => void app.setKanbanMode(projectID(), simple ? "full" : "simple") },
+      { id: "cycle-locale", label: `${app.t("command.cycleLocale")} (${app.t(`locale.${app.prefs().locale}`)})`, icon: "refresh", run: cycleLocale },
       { id: "board", label: app.t("command.boardView"), icon: "task", run: () => setView("board") },
       { id: "detail", label: app.t("command.detail"), icon: "expand", shortcut: "V", disabled: !task, run: () => task && openTaskDetail(task) },
       { id: "archive-view", label: app.t("command.archiveView"), icon: "archive", shortcut: "Shift+V", run: () => setView("archive") },
@@ -207,15 +217,22 @@ export function Workspace() {
       { id: "refresh", label: app.t("command.refresh"), icon: "refresh", disabled: !hasProject, run: () => void Promise.all([app.loadBoard(projectID()), app.refreshLive(projectID())]) },
       { id: "reload", label: app.t("command.reloadBoard"), icon: "download", disabled: !hasProject, run: () => void app.reloadBoard(projectID(), true) },
       { id: "backup", label: app.t("command.exportBoard"), icon: "upload", disabled: !hasProject, run: () => void app.backupBoard(projectID()) },
-      { id: "copy-cmd", label: app.t("command.copyCommand"), icon: "terminal", disabled: !task, run: () => task && void app.copyCommand(task) },
-      { id: "copy-prompt", label: app.t("command.copyPrompt"), icon: "prompt", disabled: !task?.prompt, run: () => task && void app.copyPrompt(task) },
-      { id: "open-editor", label: app.t("command.openEditor"), icon: "external", disabled: !task, run: () => task && app.openEditor(task) },
+    ]
+    if (!simple) {
+      list.push(
+        { id: "copy-cmd", label: app.t("command.copyCommand"), icon: "terminal", disabled: !task, run: () => task && void app.copyCommand(task) },
+        { id: "copy-prompt", label: app.t("command.copyPrompt"), icon: "prompt", disabled: !task?.prompt, run: () => task && void app.copyPrompt(task) },
+        { id: "open-editor", label: app.t("command.openEditor"), icon: "external", disabled: !task, run: () => task && app.openEditor(task) },
+      )
+    }
+    list.push(
       { id: "archive-task", label: app.t("command.archive"), icon: "archive", shortcut: "A", disabled: !task, run: () => task && void app.archiveTask(task) },
       { id: "move-left", label: app.t("command.moveLeft"), icon: "arrow-left", shortcut: "Shift+←", disabled: !task, run: () => task && void app.moveTask(task, "left") },
       { id: "move-right", label: app.t("command.moveRight"), icon: "expand", shortcut: "Shift+→", disabled: !task, run: () => task && void app.moveTask(task, "right") },
       { id: "move-up", label: app.t("command.moveUp"), icon: "arrow-up", shortcut: "Shift+↑", disabled: !task, run: () => task && void app.moveTask(task, "up") },
       { id: "move-down", label: app.t("command.moveDown"), icon: "arrow-down", shortcut: "Shift+↓", disabled: !task, run: () => task && void app.moveTask(task, "down") },
-    ]
+    )
+    return list
   }
 
   createEffect(() => {
@@ -274,7 +291,8 @@ export function Workspace() {
         case "Enter":
           if (task) {
             event.preventDefault()
-            void app.runHandoff(task)
+            if (isSimple()) openTaskDetail(task)
+            else void app.runHandoff(task)
           }
           return
         case "/":
@@ -349,6 +367,25 @@ export function Workspace() {
           <Button variant="neutral" size="small" icon="folder" onClick={() => setShowProjects(true)}>
             {app.t("action.projects")}
           </Button>
+          <Show when={projectID()}>
+            <div class="kb-mode-switch" role="group" aria-label={app.t("mode.label")}>
+              {(["full", "simple"] as const).map((mode) => {
+                const active = () => app.kanbanMode(projectID()) === mode
+                return (
+                  <button
+                    type="button"
+                    data-mode-option={mode}
+                    data-active={active() ? "true" : undefined}
+                    aria-pressed={active()}
+                    title={app.t(mode === "simple" ? "mode.simple.description" : "mode.full.description")}
+                    onClick={() => void app.setKanbanMode(projectID(), mode)}
+                  >
+                    {app.t(mode === "simple" ? "mode.simple.short" : "mode.full.short")}
+                  </button>
+                )
+              })}
+            </div>
+          </Show>
         </div>
 
         <div class="kb-actions">
@@ -425,7 +462,7 @@ export function Workspace() {
               }}
               type="search"
               aria-label={app.t("search.label")}
-              placeholder={app.t("search.placeholder")}
+              placeholder={app.t(isSimple() ? "search.placeholder.simple" : "search.placeholder")}
               value={query()}
               onInput={(event) => setQuery(event.currentTarget.value)}
               onKeyDown={(event) => {

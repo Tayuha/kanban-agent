@@ -1,5 +1,7 @@
 import type {
   Board,
+  BoardPreset,
+  KanbanMode,
   LiveSnapshot,
   Prefs,
   RegisteredProject,
@@ -54,10 +56,25 @@ export const api = {
 
   listProjects: () => requestJson<{ projects: RegisteredProject[] }>("/api/projects"),
 
-  addProject: (path: string, name?: string) =>
+  addProject: (
+    path: string,
+    name?: string,
+    options?: { kanbanMode?: KanbanMode; preset?: BoardPreset },
+  ) =>
     requestJson<{ project: RegisteredProject; created: boolean }>("/api/projects", {
       method: "POST",
-      body: JSON.stringify({ path, name }),
+      body: JSON.stringify({
+        path,
+        name,
+        ...(options?.kanbanMode !== undefined ? { kanbanMode: options.kanbanMode } : {}),
+        ...(options?.preset !== undefined ? { preset: options.preset } : {}),
+      }),
+    }),
+
+  updateProject: (id: string, patch: { name?: string; kanbanMode?: KanbanMode }) =>
+    requestJson<{ project: RegisteredProject }>(`/api/projects/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
     }),
 
   removeProject: (id: string) =>

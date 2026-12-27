@@ -13,21 +13,26 @@ import {
   DEFAULT_PREFS,
   defaultBoard,
   deleteTask as deleteTaskModel,
+  effectiveKanbanMode,
   hasManagedWorktree,
   moveTaskBy,
   moveTaskToCategory,
   newID,
   restoreDeletedTask,
   restoreTask as restoreTaskModel,
+  setBoardMode,
   taskDirectory,
   updateTask as updateTaskModel,
 } from "../shared/board.ts"
 import { editorUri, renderCommandTemplate, safeExternalUrl } from "../shared/handoff.ts"
-import { t as translate } from "../shared/i18n.ts"
+import { resolveLocale, t as translate } from "../shared/i18n.ts"
 import type {
   Board,
+  BoardPreset,
   HandoffAction,
+  KanbanMode,
   LiveSnapshot,
+  Locale,
   Prefs,
   RegisteredProject,
   Task,
@@ -41,7 +46,7 @@ import { ToastStack, type ToastAction, type ToastItem } from "./ui/ToastStack.ts
 export type CreateTaskInputArgs = {
   projectID: string
   title: string
-  branch: string
+  branch?: string
   baseBranch?: string
   categoryID: string
   notes?: string
@@ -49,6 +54,7 @@ export type CreateTaskInputArgs = {
   harness?: string
   externalUrl?: string
   tagIDs?: string[]
+  manualTodos?: readonly TodoItem[]
   makeWorktree: boolean
   worktreeMode: WorktreeMode
   attachExisting?: boolean
@@ -82,7 +88,10 @@ type SelectModal = {
 type SystemModal = ConfirmModal | PromptModal | SelectModal
 
 type AppContextValue = {
-  t: typeof translate
+  t: (key: string, params?: Record<string, string | number>) => string
+  locale: () => Locale
+  kanbanMode: (projectID?: string) => KanbanMode
+  setKanbanMode(projectID: string, mode: KanbanMode): Promise<void>
   projects: () => RegisteredProject[]
   activeProjectID: () => string | undefined
   activeProject: () => RegisteredProject | undefined
@@ -113,7 +122,12 @@ type AppContextValue = {
     options: readonly { value: T; title: string; description?: string }[]
   }): Promise<T | undefined>
   refreshProjects(): Promise<void>
-  addProject(path: string, name?: string): Promise<RegisteredProject>
+  addProject(
+    path: string,
+    name?: string,
+    options?: { kanbanMode?: KanbanMode; preset?: BoardPreset },
+  ): Promise<RegisteredProject>
+  updateProject(id: string, patch: { name?: string; kanbanMode?: KanbanMode }): Promise<RegisteredProject>
   removeProject(id: string): Promise<void>
   loadBoard(projectID: string): Promise<void>
   saveBoard(projectID: string, next: Board, options?: { force?: boolean }): Promise<boolean>
@@ -190,8 +204,18 @@ export function AppProvider(props: { children: JSX.Element }) {
     return systemDark() ? "dark" : "light"
   }
 
+  const locale = (): Locale =>
+    resolveLocale(prefs().locale, typeof navigator !== "undefined" ? navigator.language : undefined)
+
+  const t = (key: string, params?: Record<string, string | number>): string =>
+    translate(key, params, locale())
+
   createEffect(() => {
     document.documentElement.dataset.theme = resolvedTheme()
+  })
+
+  createEffect(() => {
+    document.documentElement.lang = locale()
   })
 
   const dismissToast = (id: string) => {
@@ -233,6 +257,15 @@ export function AppProvider(props: { children: JSX.Element }) {
     return id ? liveMap()[id] : undefined
   }
 
+  const kanbanMode = (projectID?: string): KanbanMode => {
+    const id = projectID ?? activeProjectID()
+    return effectiveKanbanMode(
+      id ? boards()[id] : undefined,
+      projects().find((p) => p.id === id),
+      prefs(),
+    )
+  }
+
   const loadBoard = async (projectID: string) => {
     try {
       const res = await api.getBoard(projectID)
@@ -240,7 +273,7 @@ export function AppProvider(props: { children: JSX.Element }) {
       setEtags((prev) => ({ ...prev, [projectID]: res.etag }))
       if (conflictProjectID() === projectID) setConflictProjectID(undefined)
     } catch (error) {
-      toast("error", translate("toast.error"), errorMessage(error))
+      toast("error", t("toast.error"), errorMessage(error))
     }
   }
 
@@ -268,7 +301,7 @@ export function AppProvider(props: { children: JSX.Element }) {
       const saved = await api.updatePrefs(optimistic)
       setPrefs(saved)
     } catch (error) {
-      toast("error", translate("toast.error"), errorMessage(error))
+      toast("error", t("toast.error"), errorMessage(error))
     }
   }
 
@@ -292,18 +325,28 @@ export function AppProvider(props: { children: JSX.Element }) {
     }
   }
 
-  const addProject = async (path: string, name?: string) => {
-    const res = await api.addProject(path, name)
+  const addProject = async (
+    path: string,
+    name?: string,
+    options?: { kanbanMode?: KanbanMode; preset?: BoardPreset },
+  ) => {
+    const res = await api.addProject(path, name, options)
     await refreshProjects()
     setActiveProjectID(res.project.id)
-    toast("success", translate("toast.projectAdded"), res.project.root)
+    toast("success", t("toast.projectAdded"), res.project.root)
+    return res.project
+  }
+
+  const updateProject = async (id: string, patch: { name?: string; kanbanMode?: KanbanMode }) => {
+    const res = await api.updateProject(id, patch)
+    setProjects((prev) => prev.map((p) => (p.id === id ? res.project : p)))
     return res.project
   }
 
   const removeProject = async (id: string) => {
     await api.removeProject(id)
     await refreshProjects()
-    toast("success", translate("toast.projectRemoved"))
+    toast("success", t("toast.projectRemoved"))
   }
 
   const saveBoard = async (projectID: string, next: Board, options?: { force?: boolean }): Promise<boolean> => {
@@ -318,23 +361,42 @@ export function AppProvider(props: { children: JSX.Element }) {
     } catch (error) {
       if (error instanceof ApiError && error.status === 409 && error.code === "conflict") {
         setConflictProjectID(projectID)
-        toast("error", translate("toast.boardConflict"), undefined, [
-          { label: translate("board.conflict.reload"), run: () => void reloadBoard(projectID, false) },
+        toast("error", t("toast.boardConflict"), undefined, [
+          { label: t("board.conflict.reload"), run: () => void reloadBoard(projectID, false) },
         ])
         return false
       }
       if (previous) setBoards((prev) => ({ ...prev, [projectID]: previous }))
-      toast("error", translate("toast.error"), errorMessage(error))
+      toast("error", t("toast.error"), errorMessage(error))
       return false
+    }
+  }
+
+  const setKanbanMode = async (projectID: string, mode: KanbanMode) => {
+    try {
+      await updateProject(projectID, { kanbanMode: mode })
+      let current = boards()[projectID]
+      if (!current) {
+        const loaded = await api.getBoard(projectID)
+        current = loaded.board
+        setBoards((prev) => ({ ...prev, [projectID]: loaded.board }))
+        setEtags((prev) => ({ ...prev, [projectID]: loaded.etag }))
+      }
+      const ok = await saveBoard(projectID, setBoardMode(current, mode))
+      if (ok) {
+        toast("success", t("mode.switched", { mode: mode === "simple" ? t("mode.simple.short") : t("mode.full.short") }))
+      }
+    } catch (error) {
+      toast("error", t("toast.error"), errorMessage(error))
     }
   }
 
   const backupBoard = async (projectID: string) => {
     try {
       const res = await api.backupBoard(projectID, board(projectID))
-      toast("success", translate("toast.boardExported"), res.path)
+      toast("success", t("toast.boardExported"), res.path)
     } catch (error) {
-      toast("error", translate("toast.error"), errorMessage(error))
+      toast("error", t("toast.error"), errorMessage(error))
     }
   }
 
@@ -342,9 +404,9 @@ export function AppProvider(props: { children: JSX.Element }) {
     const current = board(projectID)
     if (confirmBackup && current.tasks.length > 0) {
       const ok = await confirm({
-        title: translate("action.reloadBoard"),
+        title: t("action.reloadBoard"),
         description: "Reloading replaces the current view with kanban-board.json on disk. A backup is written first.",
-        confirmLabel: translate("action.reloadBoard"),
+        confirmLabel: t("action.reloadBoard"),
       })
       if (!ok) return
     }
@@ -353,18 +415,18 @@ export function AppProvider(props: { children: JSX.Element }) {
       setBoards((prev) => ({ ...prev, [projectID]: res.board }))
       setEtags((prev) => ({ ...prev, [projectID]: res.etag }))
       if (conflictProjectID() === projectID) setConflictProjectID(undefined)
-      toast("success", translate("toast.boardReloaded"))
+      toast("success", t("toast.boardReloaded"))
     } catch (error) {
-      toast("error", translate("toast.error"), errorMessage(error))
+      toast("error", t("toast.error"), errorMessage(error))
     }
   }
 
   const copy = async (text: string, messageKey = "toast.copied") => {
     try {
       await navigator.clipboard.writeText(text)
-      toast("success", translate(messageKey))
+      toast("success", t(messageKey))
     } catch {
-      toast("error", translate("toast.copyFailed"))
+      toast("error", t("toast.copyFailed"))
     }
   }
 
@@ -381,7 +443,7 @@ export function AppProvider(props: { children: JSX.Element }) {
   const openEditor = (task: Task) => {
     const uri = editorUri(prefs().handoffEditor, taskDirectory(task), prefs().handoffCustomUri)
     if (!uri) {
-      toast("error", translate("toast.editorUnavailable"))
+      toast("error", t("toast.editorUnavailable"))
       return
     }
     const anchor = document.createElement("a")
@@ -398,7 +460,7 @@ export function AppProvider(props: { children: JSX.Element }) {
 
   const copyPrompt = async (task: Task) => {
     if (!task.prompt?.trim()) {
-      toast("default", translate("toast.noPrompt"))
+      toast("default", t("toast.noPrompt"))
       return
     }
     await copy(task.prompt, "toast.promptCopied")
@@ -407,7 +469,7 @@ export function AppProvider(props: { children: JSX.Element }) {
   const openUrl = (task: Task) => {
     const safe = safeExternalUrl(task.externalUrl)
     if (!safe) {
-      toast("default", translate("toast.noUrl"))
+      toast("default", t("toast.noUrl"))
       return
     }
     window.open(safe, "_blank", "noopener,noreferrer")
@@ -432,13 +494,15 @@ export function AppProvider(props: { children: JSX.Element }) {
 
   const createTask = async (input: CreateTaskInputArgs): Promise<Task> => {
     const project = projects().find((p) => p.id === input.projectID)
-    if (!project) throw new Error(translate("task.validation.project"))
+    if (!project) throw new Error(t("task.validation.project"))
 
+    const isSimple = kanbanMode(project.id) === "simple"
+    const branch = input.branch ?? ""
     let worktreePath: string | undefined
     let worktreeMode: WorktreeMode | undefined
-    if (input.makeWorktree && project.isGitRepo) {
+    if (!isSimple && input.makeWorktree && project.isGitRepo) {
       const created = await api.createWorktree(project.id, {
-        branch: input.branch,
+        branch,
         baseBranch: input.baseBranch,
         mode: input.worktreeMode,
         attachExisting: input.attachExisting,
@@ -451,8 +515,9 @@ export function AppProvider(props: { children: JSX.Element }) {
     const nextBoard = createTaskModel(board(project.id), {
       id,
       title: input.title,
-      branch: input.branch,
-      baseBranch: input.baseBranch,
+      branch,
+      allowEmptyBranch: isSimple ? true : undefined,
+      baseBranch: isSimple ? undefined : input.baseBranch,
       projectID: project.id,
       projectRoot: project.root,
       projectName: project.name,
@@ -463,21 +528,26 @@ export function AppProvider(props: { children: JSX.Element }) {
       harness: input.harness,
       prompt: input.prompt,
       externalUrl: input.externalUrl,
+      manualTodos: input.manualTodos,
       notes: input.notes,
     })
     const ok = await saveBoard(project.id, nextBoard)
-    if (!ok) throw new Error(translate("task.error.create"))
+    if (!ok) throw new Error(t("task.error.create"))
     const task = nextBoard.tasks.find((item) => item.id === id)!
     void refreshLive(project.id)
-    toast(
-      "success",
-      worktreePath ? translate("toast.createdWorktree") : translate("toast.created"),
-      worktreePath ?? project.root,
-      [
-        { label: translate("action.copyCommand"), run: () => void copyCommand(task) },
-        { label: translate("action.openEditor"), run: () => openEditor(task) },
-      ],
-    )
+    if (isSimple) {
+      toast("success", t("toast.createdSimple"), project.root)
+    } else {
+      toast(
+        "success",
+        worktreePath ? t("toast.createdWorktree") : t("toast.created"),
+        worktreePath ?? project.root,
+        [
+          { label: t("action.copyCommand"), run: () => void copyCommand(task) },
+          { label: t("action.openEditor"), run: () => openEditor(task) },
+        ],
+      )
+    }
     return task
   }
 
@@ -513,14 +583,14 @@ export function AppProvider(props: { children: JSX.Element }) {
     const ok = await saveBoard(task.projectID, archiveTaskModel(board(task.projectID), task.id))
     if (!ok) return
     if (selectedTaskID() === task.id) setSelectedTaskID(undefined)
-    toast("success", translate("toast.taskArchived"), task.title, [
-      { label: translate("action.undo"), run: () => void restoreTask(task) },
+    toast("success", t("toast.taskArchived"), task.title, [
+      { label: t("action.undo"), run: () => void restoreTask(task) },
     ])
   }
 
   const restoreTask = async (task: Task) => {
     const ok = await saveBoard(task.projectID, restoreTaskModel(board(task.projectID), task.id))
-    if (ok) toast("success", translate("action.restore"), task.title)
+    if (ok) toast("success", t("action.restore"), task.title)
   }
 
   const deleteTask = async (task: Task, removeWorktreeFlag: boolean) => {
@@ -531,9 +601,9 @@ export function AppProvider(props: { children: JSX.Element }) {
       } catch (error) {
         if (error instanceof ApiError && error.code === "dirty") {
           const forceOk = await confirm({
-            title: translate("task.delete.force.title"),
-            description: `${translate("task.delete.force.description")}\n\n${error.message}`,
-            confirmLabel: translate("task.delete.force.confirm"),
+            title: t("task.delete.force.title"),
+            description: `${t("task.delete.force.description")}\n\n${error.message}`,
+            confirmLabel: t("task.delete.force.confirm"),
             danger: true,
           })
           if (!forceOk) return
@@ -548,12 +618,12 @@ export function AppProvider(props: { children: JSX.Element }) {
     if (!ok) return
     if (selectedTaskID() === task.id) setSelectedTaskID(undefined)
     if (removeWorktreeFlag && managed) {
-      toast("success", translate("toast.taskDeleted"), `${task.title} · ${translate("toast.worktreeRemoved")}`)
+      toast("success", t("toast.taskDeleted"), `${task.title} · ${t("toast.worktreeRemoved")}`)
     } else {
-      const desc = managed ? `${task.title} · ${translate("toast.worktreeKept")}` : task.title
-      toast("success", translate("toast.taskDeleted"), desc, [
+      const desc = managed ? `${task.title} · ${t("toast.worktreeKept")}` : task.title
+      toast("success", t("toast.taskDeleted"), desc, [
         {
-          label: translate("action.undo"),
+          label: t("action.undo"),
           run: () => void saveBoard(task.projectID, restoreDeletedTask(board(task.projectID), task)),
         },
       ])
@@ -566,7 +636,7 @@ export function AppProvider(props: { children: JSX.Element }) {
         kind: "confirm",
         title: opts.title,
         description: opts.description,
-        confirmLabel: opts.confirmLabel ?? translate("action.done"),
+        confirmLabel: opts.confirmLabel ?? t("action.done"),
         danger: opts.danger,
         resolve: resolvePromise,
       })
@@ -579,7 +649,7 @@ export function AppProvider(props: { children: JSX.Element }) {
         kind: "prompt",
         title: opts.title,
         value: opts.value ?? "",
-        submitLabel: opts.submitLabel ?? translate("action.save"),
+        submitLabel: opts.submitLabel ?? t("action.save"),
         resolve: resolvePromise,
       })
     })
@@ -628,7 +698,7 @@ export function AppProvider(props: { children: JSX.Element }) {
         }
       } catch (error) {
         setConnection("offline")
-        toast("error", translate("toast.error"), errorMessage(error))
+        toast("error", t("toast.error"), errorMessage(error))
       }
 
       stop = subscribeEvents({
@@ -639,7 +709,7 @@ export function AppProvider(props: { children: JSX.Element }) {
           setBoards((prev) => ({ ...prev, [payload.projectID]: payload.board }))
           setEtags((prev) => ({ ...prev, [payload.projectID]: payload.etag }))
           if (payload.source === "disk") {
-            toast("default", translate("toast.boardAutoReloaded"))
+            toast("default", t("toast.boardAutoReloaded"))
           }
           void refreshLive(payload.projectID)
         },
@@ -650,15 +720,15 @@ export function AppProvider(props: { children: JSX.Element }) {
         onTaskCompleted: (payload) => {
           if (!prefs().notify) return
           if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-            new Notification(translate("notify.done", { title: payload.taskTitle }), {
-              body: translate("notify.done.body", { project: payload.projectName || "kanban-agent" }),
+            new Notification(t("notify.done", { title: payload.taskTitle }), {
+              body: t("notify.done.body", { project: payload.projectName || "kanban-agent" }),
               tag: `kanban-agent:${payload.taskID}:${payload.updatedAt}`,
             })
           } else {
             toast(
               "default",
-              translate("notify.done", { title: payload.taskTitle }),
-              translate("notify.done.body", { project: payload.projectName || "kanban-agent" }),
+              t("notify.done", { title: payload.taskTitle }),
+              t("notify.done.body", { project: payload.projectName || "kanban-agent" }),
             )
           }
         },
@@ -679,7 +749,10 @@ export function AppProvider(props: { children: JSX.Element }) {
   })
 
   const value: AppContextValue = {
-    t: translate,
+    t,
+    locale,
+    kanbanMode,
+    setKanbanMode,
     projects,
     activeProjectID,
     activeProject,
@@ -701,6 +774,7 @@ export function AppProvider(props: { children: JSX.Element }) {
     select,
     refreshProjects,
     addProject,
+    updateProject,
     removeProject,
     loadBoard,
     saveBoard,
@@ -743,7 +817,7 @@ export function AppProvider(props: { children: JSX.Element }) {
                 footer={
                   <div class="kb-form-footer">
                     <Button variant="ghost" onClick={() => closeModal(false)}>
-                      {translate("action.cancel")}
+                      {t("action.cancel")}
                     </Button>
                     <Button variant={item.danger ? "danger" : "contrast"} onClick={() => closeModal(true)}>
                       {item.confirmLabel}
@@ -763,7 +837,7 @@ export function AppProvider(props: { children: JSX.Element }) {
                 footer={
                   <div class="kb-form-footer">
                     <Button variant="ghost" onClick={() => closeModal(false)}>
-                      {translate("action.cancel")}
+                      {t("action.cancel")}
                     </Button>
                     <Button variant="contrast" onClick={() => closeModal(true)}>
                       {item.submitLabel}

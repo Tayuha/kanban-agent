@@ -1,6 +1,15 @@
 import { Show, createSignal } from "solid-js"
 import { categories } from "../../shared/board.ts"
-import type { Alignment, Density, HandoffAction, HandoffEditor, ThemeMode, WorktreeMode } from "../../shared/types.ts"
+import type {
+  Alignment,
+  Density,
+  HandoffAction,
+  HandoffEditor,
+  KanbanMode,
+  LocalePref,
+  ThemeMode,
+  WorktreeMode,
+} from "../../shared/types.ts"
 import { useApp } from "../context.tsx"
 import {
   Button,
@@ -63,6 +72,44 @@ export function SettingsDialog(props: { onClose(): void }) {
     >
       <SettingsLayout title={app.t("settings.title")}>
         <SettingsSection title={app.t("settings.section.board")}>
+          <SettingsRow title={app.t("settings.locale")} description={app.t("settings.locale.description")}>
+            <Select<LocalePref>
+              label={app.t("settings.locale")}
+              options={[
+                { value: "auto", label: app.t("locale.auto") },
+                { value: "pt-BR", label: app.t("locale.pt-BR") },
+                { value: "en", label: app.t("locale.en") },
+              ]}
+              value={prefs().locale}
+              onChange={(locale) => void app.updatePrefs({ locale })}
+            />
+          </SettingsRow>
+          <Show when={app.activeProjectID()}>
+            {(pid) => (
+              <SettingsRow title={app.t("settings.projectMode")} description={app.t("settings.projectMode.description")}>
+                <Select<KanbanMode>
+                  label={app.t("settings.projectMode")}
+                  options={[
+                    { value: "full", label: app.t("mode.full") },
+                    { value: "simple", label: app.t("mode.simple") },
+                  ]}
+                  value={app.kanbanMode(pid())}
+                  onChange={(mode) => void app.setKanbanMode(pid(), mode)}
+                />
+              </SettingsRow>
+            )}
+          </Show>
+          <SettingsRow title={app.t("settings.defaultMode")} description={app.t("settings.defaultMode.description")}>
+            <Select<KanbanMode>
+              label={app.t("settings.defaultMode")}
+              options={[
+                { value: "full", label: app.t("mode.full") },
+                { value: "simple", label: app.t("mode.simple") },
+              ]}
+              value={prefs().defaultKanbanMode}
+              onChange={(defaultKanbanMode) => void app.updatePrefs({ defaultKanbanMode })}
+            />
+          </SettingsRow>
           <SettingsRow title={app.t("settings.theme")} description={app.t("settings.theme.description")}>
             <Select<ThemeMode>
               label={app.t("settings.theme")}
@@ -120,7 +167,8 @@ export function SettingsDialog(props: { onClose(): void }) {
           </SettingsRow>
         </SettingsSection>
 
-        <SettingsSection title={app.t("settings.section.work")}>
+        <Show when={app.kanbanMode() === "full"}>
+          <SettingsSection title={app.t("settings.section.work")}>
           <SettingsRow title={app.t("settings.worktreeMode")} description={app.t("settings.worktreeMode.description")}>
             <Select<WorktreeMode>
               label={app.t("settings.worktreeMode")}
@@ -199,7 +247,8 @@ export function SettingsDialog(props: { onClose(): void }) {
               onInput={(initialPrompt) => void app.updatePrefs({ initialPrompt })}
             />
           </SettingsRow>
-        </SettingsSection>
+          </SettingsSection>
+        </Show>
 
         <SettingsSection title={app.t("settings.section.notify")}>
           <SettingsRow title={app.t("settings.notify")} description={app.t("settings.notify.description")}>
@@ -229,28 +278,30 @@ export function SettingsDialog(props: { onClose(): void }) {
           </Show>
         </SettingsSection>
 
-        <SettingsSection title={app.t("settings.section.agents")}>
-          <div class="kb-section">
-            <div class="kb-section-head">
-              <span class="kb-switch-label">{app.t("settings.mcpSnippet")}</span>
-              <span class="kb-foot-grow" />
-              <Button variant="ghost" size="small" icon="copy" onClick={() => void app.copy(MCP_SNIPPET)}>
-                {app.t("action.copy")}
-              </Button>
+        <Show when={app.kanbanMode() === "full"}>
+          <SettingsSection title={app.t("settings.section.agents")}>
+            <div class="kb-section">
+              <div class="kb-section-head">
+                <span class="kb-switch-label">{app.t("settings.mcpSnippet")}</span>
+                <span class="kb-foot-grow" />
+                <Button variant="ghost" size="small" icon="copy" onClick={() => void app.copy(MCP_SNIPPET)}>
+                  {app.t("action.copy")}
+                </Button>
+              </div>
+              <pre class="kb-code-block">{MCP_SNIPPET}</pre>
             </div>
-            <pre class="kb-code-block">{MCP_SNIPPET}</pre>
-          </div>
-          <div class="kb-section">
-            <div class="kb-section-head">
-              <span class="kb-switch-label">{app.t("settings.cliSnippet")}</span>
-              <span class="kb-foot-grow" />
-              <Button variant="ghost" size="small" icon="copy" onClick={() => void app.copy(CLI_SNIPPET)}>
-                {app.t("action.copy")}
-              </Button>
+            <div class="kb-section">
+              <div class="kb-section-head">
+                <span class="kb-switch-label">{app.t("settings.cliSnippet")}</span>
+                <span class="kb-foot-grow" />
+                <Button variant="ghost" size="small" icon="copy" onClick={() => void app.copy(CLI_SNIPPET)}>
+                  {app.t("action.copy")}
+                </Button>
+              </div>
+              <pre class="kb-code-block">{CLI_SNIPPET}</pre>
             </div>
-            <pre class="kb-code-block">{CLI_SNIPPET}</pre>
-          </div>
-        </SettingsSection>
+          </SettingsSection>
+        </Show>
       </SettingsLayout>
     </Dialog>
   )
