@@ -103,6 +103,9 @@ export const MCP_TOOLS = [
         harness: { type: "string" },
         model: { type: "string" },
         externalUrl: { type: "string" },
+        revision: { type: "string", description: "Optional revision label (e.g. R00, R01, As Built)." },
+        dueDate: { type: "string", description: "Optional due date in YYYY-MM-DD format." },
+        directory: { type: "string", description: "Optional existing project files folder (never deleted)." },
         tagIds: { type: "array", items: { type: "string" } },
         makeWorktree: { type: "boolean" },
         worktreeMode: { type: "string", enum: ["branch", "detached"] },
@@ -113,7 +116,8 @@ export const MCP_TOOLS = [
   },
   {
     name: "update_task",
-    description: "Update a task's title, notes, prompt, harness, model, link, column, tags, or manualTodos.",
+    description:
+      "Update a task's title, notes, prompt, harness, model, link, revision, dueDate, directory, column, tags, or manualTodos.",
     inputSchema: {
       type: "object",
       properties: {
@@ -125,6 +129,9 @@ export const MCP_TOOLS = [
         harness: { type: "string" },
         model: { type: "string" },
         externalUrl: { type: "string" },
+        revision: { type: "string", description: "Optional revision label (e.g. R00, R01, As Built)." },
+        dueDate: { type: "string", description: "Optional due date in YYYY-MM-DD format." },
+        directory: { type: "string", description: "Optional existing project files folder (never deleted)." },
         categoryId: { type: "string" },
         tagIds: { type: "array", items: { type: "string" } },
         manualTodos: {
@@ -453,6 +460,9 @@ export class KanbanMcpHandler {
           harness: typeof args.harness === "string" ? args.harness : undefined,
           model: typeof args.model === "string" ? args.model : undefined,
           externalUrl: typeof args.externalUrl === "string" ? args.externalUrl : undefined,
+          revision: typeof args.revision === "string" ? args.revision : undefined,
+          dueDate: typeof args.dueDate === "string" ? args.dueDate : undefined,
+          directory: typeof args.directory === "string" ? args.directory : undefined,
           tagIDs: Array.isArray(args.tagIds) ? args.tagIds.filter((t): t is string => typeof t === "string") : undefined,
         })
         const saved = await this.saveBoard(project, nextBoard, etag)
@@ -474,6 +484,9 @@ export class KanbanMcpHandler {
           harness: typeof args.harness === "string" ? args.harness : undefined,
           model: typeof args.model === "string" ? args.model : undefined,
           externalUrl: typeof args.externalUrl === "string" ? args.externalUrl : undefined,
+          revision: typeof args.revision === "string" ? args.revision : undefined,
+          dueDate: typeof args.dueDate === "string" ? args.dueDate : undefined,
+          directory: typeof args.directory === "string" ? args.directory : undefined,
           categoryID: typeof args.categoryId === "string" ? args.categoryId : undefined,
           tagIDs: Array.isArray(args.tagIds) ? args.tagIds.filter((t): t is string => typeof t === "string") : undefined,
           manualTodos,

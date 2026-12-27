@@ -22,7 +22,31 @@ describe("i18n", () => {
       "mode.full",
       "mode.simple",
       "locale.label",
+      "preset.architecture",
+      "preset.architecture.description",
       "preset.engineering",
+      "preset.engineering.description",
+      "preset.multidisciplinary",
+      "preset.multidisciplinary.description",
+      "columns.applyPreset",
+      "columns.applyPreset.label",
+      "columns.applyPreset.button",
+      "columns.applyPreset.confirm.body.tags",
+      "checklist.loadTemplate",
+      "checklist.templateLoaded",
+      "checklist.templateNoNew",
+      "task.field.revision",
+      "task.field.revision.placeholder",
+      "task.field.dueDate",
+      "task.field.directory.simple",
+      "task.field.directory.placeholder.simple",
+      "task.field.url.simple",
+      "detail.revision",
+      "detail.dueDate",
+      "detail.folder.simple",
+      "due.overdue",
+      "due.soon",
+      "due.onTrack",
       "action.server",
       "command.server",
       "server.title",
@@ -126,6 +150,8 @@ describe("i18n", () => {
     expect(t("mode.switched", { mode: "Simplificado" }, "pt-BR")).toBe("Modo alterado para Simplificado.")
     expect(t("tour.stepCounter", { current: 2, total: 6 })).toBe("Step 2 of 6")
     expect(t("tour.stepCounter", { current: 2, total: 6 }, "pt-BR")).toBe("Passo 2 de 6")
+    expect(t("checklist.templateLoaded", { count: 5 })).toBe("Added 5 template steps.")
+    expect(t("checklist.templateLoaded", { count: 5 }, "pt-BR")).toBe("5 etapas modelo adicionadas.")
     expect(t("missing.key")).toBe("missing.key")
     expect(t("missing.key", undefined, "pt-BR")).toBe("missing.key")
   })

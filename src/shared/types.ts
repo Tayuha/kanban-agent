@@ -54,6 +54,10 @@ export type Task = {
   prompt?: string
   /** Optional external URL (PR, issue, or remote session link). */
   externalUrl?: string
+  /** Optional revision label (e.g. R00, R01, As Built). */
+  revision?: string
+  /** Optional target due date in YYYY-MM-DD format. */
+  dueDate?: string
   /** Optional persisted checklist used when no live agent reports todos. */
   manualTodos?: readonly TodoItem[]
   notes?: string
@@ -88,7 +92,7 @@ export type ThemeMode = "system" | "light" | "dark"
 export type HandoffEditor = "vscode" | "cursor" | "zed" | "custom"
 export type HandoffAction = "editor" | "copy-command" | "copy-prompt" | "url"
 export type KanbanMode = "full" | "simple"
-export type BoardPreset = "default" | "engineering"
+export type BoardPreset = "default" | "architecture" | "engineering" | "multidisciplinary"
 export type Locale = "en" | "pt-BR"
 export type LocalePref = "auto" | Locale
 

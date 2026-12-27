@@ -16,11 +16,13 @@ import {
   deleteCategory,
   deleteTag,
   deleteTask,
+  dueDateState,
   effectiveKanbanMode,
   generateBranch,
   hasBranch,
   hasManagedWorktree,
   isBoardLike,
+  mergeChecklistItems,
   mergeSessionBindings,
   moveCategory,
   moveTask,
@@ -29,14 +31,18 @@ import {
   moveTaskToCategory,
   normalizeBoard,
   normalizeBoardPreset,
+  normalizeDueDate,
   normalizeKanbanMode,
+  normalizeRevision,
   presetCategories,
+  presetTags,
   projectTaskCounts,
   restoreTask,
   restoreDeletedTask,
   sameBoard,
   safeColor,
   setBoardMode,
+  stageChecklistTemplate,
   tagsOf,
   taskDirectory,
   tasksFor,
@@ -868,7 +874,9 @@ describe("kanban modes and presets", () => {
     expect(normalizeKanbanMode(undefined)).toBeUndefined()
 
     expect(normalizeBoardPreset("default")).toBe("default")
+    expect(normalizeBoardPreset("architecture")).toBe("architecture")
     expect(normalizeBoardPreset("engineering")).toBe("engineering")
+    expect(normalizeBoardPreset("multidisciplinary")).toBe("multidisciplinary")
     expect(normalizeBoardPreset("custom")).toBeUndefined()
     expect(normalizeBoardPreset(null)).toBeUndefined()
   })
@@ -903,48 +911,123 @@ describe("kanban modes and presets", () => {
     expect("mode" in normalizeBoard({ ...base, mode: "invalid" as never })).toBe(false)
   })
 
-  it("returns localized default and engineering preset categories with stable ids and distinct colors", () => {
+  it("returns localized default, architecture, engineering, and multidisciplinary presets with stable ids", () => {
     const defaultEn = presetCategories("default", "en")
     expect(defaultEn.map((category) => category.name)).toEqual(["Todo", "In progress", "Done"])
     expect(defaultEn.map((category) => category.id)).toEqual(["todo", "in-progress", "done"])
+    expect(presetTags("default", "en")).toEqual([])
+    expect(presetTags("default", "pt-BR")).toEqual([])
 
     const defaultPt = presetCategories("default", "pt-BR")
     expect(defaultPt.map((category) => category.name)).toEqual(["A fazer", "Em andamento", "Concluído"])
 
-    const engEn = presetCategories("engineering", "en")
-    expect(engEn.map((category) => category.id)).toEqual([
+    const archEn = presetCategories("architecture", "en")
+    expect(archEn.map((category) => category.id)).toEqual([
       "briefing",
       "estudo-preliminar",
       "anteprojeto",
+      "projeto-legal",
       "projeto-executivo",
       "entrega",
     ])
-    expect(engEn.map((category) => category.name)).toEqual([
+    expect(archEn.map((category) => category.name)).toEqual([
       "Briefing / Survey",
-      "Preliminary Study",
-      "Design Development",
-      "Executive Design",
-      "Approval / Handover",
+      "Preliminary Study (EP)",
+      "Design Dev. (AP)",
+      "Legal / Permits",
+      "Executive Design (PE)",
+      "Delivered / As Built",
+    ])
+    const archPt = presetCategories("architecture", "pt-BR")
+    expect(archPt.map((category) => category.id)).toEqual(archEn.map((category) => category.id))
+    expect(archPt.map((category) => category.name)).toEqual([
+      "Briefing / Levantamento",
+      "Estudo Preliminar (EP)",
+      "Anteprojeto (AP)",
+      "Projeto Legal / Aprovações",
+      "Projeto Executivo (PE)",
+      "Entregue / As Built",
+    ])
+    expect(new Set(archEn.map((category) => category.color)).size).toBe(6)
+    expect(presetTags("architecture", "pt-BR").length).toBeGreaterThanOrEqual(8)
+    expect(presetTags("architecture", "en").map((tag) => tag.id)).toEqual(
+      presetTags("architecture", "pt-BR").map((tag) => tag.id),
+    )
+
+    const engEn = presetCategories("engineering", "en")
+    expect(engEn.map((category) => category.id)).toEqual([
+      "dados-entrada",
+      "pre-dimensionamento",
+      "modelagem-calculo",
+      "compatibilizacao",
+      "pranchas-memoriais",
+      "art-entrega",
+    ])
+    expect(engEn.map((category) => category.name)).toEqual([
+      "Inputs / Briefing",
+      "Preliminary Sizing",
+      "Modeling & Calculation",
+      "Coordination / Clashes",
+      "Sheets & Specs",
+      "Permits / Delivery",
     ])
     expect(new Set(engEn.map((category) => category.color)).size).toBe(engEn.length)
-    expect(engEn.map((category) => category.position)).toEqual([0, 1, 2, 3, 4])
+    expect(engEn.map((category) => category.position)).toEqual([0, 1, 2, 3, 4, 5])
 
     const engPt = presetCategories("engineering", "pt-BR")
     expect(engPt.map((category) => category.id)).toEqual(engEn.map((category) => category.id))
     expect(engPt.map((category) => category.name)).toEqual([
-      "Briefing / Levantamento",
-      "Estudo Preliminar",
-      "Anteprojeto",
-      "Projeto Executivo",
-      "Aprovação / Entrega",
+      "Dados de Entrada / Briefing",
+      "Pré-dimensionamento",
+      "Modelagem & Cálculo",
+      "Compatibilização (BIM)",
+      "Pranchas & Memoriais",
+      "ART / Entrega",
     ])
+    expect(presetTags("engineering", "pt-BR").length).toBeGreaterThanOrEqual(10)
+    expect(presetTags("engineering", "en").map((tag) => tag.id)).toEqual(
+      presetTags("engineering", "pt-BR").map((tag) => tag.id),
+    )
+
+    const multiEn = presetCategories("multidisciplinary", "en")
+    expect(multiEn.map((category) => category.id)).toEqual([
+      "briefing",
+      "estudo-concepcao",
+      "anteprojeto-modelagem",
+      "compatibilizacao",
+      "legal-executivo",
+      "entrega-revisao",
+    ])
+    expect(multiEn.map((category) => category.name)).toEqual([
+      "Briefing / Inputs",
+      "Concept / Sizing",
+      "Design Dev. / Calc",
+      "BIM Coordination",
+      "Permits & Executive",
+      "Approved / Issued",
+    ])
+    const multiPt = presetCategories("multidisciplinary", "pt-BR")
+    expect(multiPt.map((category) => category.id)).toEqual(multiEn.map((category) => category.id))
+    expect(multiPt.map((category) => category.name)).toEqual([
+      "Briefing / Premissas",
+      "Estudo / Pré-dim.",
+      "Anteprojeto / Cálculo",
+      "Compatibilização BIM",
+      "Legal & Executivo",
+      "Aprovado / Entrega",
+    ])
+    expect(presetTags("multidisciplinary", "pt-BR").length).toBeGreaterThanOrEqual(13)
   })
 
-  it("applies presets safely by re-homing tasks without dropping them", () => {
-    let board = boardWith([
-      input({ id: "t1", categoryID: "todo", branch: "a", now: 1 }),
-      input({ id: "t2", categoryID: "in-progress", branch: "b", now: 2 }),
-      input({ id: "t3", categoryID: "done", branch: "c", now: 3 }),
+  it("applies presets safely by re-homing tasks and merging tags without deleting user tags", () => {
+    let board = addTag(defaultBoard(), PROJECT, "Custom Tag", "#123456")
+    // Case-insensitive duplicate name should not be duplicated by preset merge
+    board = addTag(board, PROJECT, "urgente", "#654321")
+    board = createTask(board, input({ id: "t1", categoryID: "todo", branch: "a", now: 1 }))
+    board = createTask(board, input({ id: "t2", categoryID: "in-progress", branch: "b", now: 2 }))
+    board = createTask(board, input({ id: "t3", categoryID: "done", branch: "c", now: 3 }))
+    board = createTask(
+      board,
       input({
         id: "other",
         projectID: "proj_b",
@@ -954,21 +1037,40 @@ describe("kanban modes and presets", () => {
         branch: "d",
         now: 4,
       }),
-    ])
+    )
 
     board = applyBoardPreset(board, PROJECT, "engineering", "pt-BR")
     expect(categories(board, PROJECT).map((category) => category.id)).toEqual([
-      "briefing",
-      "estudo-preliminar",
-      "anteprojeto",
-      "projeto-executivo",
-      "entrega",
+      "dados-entrada",
+      "pre-dimensionamento",
+      "modelagem-calculo",
+      "compatibilizacao",
+      "pranchas-memoriais",
+      "art-entrega",
     ])
-    expect(tasksFor(board, PROJECT, "briefing").map((task) => task.id)).toEqual(["t1", "t2", "t3"])
-    expect(tasksFor(board, PROJECT, "briefing").map((task) => task.position)).toEqual([0, 1, 2])
+    expect(tasksFor(board, PROJECT, "dados-entrada").map((task) => task.id)).toEqual(["t1", "t2", "t3"])
+    expect(tasksFor(board, PROJECT, "dados-entrada").map((task) => task.position)).toEqual([0, 1, 2])
     expect(board.tasks.find((task) => task.id === "other")!.categoryID).toBe("in-progress")
 
-    board = moveTask(board, "t2", "anteprojeto", 0)
+    const mergedTags = tagsOf(board, PROJECT)
+    expect(mergedTags.some((tag) => tag.name === "Custom Tag")).toBe(true)
+    expect(mergedTags.filter((tag) => tag.name.toLowerCase() === "urgente")).toHaveLength(1)
+    expect(mergedTags.some((tag) => tag.id === "tag_eng_estrutural")).toBe(true)
+
+    // Re-applying same preset does not duplicate tags
+    const countAfterFirst = mergedTags.length
+    board = applyBoardPreset(board, PROJECT, "engineering", "pt-BR")
+    expect(tagsOf(board, PROJECT)).toHaveLength(countAfterFirst)
+
+    // Applying architecture preset keeps existing engineering & custom tags and adds architecture tags
+    board = moveTask(board, "t2", "compatibilizacao", 0)
+    board = applyBoardPreset(board, PROJECT, "architecture", "pt-BR")
+    const afterArchTags = tagsOf(board, PROJECT)
+    expect(afterArchTags.some((tag) => tag.name === "Custom Tag")).toBe(true)
+    expect(afterArchTags.some((tag) => tag.id === "tag_eng_estrutural")).toBe(true)
+    expect(afterArchTags.some((tag) => tag.id === "tag_arch_interiores")).toBe(true)
+
+    // Applying default preset keeps all tags untouched
     board = applyBoardPreset(board, PROJECT, "default", "pt-BR")
     expect(categories(board, PROJECT).map((category) => category.name)).toEqual([
       "A fazer",
@@ -976,6 +1078,99 @@ describe("kanban modes and presets", () => {
       "Concluído",
     ])
     expect(tasksFor(board, PROJECT, "todo").map((task) => task.id)).toHaveLength(3)
+    expect(tagsOf(board, PROJECT)).toHaveLength(afterArchTags.length)
+  })
+
+  it("provides localized stage checklist templates and merges them without duplicates", () => {
+    const allStageIDs = new Set([
+      ...presetCategories("architecture", "en").map((c) => c.id),
+      ...presetCategories("engineering", "en").map((c) => c.id),
+      ...presetCategories("multidisciplinary", "en").map((c) => c.id),
+    ])
+    for (const stageID of allStageIDs) {
+      const en = stageChecklistTemplate(stageID, "en")
+      const pt = stageChecklistTemplate(stageID, "pt-BR")
+      expect(en.length, `en:${stageID}`).toBeGreaterThanOrEqual(4)
+      expect(en.length, `en-max:${stageID}`).toBeLessThanOrEqual(5)
+      expect(pt.length, `pt:${stageID}`).toBe(en.length)
+      expect(en.every((item) => item.status === "pending" && !item.completed)).toBe(true)
+    }
+
+    const fallbackEn = stageChecklistTemplate("custom-col", "en")
+    const fallbackPt = stageChecklistTemplate("custom-col", "pt-BR")
+    expect(fallbackEn).toHaveLength(5)
+    expect(fallbackPt).toHaveLength(5)
+
+    const existing = [
+      { content: fallbackEn[0]!.content.toUpperCase(), status: "completed" as const, completed: true },
+    ]
+    const merged = mergeChecklistItems(existing, fallbackEn)
+    expect(merged.added).toBe(4)
+    expect(merged.items).toHaveLength(5)
+    expect(merged.items[0]!.completed).toBe(true)
+
+    const mergedAgain = mergeChecklistItems(merged.items, fallbackEn)
+    expect(mergedAgain.added).toBe(0)
+    expect(mergedAgain.items).toHaveLength(5)
+  })
+
+  it("normalizes revision, dueDate, dueDateState, and allows editing task.directory", () => {
+    expect(normalizeRevision("  R01  ")).toBe("R01")
+    expect(normalizeRevision("   ")).toBeUndefined()
+    expect(normalizeRevision("x".repeat(40))).toHaveLength(32)
+    expect(normalizeRevision(123)).toBeUndefined()
+
+    expect(normalizeDueDate("2026-12-31")).toBe("2026-12-31")
+    expect(normalizeDueDate(" 2024-02-29 ")).toBe("2024-02-29")
+    expect(normalizeDueDate("2026-02-29")).toBeUndefined()
+    expect(normalizeDueDate("2026-02-30")).toBeUndefined()
+    expect(normalizeDueDate("2026-13-01")).toBeUndefined()
+    expect(normalizeDueDate("31/12/2026")).toBeUndefined()
+    expect(normalizeDueDate("")).toBeUndefined()
+
+    const now = new Date(2026, 5, 10)
+    expect(dueDateState("2026-06-09", now)).toBe("overdue")
+    expect(dueDateState("2026-06-10", now)).toBe("soon")
+    expect(dueDateState("2026-06-13", now)).toBe("soon")
+    expect(dueDateState("2026-06-14", now)).toBe("ok")
+    expect(dueDateState("invalid", now)).toBeUndefined()
+    expect(dueDateState(undefined, now)).toBeUndefined()
+
+    let board = createTask(
+      defaultBoard(),
+      input({
+        id: "ae1",
+        revision: " R00 ",
+        dueDate: "2026-06-15",
+        directory: " /proj/01_ARQ ",
+      }),
+    )
+    expect(board.tasks[0]).toMatchObject({
+      revision: "R00",
+      dueDate: "2026-06-15",
+      directory: "/proj/01_ARQ",
+    })
+    expect(normalizeBoard(board)).toEqual(board)
+
+    board = updateTask(board, "ae1", {
+      revision: " R01 ",
+      dueDate: "2026-07-01",
+      directory: " /proj/02_EST ",
+    })
+    expect(board.tasks[0]).toMatchObject({
+      revision: "R01",
+      dueDate: "2026-07-01",
+      directory: "/proj/02_EST",
+    })
+
+    board = updateTask(board, "ae1", {
+      revision: "",
+      dueDate: "not-a-date",
+      directory: "   ",
+    })
+    expect(board.tasks[0]!.revision).toBeUndefined()
+    expect(board.tasks[0]!.dueDate).toBeUndefined()
+    expect(board.tasks[0]!.directory).toBeUndefined()
   })
 
   it("allows empty branch in simple mode when title is present and ignores empty branches in hasBranch", () => {

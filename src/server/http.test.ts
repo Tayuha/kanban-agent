@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
 import { afterEach, describe, expect, it } from "vitest"
-import { createTask, defaultBoard } from "../shared/board.ts"
+import { createTask, defaultBoard, tagsOf } from "../shared/board.ts"
 import { startKanbanServer, type KanbanServer } from "./http.ts"
 
 const execFileAsync = promisify(execFile)
@@ -365,19 +365,48 @@ describe("HTTP + SSE server", () => {
     const boardRes = await fetch(`${server.url}/api/projects/${added.project.id}/board`, { headers: authHeaders })
     expect(boardRes.status).toBe(200)
     const loaded = (await boardRes.json()) as {
-      board: { mode?: string; categories: { id: string; name: string }[] }
+      board: ReturnType<typeof defaultBoard>
       exists: boolean
     }
     expect(loaded.exists).toBe(true)
     expect(loaded.board.mode).toBe("simple")
     expect(loaded.board.categories.map((c) => c.id)).toEqual([
+      "dados-entrada",
+      "pre-dimensionamento",
+      "modelagem-calculo",
+      "compatibilizacao",
+      "pranchas-memoriais",
+      "art-entrega",
+    ])
+    expect(loaded.board.categories[0]?.name).toBe("Dados de Entrada / Briefing")
+    expect(tagsOf(loaded.board, added.project.id).some((tag) => tag.id === "tag_eng_estrutural")).toBe(true)
+
+    // Architecture preset returns 6 columns + initial tags even on an empty board
+    const archDir = await makeTempDir("ka-arch-")
+    const archRes = await fetch(`${server.url}/api/projects`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: archDir, name: "Casa Azul", kanbanMode: "simple", preset: "architecture" }),
+    })
+    expect(archRes.status).toBe(201)
+    const archAdded = (await archRes.json()) as { project: { id: string } }
+    const archBoardRes = await fetch(`${server.url}/api/projects/${archAdded.project.id}/board`, {
+      headers: authHeaders,
+    })
+    const archLoaded = (await archBoardRes.json()) as {
+      board: ReturnType<typeof defaultBoard>
+    }
+    expect(archLoaded.board.categories).toHaveLength(6)
+    expect(archLoaded.board.categories.map((c) => c.id)).toEqual([
       "briefing",
       "estudo-preliminar",
       "anteprojeto",
+      "projeto-legal",
       "projeto-executivo",
       "entrega",
     ])
-    expect(loaded.board.categories[0]?.name).toBe("Briefing / Levantamento")
+    expect(tagsOf(archLoaded.board, archAdded.project.id).some((tag) => tag.id === "tag_arch_interiores")).toBe(true)
+    expect(archLoaded.board.tasks).toEqual([])
 
     // Existing kanban-board.json must NOT be overwritten
     const addExisting = await fetch(`${server.url}/api/projects`, {

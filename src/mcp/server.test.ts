@@ -187,9 +187,37 @@ describe("MCP stdio server", () => {
     const created = (await handler.callTool("create_task", {
       projectId: project.id,
       title: "Revise floor plan",
-    })) as { task: { id: string; branch: string; title: string } }
+      revision: "R00",
+      dueDate: "2026-12-15",
+      directory: "/tmp/projects/01_ARQ",
+    })) as {
+      task: {
+        id: string
+        branch: string
+        title: string
+        revision?: string
+        dueDate?: string
+        directory?: string
+      }
+    }
     expect(created.task.title).toBe("Revise floor plan")
     expect(created.task.branch).toBe("")
+    expect(created.task.revision).toBe("R00")
+    expect(created.task.dueDate).toBe("2026-12-15")
+    expect(created.task.directory).toBe("/tmp/projects/01_ARQ")
+
+    const updated = (await handler.callTool("update_task", {
+      projectId: project.id,
+      taskId: created.task.id,
+      revision: "R01",
+      dueDate: "2027-01-10",
+      directory: "/tmp/projects/02_PE",
+    })) as {
+      task: { revision?: string; dueDate?: string; directory?: string }
+    }
+    expect(updated.task.revision).toBe("R01")
+    expect(updated.task.dueDate).toBe("2027-01-10")
+    expect(updated.task.directory).toBe("/tmp/projects/02_PE")
 
     const detail = (await handler.callTool("get_task", {
       projectId: project.id,

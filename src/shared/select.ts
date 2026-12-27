@@ -8,6 +8,7 @@ export function matchesQuery(task: Task, query: string): boolean {
     task.title,
     task.branch,
     task.projectName,
+    task.revision ?? "",
     task.harness ?? "",
     task.model ?? "",
     task.notes ?? "",

@@ -3,7 +3,13 @@ import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { runMcpStdio, KanbanMcpHandler } from "../mcp/server.ts"
-import { defaultBoard, normalizeBoardPreset, normalizeKanbanMode, presetCategories } from "../shared/board.ts"
+import {
+  defaultBoard,
+  normalizeBoardPreset,
+  normalizeKanbanMode,
+  presetCategories,
+  presetTags,
+} from "../shared/board.ts"
 import { resolveLocale } from "../shared/i18n.ts"
 import { BOARD_FILE, writeBoardFile } from "./board-file.ts"
 import { isGitRepo } from "./git.ts"
@@ -73,22 +79,25 @@ function parseProjectOptions(flags: Map<string, string | true>): {
   let preset: BoardPreset | undefined
   if (presetRaw !== undefined) {
     preset = normalizeBoardPreset(presetRaw)
-    if (!preset) throw new Error("--preset must be 'default' or 'engineering'.")
+    if (!preset) throw new Error("--preset must be 'default', 'architecture', 'engineering', or 'multidisciplinary'.")
   }
   return { kanbanMode, preset }
 }
 
 async function applyInitialPreset(
   registry: ProjectRegistry,
-  project: { root: string; kanbanMode?: KanbanMode; hasBoardFile: boolean },
+  project: { id: string; root: string; kanbanMode?: KanbanMode; hasBoardFile: boolean },
   preset: BoardPreset | undefined,
 ): Promise<void> {
   if (!preset || existsSync(join(project.root, BOARD_FILE))) return
   const locale = resolveLocale(registry.getPrefs().locale)
+  const tags = presetTags(preset, locale)
   const initialBoard: Board = {
     ...defaultBoard(),
     mode: project.kanbanMode,
     categories: presetCategories(preset, locale),
+    tags,
+    ...(tags.length > 0 ? { tagsByProject: { [project.id]: tags } } : {}),
   }
   const written = await writeBoardFile(
     project.root,
@@ -103,13 +112,13 @@ function printHelp(): void {
   console.log(`kanban-agent — browser-based, agent-agnostic kanban board
 
 Usage:
-  kanban-agent open [--port 4310] [--host 127.0.0.1] [--project <dir>] [--mode <full|simple>] [--preset <default|engineering>] [--no-open]
-  kanban-agent serve [--port 4310] [--host 127.0.0.1] [--project <dir>] [--mode <full|simple>] [--preset <default|engineering>] [--no-open]
+  kanban-agent open [--port 4310] [--host 127.0.0.1] [--project <dir>] [--mode <full|simple>] [--preset <default|architecture|engineering|multidisciplinary>] [--no-open]
+  kanban-agent serve [--port 4310] [--host 127.0.0.1] [--project <dir>] [--mode <full|simple>] [--preset <default|architecture|engineering|multidisciplinary>] [--no-open]
   kanban-agent mcp
   kanban-agent report --status <running|idle|none> [--task <id>] [--cwd <dir>] [--project <id>]
                       [--harness <name>] [--model <name>] [--session <id>] [--title <str>] [--cost <num>] [--todos-json <json>]
   kanban-agent projects list
-  kanban-agent projects add <dir> [--name <name>] [--mode <full|simple>] [--preset <default|engineering>]
+  kanban-agent projects add <dir> [--name <name>] [--mode <full|simple>] [--preset <default|architecture|engineering|multidisciplinary>]
   kanban-agent projects remove <id>
   kanban-agent tasks list --project <id> [--column <id>] [--query <text>]
   kanban-agent tasks create --project <id> --title <title> [--branch <name>] [--worktree] [--detached] [--prompt <text>] [--harness <name>] [--model <name>]
@@ -267,7 +276,7 @@ async function cmdProjects(sub: string | undefined, rest: string[], flags: Map<s
   if (sub === "add") {
     const dir = rest[0]
     if (!dir) {
-      throw new Error("Usage: kanban-agent projects add <dir> [--name <name>] [--mode <full|simple>] [--preset <default|engineering>]")
+      throw new Error("Usage: kanban-agent projects add <dir> [--name <name>] [--mode <full|simple>] [--preset <default|architecture|engineering|multidisciplinary>]")
     }
     const { kanbanMode, preset } = parseProjectOptions(flags)
     const added = await registry.addProject(dir, {

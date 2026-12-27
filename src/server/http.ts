@@ -11,6 +11,7 @@ import {
   normalizeBoardPreset,
   normalizeKanbanMode,
   presetCategories,
+  presetTags,
 } from "../shared/board.ts"
 import { resolveLocale } from "../shared/i18n.ts"
 import type {
@@ -336,7 +337,9 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
       if (body.preset !== undefined && body.preset !== null && body.preset !== "") {
         preset = normalizeBoardPreset(body.preset)
         if (!preset) {
-          sendJson(res, 400, { error: "preset must be 'default' or 'engineering'." })
+          sendJson(res, 400, {
+            error: "preset must be 'default', 'architecture', 'engineering', or 'multidisciplinary'.",
+          })
           return
         }
       }
@@ -347,10 +350,13 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
       })
       if (preset && !existsSync(join(added.project.root, BOARD_FILE))) {
         const locale = resolveLocale(registry.getPrefs().locale)
+        const tags = presetTags(preset, locale)
         const initialBoard: Board = {
           ...defaultBoard(),
           mode: added.project.kanbanMode,
           categories: presetCategories(preset, locale),
+          tags,
+          ...(tags.length > 0 ? { tagsByProject: { [added.project.id]: tags } } : {}),
         }
         const json = JSON.stringify(initialBoard, null, 2) + "\n"
         const written = await writeBoardFile(added.project.root, json, "board")

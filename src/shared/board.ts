@@ -159,7 +159,56 @@ export function normalizeKanbanMode(value: unknown): KanbanMode | undefined {
 }
 
 export function normalizeBoardPreset(value: unknown): BoardPreset | undefined {
-  return value === "default" || value === "engineering" ? value : undefined
+  return value === "default" ||
+    value === "architecture" ||
+    value === "engineering" ||
+    value === "multidisciplinary"
+    ? value
+    : undefined
+}
+
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/
+
+export function normalizeRevision(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  return trimmed.slice(0, 32)
+}
+
+export function normalizeDueDate(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined
+  const trimmed = value.trim()
+  const match = ISO_DATE.exec(trimmed)
+  if (!match) return undefined
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  if (month < 1 || month > 12 || day < 1 || day > 31) return undefined
+  const date = new Date(Date.UTC(year, month - 1, day))
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return undefined
+  }
+  return trimmed
+}
+
+export function dueDateState(
+  dueDate: string | undefined,
+  now: Date = new Date(),
+): "overdue" | "soon" | "ok" | undefined {
+  const valid = normalizeDueDate(dueDate)
+  if (!valid) return undefined
+  const [year, month, day] = valid.split("-").map(Number)
+  const targetUtc = Date.UTC(year!, month! - 1, day!)
+  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
+  const diffDays = Math.round((targetUtc - todayUtc) / 86_400_000)
+  if (diffDays < 0) return "overdue"
+  if (diffDays <= 3) return "soon"
+  return "ok"
 }
 
 export function effectiveKanbanMode(
@@ -175,29 +224,88 @@ export function setBoardMode(board: Board, mode: KanbanMode): Board {
 }
 
 export function presetCategories(preset: BoardPreset, locale: Locale = "en"): Category[] {
-  if (preset === "engineering") {
+  if (preset === "architecture") {
     const names =
       locale === "pt-BR"
         ? [
             "Briefing / Levantamento",
-            "Estudo Preliminar",
-            "Anteprojeto",
-            "Projeto Executivo",
-            "Aprovação / Entrega",
+            "Estudo Preliminar (EP)",
+            "Anteprojeto (AP)",
+            "Projeto Legal / Aprovações",
+            "Projeto Executivo (PE)",
+            "Entregue / As Built",
           ]
         : [
             "Briefing / Survey",
-            "Preliminary Study",
-            "Design Development",
-            "Executive Design",
-            "Approval / Handover",
+            "Preliminary Study (EP)",
+            "Design Dev. (AP)",
+            "Legal / Permits",
+            "Executive Design (PE)",
+            "Delivered / As Built",
           ]
     return [
       { id: "briefing", name: names[0]!, color: COLORS[0]!, position: 0 },
       { id: "estudo-preliminar", name: names[1]!, color: COLORS[2]!, position: 1 },
       { id: "anteprojeto", name: names[2]!, color: COLORS[1]!, position: 2 },
-      { id: "projeto-executivo", name: names[3]!, color: COLORS[5]!, position: 3 },
-      { id: "entrega", name: names[4]!, color: COLORS[3]!, position: 4 },
+      { id: "projeto-legal", name: names[3]!, color: COLORS[4]!, position: 3 },
+      { id: "projeto-executivo", name: names[4]!, color: COLORS[5]!, position: 4 },
+      { id: "entrega", name: names[5]!, color: COLORS[3]!, position: 5 },
+    ]
+  }
+  if (preset === "engineering") {
+    const names =
+      locale === "pt-BR"
+        ? [
+            "Dados de Entrada / Briefing",
+            "Pré-dimensionamento",
+            "Modelagem & Cálculo",
+            "Compatibilização (BIM)",
+            "Pranchas & Memoriais",
+            "ART / Entrega",
+          ]
+        : [
+            "Inputs / Briefing",
+            "Preliminary Sizing",
+            "Modeling & Calculation",
+            "Coordination / Clashes",
+            "Sheets & Specs",
+            "Permits / Delivery",
+          ]
+    return [
+      { id: "dados-entrada", name: names[0]!, color: COLORS[0]!, position: 0 },
+      { id: "pre-dimensionamento", name: names[1]!, color: COLORS[2]!, position: 1 },
+      { id: "modelagem-calculo", name: names[2]!, color: COLORS[1]!, position: 2 },
+      { id: "compatibilizacao", name: names[3]!, color: COLORS[5]!, position: 3 },
+      { id: "pranchas-memoriais", name: names[4]!, color: COLORS[6]!, position: 4 },
+      { id: "art-entrega", name: names[5]!, color: COLORS[3]!, position: 5 },
+    ]
+  }
+  if (preset === "multidisciplinary") {
+    const names =
+      locale === "pt-BR"
+        ? [
+            "Briefing / Premissas",
+            "Estudo / Pré-dim.",
+            "Anteprojeto / Cálculo",
+            "Compatibilização BIM",
+            "Legal & Executivo",
+            "Aprovado / Entrega",
+          ]
+        : [
+            "Briefing / Inputs",
+            "Concept / Sizing",
+            "Design Dev. / Calc",
+            "BIM Coordination",
+            "Permits & Executive",
+            "Approved / Issued",
+          ]
+    return [
+      { id: "briefing", name: names[0]!, color: COLORS[0]!, position: 0 },
+      { id: "estudo-concepcao", name: names[1]!, color: COLORS[2]!, position: 1 },
+      { id: "anteprojeto-modelagem", name: names[2]!, color: COLORS[1]!, position: 2 },
+      { id: "compatibilizacao", name: names[3]!, color: COLORS[5]!, position: 3 },
+      { id: "legal-executivo", name: names[4]!, color: COLORS[6]!, position: 4 },
+      { id: "entrega-revisao", name: names[5]!, color: COLORS[3]!, position: 5 },
     ]
   }
   const names =
@@ -211,7 +319,342 @@ export function presetCategories(preset: BoardPreset, locale: Locale = "en"): Ca
   ]
 }
 
-/** Replaces a project's columns with a preset, safely re-homing tasks whose previous column no longer exists. */
+export function presetTags(preset: BoardPreset, locale: Locale = "en"): Tag[] {
+  const pt = locale === "pt-BR"
+  if (preset === "architecture") {
+    return [
+      { id: "tag_arch_interiores", name: pt ? "Interiores" : "Interiors", color: COLORS[6]! },
+      { id: "tag_arch_legal", name: pt ? "Legal / Prefeitura" : "Legal / City Hall", color: COLORS[4]! },
+      { id: "tag_arch_condominio", name: pt ? "Condomínio" : "Condo / HOA", color: COLORS[1]! },
+      { id: "tag_arch_compatibilizacao", name: pt ? "Compatibilização" : "Coordination", color: COLORS[5]! },
+      { id: "tag_arch_aguardando_cliente", name: pt ? "Aguardando Cliente" : "Waiting Client", color: COLORS[7]! },
+      { id: "tag_arch_comunique_se", name: pt ? "Comunique-se" : "Agency Comments", color: COLORS[4]! },
+      { id: "tag_arch_urgente", name: pt ? "Urgente" : "Urgent", color: COLORS[4]! },
+      { id: "tag_arch_rrt", name: pt ? "RRT Emitida" : "RRT Issued", color: COLORS[3]! },
+    ]
+  }
+  if (preset === "engineering") {
+    return [
+      { id: "tag_eng_estrutural", name: pt ? "Estrutural" : "Structural", color: COLORS[0]! },
+      { id: "tag_eng_fundacoes", name: pt ? "Fundações / Geotecnia" : "Foundations / Geotech", color: COLORS[1]! },
+      { id: "tag_eng_hidrossanitario", name: pt ? "Hidrossanitário" : "Plumbing", color: COLORS[5]! },
+      { id: "tag_eng_eletrico", name: pt ? "Elétrico / SPDA" : "Electrical / LPS", color: COLORS[2]! },
+      { id: "tag_eng_ppci", name: pt ? "PPCI / Incêndio" : "Fire Protection", color: COLORS[4]! },
+      { id: "tag_eng_hvac", name: pt ? "HVAC / Climatização" : "HVAC", color: COLORS[3]! },
+      { id: "tag_eng_orcamento", name: pt ? "Orçamento / Cronograma" : "Cost / Schedule", color: COLORS[7]! },
+      { id: "tag_eng_revisao", name: pt ? "Revisão R01+" : "Revision R01+", color: COLORS[6]! },
+      { id: "tag_eng_aguardando_arq", name: pt ? "Aguardando Arquitetura" : "Waiting Architecture", color: COLORS[7]! },
+      { id: "tag_eng_urgente", name: pt ? "Urgente" : "Urgent", color: COLORS[4]! },
+    ]
+  }
+  if (preset === "multidisciplinary") {
+    return [
+      { id: "tag_multi_arquitetura", name: pt ? "Arquitetura" : "Architecture", color: COLORS[0]! },
+      { id: "tag_multi_interiores", name: pt ? "Interiores" : "Interiors", color: COLORS[6]! },
+      { id: "tag_multi_estrutural", name: pt ? "Estrutural" : "Structural", color: COLORS[0]! },
+      { id: "tag_multi_hidrossanitario", name: pt ? "Hidrossanitário" : "Plumbing", color: COLORS[5]! },
+      { id: "tag_multi_eletrico", name: pt ? "Elétrico / SPDA" : "Electrical / LPS", color: COLORS[2]! },
+      { id: "tag_multi_ppci", name: pt ? "PPCI / Incêndio" : "Fire Protection", color: COLORS[4]! },
+      { id: "tag_multi_hvac", name: "HVAC", color: COLORS[3]! },
+      { id: "tag_multi_fundacoes", name: pt ? "Fundações" : "Foundations", color: COLORS[1]! },
+      { id: "tag_multi_aguardando_cliente", name: pt ? "Aguardando Cliente" : "Waiting Client", color: COLORS[7]! },
+      { id: "tag_multi_orgao", name: pt ? "Órgão / Prefeitura" : "Agency / Permits", color: COLORS[4]! },
+      { id: "tag_multi_clash", name: pt ? "Clash Aberto" : "Open Clash", color: COLORS[4]! },
+      { id: "tag_multi_revisao", name: pt ? "Revisão R01+" : "Revision R01+", color: COLORS[6]! },
+      { id: "tag_multi_urgente", name: pt ? "Urgente" : "Urgent", color: COLORS[4]! },
+    ]
+  }
+  return []
+}
+
+const STAGE_CHECKLISTS: Record<string, { en: readonly string[]; ptBR: readonly string[] }> = {
+  briefing: {
+    ptBR: [
+      "Coletar documentos do terreno/imóvel (matrícula, IPTU, levantamento topográfico)",
+      "Levantar restrições legais (zoneamento, Código de Obras, regras do condomínio)",
+      "Realizar visita técnica e registro fotográfico / levantamento métrico",
+      "Consolidar Programa de Necessidades (PGN) e referências do cliente",
+      "Validar viabilidade, escopo contratual e cronograma de entregas",
+    ],
+    en: [
+      "Collect site documents (deed, tax parcel, topographic survey)",
+      "Review zoning, building code, and HOA/condo restrictions",
+      "Complete site visit, photos, and as-is measurements",
+      "Consolidate program of needs and client references",
+      "Validate feasibility, contract scope, and delivery schedule",
+    ],
+  },
+  "estudo-preliminar": {
+    ptBR: [
+      "Definir partido arquitetônico, implantação, insolação e acessos",
+      "Desenvolver plantas baixas esquemáticas e setorização de ambientes",
+      "Gerar cortes esquemáticos, volumetria 3D e perspectivas conceituais",
+      "Validar estimativa preliminar de área construída e ordem de custo",
+      "Apresentar ao cliente e registrar aprovação formal do EP",
+    ],
+    en: [
+      "Define design concept, site layout, sun/wind orientation, and access",
+      "Draft schematic floor plans and functional zoning",
+      "Produce schematic sections, 3D massing, and concept visuals",
+      "Validate preliminary built area and rough cost estimate",
+      "Present to client and record formal EP sign-off",
+    ],
+  },
+  anteprojeto: {
+    ptBR: [
+      "Consolidar plantas, cortes, fachadas e cobertura com cotas principais",
+      "Definir sistemas construtivos, pés-direitos, esquadrias e acessibilidade (NBR 9050)",
+      "Reservar shafts, prumadas e áreas técnicas junto às engenharias complementares",
+      "Elaborar memorial descritivo preliminar e especificação macro de materiais",
+      "Congelar base do AP e liberar modelos para complementares (Shared)",
+    ],
+    en: [
+      "Consolidate plans, sections, elevations, and roof with main dimensions",
+      "Define structural systems, ceiling heights, openings, and accessibility",
+      "Reserve shafts, risers, and mechanical areas with engineering teams",
+      "Draft preliminary specification sheet and macro material selections",
+      "Freeze AP baseline and share models with engineering (Shared)",
+    ],
+  },
+  "projeto-legal": {
+    ptBR: [
+      "Formatar pranchas no padrão da Prefeitura / Condomínio (NBR 6492:2021)",
+      "Conferir quadro de áreas, taxa de ocupação, aproveitamento e permeabilidade",
+      "Emitir e vincular RRT de projeto legal (CAU)",
+      "Protocolar dossiê e registrar número do protocolo",
+      "Responder exigências (comunique-se) e anexar alvará aprovado",
+    ],
+    en: [
+      "Format permit sheets per city hall / HOA standards",
+      "Verify area schedule, lot coverage, FAR, and permeability",
+      "Issue and attach legal design license / RRT",
+      "Submit permit package and record filing number",
+      "Resolve agency comments and attach approved permit",
+    ],
+  },
+  "projeto-executivo": {
+    ptBR: [
+      "Finalizar plantas de locação, alvenaria, pontos, forro, iluminação e layout",
+      "Detalhar paginação, áreas molhadas (1:20/1:25) e marcenaria/interiores",
+      "Elaborar caderno de esquadrias, cortes construtivos e tabela de acabamentos",
+      "Incorporar ajustes finais de compatibilização com complementares (R01)",
+      "Revisar carimbos, quadro de revisões (NBR 6492:2021) e memorial final",
+    ],
+    en: [
+      "Finalize setting-out, masonry, MEP points, ceiling, lighting, and layout plans",
+      "Detail tile layouts, wet areas (1:20/1:25), and millwork/interiors",
+      "Prepare window/door schedule, construction sections, and finish schedule",
+      "Incorporate final engineering coordination updates (R01)",
+      "Review title blocks, revision table, sheet index, and final specs",
+    ],
+  },
+  entrega: {
+    ptBR: [
+      "Exportar pacote final (PDF + DWG/IFC/modelo nativo) e conferir revisão",
+      "Emitir/arquivar RRT definitiva de projeto executivo",
+      "Coletar aceite formal de entrega com o cliente",
+      "Registrar alterações de obra para compor As Built (NBR 14645)",
+    ],
+    en: [
+      "Export final package (PDF + DWG/IFC/native model) and check revision",
+      "Issue and archive final executive design RRT",
+      "Collect formal client handover sign-off",
+      "Log field changes for As Built documentation",
+    ],
+  },
+  "dados-entrada": {
+    ptBR: [
+      "Confirmar recebimento da base arquitetônica atualizada (revisão e data congeladas)",
+      "Reunir insumos específicos (sondagem SPT, topografia, parecer de concessionária)",
+      "Verificar normas ABNT NBR e instruções técnicas locais aplicáveis",
+      "Definir critérios de projeto, cargas/demandas e escopo no BEP/contrato",
+    ],
+    en: [
+      "Confirm receipt of latest frozen architectural baseline (revision and date)",
+      "Gather technical inputs (soil report, survey, utility letters)",
+      "Verify applicable codes, standards, and local technical instructions",
+      "Define design criteria, loads/demands, and BEP/contract scope",
+    ],
+  },
+  "pre-dimensionamento": {
+    ptBR: [
+      "Estudar concepção técnica (sistemas, reservatórios, quadro geral ou rota de dutos)",
+      "Validar pilares, vigas de transição, shafts, prumadas e áreas técnicas com Arquitetura",
+      "Checar interferências macro (pés-direitos livres, vãos e alturas de forro)",
+      "Registrar aprovação preliminar do partido técnico antes de detalhar",
+    ],
+    en: [
+      "Evaluate technical system options (structure, tanks, main panel, duct routes)",
+      "Validate columns, transfer beams, shafts, risers, and plant rooms with Architecture",
+      "Check macro clearances (headroom, spans, ceiling heights)",
+      "Record preliminary technical concept sign-off before detailing",
+    ],
+  },
+  "modelagem-calculo": {
+    ptBR: [
+      "Modelar elementos paramétricos / lançar geometria no software de cálculo",
+      "Executar verificações normativas de dimensionamento e segurança",
+      "Gerar e revisar memória de cálculo / relatórios técnicos",
+      "Exportar modelo IFC / DWG de trabalho para compatibilização (Shared)",
+    ],
+    en: [
+      "Model parametric elements and geometry in authoring/calculation software",
+      "Run code checks for sizing, serviceability, and safety",
+      "Generate and review calculation reports and backup sheets",
+      "Export working IFC / DWG model for coordination (Shared)",
+    ],
+  },
+  compatibilizacao: {
+    ptBR: [
+      "Executar verificação de interferências (hard clashes e soft clashes de manutenção)",
+      "Analisar relatório de conflitos entre arquitetura e complementares",
+      "Participar da reunião de coordenação e definir responsáveis pelos ajustes",
+      "Atualizar modelo corrigido e confirmar encerramento de colisões críticas",
+    ],
+    en: [
+      "Run clash detection (hard clashes and soft maintenance clearances)",
+      "Review conflict report across architecture and engineering disciplines",
+      "Hold coordination meeting and assign adjustment owners",
+      "Update resolved model and confirm closure of critical clashes",
+    ],
+  },
+  "pranchas-memoriais": {
+    ptBR: [
+      "Gerar pranchas executivas (plantas, cortes, isométricos, detalhes e diagramas)",
+      "Conferir carimbo, escala, legendas e quadro de revisões (NBR 6492:2021)",
+      "Redigir/revisar Memorial Descritivo e especificações técnicas",
+      "Extrair e conferir Lista de Materiais / Quantitativos para orçamento",
+      "Realizar verificação técnica independente (peer review / plotagem)",
+    ],
+    en: [
+      "Generate executive sheets (plans, sections, isometrics, details, schematics)",
+      "Verify title block, scale, legends, and revision table",
+      "Write and review technical specifications and narratives",
+      "Extract and check bill of materials / quantities for costing",
+      "Complete independent peer review and print check",
+    ],
+  },
+  "art-entrega": {
+    ptBR: [
+      "Emitir e quitar ART no CREA vinculada ao escopo e revisão",
+      "Protocolar em órgão ou concessionária, quando aplicável",
+      "Publicar pacote final (PDF assinado + DWG/IFC + Memoriais + ART) e arquivar revisão anterior",
+      "Registrar histórico de revisão (R00 → R01…) e motivo da emissão",
+    ],
+    en: [
+      "Issue and pay engineering liability certificate (ART) tied to revision",
+      "File with authority or utility provider if applicable",
+      "Publish final package (signed PDF + DWG/IFC + specs + ART) and archive prior revision",
+      "Log revision history (R00 → R01…) and reason for issue",
+    ],
+  },
+  "estudo-concepcao": {
+    ptBR: [
+      "Alinhar partido arquitetônico e pré-dimensionamento macro das disciplinas",
+      "Validar implantação, acessos, vãos principais e reservas de áreas técnicas",
+      "Consolidar estimativa inicial de área, escopo e viabilidade de custo",
+      "Aprovar concepção com cliente antes de iniciar anteprojeto/modelagem",
+    ],
+    en: [
+      "Align architectural concept with macro engineering sizing",
+      "Validate site layout, access, primary spans, and technical zones",
+      "Consolidate preliminary area, scope, and cost feasibility",
+      "Approve concept with client before starting design dev. and modeling",
+    ],
+  },
+  "anteprojeto-modelagem": {
+    ptBR: [
+      "Consolidar anteprojeto arquitetônico (AP) com cotas e sistemas definidos",
+      "Avançar modelagem e dimensionamento das disciplinas complementares",
+      "Compartilhar modelos atualizados (IFC/DWG) no ambiente comum (Shared)",
+      "Preparar pacote de entrada para rodada de compatibilização BIM",
+    ],
+    en: [
+      "Consolidate architectural design development (AP) with dimensions and systems",
+      "Advance engineering modeling and calculation for all disciplines",
+      "Share updated models (IFC/DWG) in the common environment (Shared)",
+      "Prepare baseline package for BIM coordination review",
+    ],
+  },
+  "legal-executivo": {
+    ptBR: [
+      "Formatar e protocolar pranchas legais (Prefeitura / Condomínio / Bombeiros)",
+      "Detalhar projeto executivo arquitetônico e pranchas das complementares",
+      "Revisar memoriais descritivos, especificações e quantitativos",
+      "Conferir carimbos e quadro de revisões (NBR 6492:2021) em todas as disciplinas",
+      "Confirmar resolução de exigências de órgãos e pendências de obra",
+    ],
+    en: [
+      "Format and submit permit sheets (city hall / HOA / fire department)",
+      "Detail executive architectural and engineering sheets",
+      "Review technical specifications and bills of quantities",
+      "Check title blocks and revision tables across all disciplines",
+      "Verify agency comments and field RFIs are closed",
+    ],
+  },
+  "entrega-revisao": {
+    ptBR: [
+      "Emitir/vincular RRT e ART definitivas de todas as disciplinas aplicáveis",
+      "Publicar pacote final coordenado (PDF + DWG/IFC + Memoriais) e arquivar revisão anterior",
+      "Registrar revisão oficial (R00/R01…) e ata de aceite de entrega",
+      "Controlar eventuais alterações de campo para As Built",
+    ],
+    en: [
+      "Issue and link final RRT/ART certificates across applicable disciplines",
+      "Publish coordinated final package (PDF + DWG/IFC + specs) and archive prior revision",
+      "Record official revision (R00/R01…) and handover sign-off",
+      "Track field changes for As Built documentation",
+    ],
+  },
+}
+
+const DEFAULT_STAGE_CHECKLIST = {
+  ptBR: [
+    "Confirmar base de referência vigente e escopo do cartão",
+    "Executar entrega técnica atendendo às normas aplicáveis",
+    "Revisar interferências e alinhar pendências com outras disciplinas",
+    "Conferir pranchas, memorial e quadro de revisões (R00/R01)",
+    "Vincular RRT/ART (quando aplicável) e arquivar versão anterior",
+  ],
+  en: [
+    "Confirm current reference baseline and card scope",
+    "Complete technical deliverable per applicable standards",
+    "Review clashes and align open items with other disciplines",
+    "Verify sheets, specifications, and revision table (R00/R01)",
+    "Attach RRT/ART (if applicable) and archive previous revision",
+  ],
+} as const
+
+export function stageChecklistTemplate(categoryID: string, locale: Locale = "en"): TodoItem[] {
+  const entry = STAGE_CHECKLISTS[categoryID] ?? DEFAULT_STAGE_CHECKLIST
+  const lines = locale === "pt-BR" ? entry.ptBR : entry.en
+  return lines.map((content) => ({ content, status: "pending", completed: false }))
+}
+
+export function mergeChecklistItems(
+  existing: readonly TodoItem[] | undefined,
+  template: readonly TodoItem[],
+): { items: TodoItem[]; added: number } {
+  const items: TodoItem[] = (existing ?? []).map((item) => ({ ...item }))
+  const seen = new Set(items.map((item) => item.content.trim().toLowerCase()))
+  let added = 0
+  for (const candidate of template) {
+    const content = candidate.content.trim()
+    if (!content) continue
+    const key = content.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    items.push({
+      content,
+      status: candidate.status ?? "pending",
+      completed: candidate.completed === true || candidate.status === "completed",
+    })
+    added += 1
+  }
+  return { items, added }
+}
+
+/** Replaces a project's columns with a preset and merges preset tags without removing existing user tags. */
 export function applyBoardPreset(
   board: Board,
   projectID: string,
@@ -230,10 +673,29 @@ export function applyBoardPreset(
   for (const category of next) {
     tasks = renumberGroup(tasks, projectID, category.id)
   }
-  return {
+  let result: Board = {
     ...writeCategories(board, projectID, next),
     tasks,
   }
+  const incomingTags = presetTags(preset, locale)
+  if (incomingTags.length > 0) {
+    const currentTags = [...tagsOf(result, projectID)]
+    const seenIDs = new Set(currentTags.map((tag) => tag.id))
+    const seenNames = new Set(currentTags.map((tag) => tag.name.trim().toLowerCase()))
+    let changed = false
+    for (const tag of incomingTags) {
+      const nameKey = tag.name.trim().toLowerCase()
+      if (seenIDs.has(tag.id) || seenNames.has(nameKey)) continue
+      seenIDs.add(tag.id)
+      seenNames.add(nameKey)
+      currentTags.push({ ...tag })
+      changed = true
+    }
+    if (changed) {
+      result = writeTags(result, projectID, currentTags)
+    }
+  }
+  return result
 }
 
 function normalizeManualTodos(value: unknown): TodoItem[] | undefined {
@@ -381,6 +843,8 @@ export type CreateTaskInput = {
   model?: string
   prompt?: string
   externalUrl?: string
+  revision?: string
+  dueDate?: string
   manualTodos?: readonly TodoItem[]
   notes?: string
   tagIDs?: string[]
@@ -414,7 +878,7 @@ export function createTask(board: Board, input: CreateTaskInput): Board {
     baseBranch: input.baseBranch?.trim() || undefined,
     worktreePath: input.worktreePath,
     worktreeMode: normalizeWorktreeMode(input.worktreeMode),
-    directory: input.directory,
+    directory: input.directory?.trim() || undefined,
     categoryID: category.id,
     position,
     tagIDs: tagIDs.length ? tagIDs : undefined,
@@ -423,6 +887,8 @@ export function createTask(board: Board, input: CreateTaskInput): Board {
     model: input.model?.trim() || undefined,
     prompt: input.prompt?.trim() || undefined,
     externalUrl: input.externalUrl?.trim() || undefined,
+    revision: normalizeRevision(input.revision),
+    dueDate: normalizeDueDate(input.dueDate),
     manualTodos,
     notes: input.notes?.trim() || undefined,
     createdAt: now,
@@ -453,10 +919,13 @@ export type UpdateTaskPatch = {
   notes?: string
   categoryID?: string
   tagIDs?: string[]
+  directory?: string
   harness?: string
   model?: string
   prompt?: string
   externalUrl?: string
+  revision?: string
+  dueDate?: string
   manualTodos?: readonly TodoItem[]
 }
 
@@ -482,10 +951,13 @@ export function updateTask(board: Board, taskID: string, patch: UpdateTaskPatch,
             ...item,
             title: patch.title?.trim() || item.title,
             notes: patch.notes === undefined ? item.notes : patch.notes.trim() || undefined,
+            directory: patch.directory === undefined ? item.directory : patch.directory.trim() || undefined,
             harness: patch.harness === undefined ? item.harness : patch.harness.trim() || undefined,
             model: patch.model === undefined ? item.model : patch.model.trim() || undefined,
             prompt: patch.prompt === undefined ? item.prompt : patch.prompt.trim() || undefined,
             externalUrl: patch.externalUrl === undefined ? item.externalUrl : patch.externalUrl.trim() || undefined,
+            revision: patch.revision === undefined ? item.revision : normalizeRevision(patch.revision),
+            dueDate: patch.dueDate === undefined ? item.dueDate : normalizeDueDate(patch.dueDate),
             manualTodos: patch.manualTodos === undefined ? item.manualTodos : normalizeManualTodos(patch.manualTodos),
             tagIDs: patch.tagIDs === undefined ? item.tagIDs : tagIDs?.length ? tagIDs : undefined,
             updatedAt: now,
@@ -881,7 +1353,7 @@ export function normalizeBoard(input: Partial<Board> | undefined): Board {
       baseBranch: typeof raw.baseBranch === "string" ? raw.baseBranch : undefined,
       worktreePath: typeof raw.worktreePath === "string" ? raw.worktreePath : undefined,
       worktreeMode: normalizeWorktreeMode(raw.worktreeMode),
-      directory: typeof raw.directory === "string" && raw.directory ? raw.directory : undefined,
+      directory: typeof raw.directory === "string" && raw.directory.trim() ? raw.directory.trim() : undefined,
       categoryID,
       position: typeof raw.position === "number" && Number.isFinite(raw.position) ? raw.position : 0,
       tagIDs: tagIDs.length ? tagIDs : undefined,
@@ -890,6 +1362,8 @@ export function normalizeBoard(input: Partial<Board> | undefined): Board {
       model: typeof raw.model === "string" && raw.model.trim() ? raw.model.trim() : undefined,
       prompt: typeof raw.prompt === "string" && raw.prompt.trim() ? raw.prompt.trim() : undefined,
       externalUrl: typeof raw.externalUrl === "string" && raw.externalUrl.trim() ? raw.externalUrl.trim() : undefined,
+      revision: normalizeRevision(raw.revision),
+      dueDate: normalizeDueDate(raw.dueDate),
       manualTodos: normalizeManualTodos(raw.manualTodos),
       notes: typeof raw.notes === "string" ? raw.notes : undefined,
       createdAt,
