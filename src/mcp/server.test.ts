@@ -7,7 +7,7 @@ import { promisify } from "node:util"
 import { afterEach, describe, expect, it } from "vitest"
 import { startKanbanServer, type KanbanServer } from "../server/http.ts"
 import { isGitRepo } from "../server/git.ts"
-import { runMcpStdio } from "./server.ts"
+import { KanbanMcpHandler, runMcpStdio } from "./server.ts"
 
 const execFileAsync = promisify(execFile)
 const tempDirs: string[] = []
@@ -141,5 +141,52 @@ describe("MCP stdio server", () => {
 
     input.end()
     await done
+  })
+
+  it("creates empty-branch tasks and skips git changes in simple mode", async () => {
+    const configDir = await makeTempDir("ka-mcp-simple-cfg-")
+    const dataDir = await makeTempDir("ka-mcp-simple-data-")
+    const repo = await makeTempDir("ka-mcp-simple-repo-")
+    // Even inside a dirty git repo, simple mode must skip getVcsChanges and omit auto-generated branch
+    await execFileAsync("git", ["init", "-b", "main"], { cwd: repo })
+    await execFileAsync("git", ["config", "user.email", "t@example.com"], { cwd: repo })
+    await execFileAsync("git", ["config", "user.name", "Test"], { cwd: repo })
+    await writeFile(join(repo, "README.md"), "hello\n", "utf8")
+    await execFileAsync("git", ["add", "README.md"], { cwd: repo })
+    await execFileAsync("git", ["commit", "-m", "init"], { cwd: repo })
+    await writeFile(join(repo, "README.md"), "dirty change\n", "utf8")
+
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: true })
+    servers.push(server)
+    const { project } = await server.registry.addProject(repo, { kanbanMode: "simple", checkGit: isGitRepo })
+
+    const handler = new KanbanMcpHandler({ configDir, dataDir })
+    const created = (await handler.callTool("create_task", {
+      projectId: project.id,
+      title: "Revise floor plan",
+    })) as { task: { id: string; branch: string; title: string } }
+    expect(created.task.title).toBe("Revise floor plan")
+    expect(created.task.branch).toBe("")
+
+    const detail = (await handler.callTool("get_task", {
+      projectId: project.id,
+      taskId: created.task.id,
+    })) as { task: { branch: string }; changes: unknown }
+    expect(detail.task.branch).toBe("")
+    expect(detail.changes).toBeNull()
+
+    // Switching to full mode restores auto-generated branch and git changes
+    await server.registry.updateProject(project.id, { kanbanMode: "full" })
+    const fullCreated = (await handler.callTool("create_task", {
+      projectId: project.id,
+      title: "Full mode task",
+    })) as { task: { id: string; branch: string } }
+    expect(fullCreated.task.branch).toMatch(/^feature\//)
+
+    const fullDetail = (await handler.callTool("get_task", {
+      projectId: project.id,
+      taskId: fullCreated.task.id,
+    })) as { changes: { files: unknown[] } | null }
+    expect(fullDetail.changes).not.toBeNull()
   })
 })

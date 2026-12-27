@@ -3,10 +3,25 @@ import { readFile, stat } from "node:fs/promises"
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import { extname, join, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
-import { defaultBoard, hasManagedWorktree, isBoardLike, normalizeBoard } from "../shared/board.ts"
-import { projectKey, scopeBoardToProject } from "../shared/boards.ts"
-import type { AgentEventInput, Board, RegisteredProject, WorktreeMode } from "../shared/types.ts"
-import { MAX_BOARD_BYTES, readBoardFile, writeBoardFile } from "./board-file.ts"
+import {
+  defaultBoard,
+  hasManagedWorktree,
+  isBoardLike,
+  normalizeBoard,
+  normalizeBoardPreset,
+  normalizeKanbanMode,
+  presetCategories,
+} from "../shared/board.ts"
+import { resolveLocale } from "../shared/i18n.ts"
+import type {
+  AgentEventInput,
+  Board,
+  BoardPreset,
+  KanbanMode,
+  RegisteredProject,
+  WorktreeMode,
+} from "../shared/types.ts"
+import { BOARD_FILE, MAX_BOARD_BYTES, readBoardFile, scopeProjectBoard, writeBoardFile } from "./board-file.ts"
 import { createWorktree, getVcsChanges, GitError, isGitRepo, listBranches, removeWorktree } from "./git.ts"
 import { LiveAggregator } from "./live.ts"
 import { ProjectRegistry } from "./registry.ts"
@@ -154,7 +169,7 @@ async function loadProjectBoard(project: RegisteredProject): Promise<{
       code: "invalid",
     }
   }
-  const normalized = scopeBoardToProject(normalizeBoard(parsed), projectKey(project.root, project.id), project.id)
+  const normalized = scopeProjectBoard(parsed, project)
   return { board: normalized, etag: boardEtag(normalized), exists: true }
 }
 
@@ -299,15 +314,48 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
     }
 
     if (method === "POST" && path === "/api/projects") {
-      const body = await readJsonBody<{ path?: string; name?: string }>(req)
+      const body = await readJsonBody<{ path?: string; name?: string; kanbanMode?: unknown; preset?: unknown }>(req)
       if (!body.path || typeof body.path !== "string") {
         sendJson(res, 400, { error: "Project directory path is required." })
         return
       }
+      let kanbanMode: KanbanMode | undefined
+      if (body.kanbanMode !== undefined && body.kanbanMode !== null && body.kanbanMode !== "") {
+        kanbanMode = normalizeKanbanMode(body.kanbanMode)
+        if (!kanbanMode) {
+          sendJson(res, 400, { error: "kanbanMode must be 'full' or 'simple'." })
+          return
+        }
+      }
+      let preset: BoardPreset | undefined
+      if (body.preset !== undefined && body.preset !== null && body.preset !== "") {
+        preset = normalizeBoardPreset(body.preset)
+        if (!preset) {
+          sendJson(res, 400, { error: "preset must be 'default' or 'engineering'." })
+          return
+        }
+      }
       const added = await registry.addProject(body.path, {
         name: typeof body.name === "string" ? body.name : undefined,
+        kanbanMode,
         checkGit: isGitRepo,
       })
+      if (preset && !existsSync(join(added.project.root, BOARD_FILE))) {
+        const locale = resolveLocale(registry.getPrefs().locale)
+        const initialBoard: Board = {
+          ...defaultBoard(),
+          mode: added.project.kanbanMode,
+          categories: presetCategories(preset, locale),
+        }
+        const json = JSON.stringify(initialBoard, null, 2) + "\n"
+        const written = await writeBoardFile(added.project.root, json, "board")
+        if (!written.ok) {
+          sendJson(res, 500, { error: written.message, code: written.code })
+          return
+        }
+        watcher.markWritten(added.project.id, json, boardEtag(initialBoard))
+        added.project.hasBoardFile = true
+      }
       watcher.sync(registry.listProjects())
       broadcast("projects.changed", { projects: registry.listProjects() })
       sendJson(res, added.created ? 201 : 200, added)
@@ -334,6 +382,34 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
       const project = registry.getProject(projectID)
       if (!project) {
         sendJson(res, 404, { error: "Project is not registered." })
+        return
+      }
+
+      if (method === "PATCH" && sub === "") {
+        const body = await readJsonBody<{ name?: unknown; kanbanMode?: unknown }>(req)
+        const patch: { name?: string; kanbanMode?: KanbanMode } = {}
+        if (body.name !== undefined) {
+          if (typeof body.name !== "string") {
+            sendJson(res, 400, { error: "name must be a string." })
+            return
+          }
+          patch.name = body.name
+        }
+        if (body.kanbanMode !== undefined) {
+          const mode = normalizeKanbanMode(body.kanbanMode)
+          if (!mode) {
+            sendJson(res, 400, { error: "kanbanMode must be 'full' or 'simple'." })
+            return
+          }
+          patch.kanbanMode = mode
+        }
+        const updated = await registry.updateProject(projectID, patch)
+        if (!updated) {
+          sendJson(res, 404, { error: "Project not found." })
+          return
+        }
+        broadcast("projects.changed", { projects: registry.listProjects() })
+        sendJson(res, 200, { project: updated })
         return
       }
 
@@ -374,7 +450,7 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
           }
         }
 
-        const normalized = scopeBoardToProject(normalizeBoard(candidate), projectKey(project.root, project.id), project.id)
+        const normalized = scopeProjectBoard(candidate, project)
         const json = JSON.stringify(normalized, null, 2) + "\n"
         const written = await writeBoardFile(project.root, json, "board")
         if (!written.ok) {

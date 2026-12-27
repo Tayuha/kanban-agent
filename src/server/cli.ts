@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 import { execFile } from "node:child_process"
-import { resolve } from "node:path"
+import { existsSync } from "node:fs"
+import { join, resolve } from "node:path"
 import { runMcpStdio, KanbanMcpHandler } from "../mcp/server.ts"
+import { defaultBoard, normalizeBoardPreset, normalizeKanbanMode, presetCategories } from "../shared/board.ts"
+import { resolveLocale } from "../shared/i18n.ts"
+import { BOARD_FILE, writeBoardFile } from "./board-file.ts"
 import { isGitRepo } from "./git.ts"
 import { startKanbanServer } from "./http.ts"
 import { ProjectRegistry, resolveConfigDir } from "./registry.ts"
 import { readServerInfo } from "./security.ts"
-import type { AgentEventInput } from "../shared/types.ts"
+import type { AgentEventInput, Board, BoardPreset, KanbanMode } from "../shared/types.ts"
 
 function parseArgs(argv: string[]): { positionals: string[]; flags: Map<string, string | true> } {
   const positionals: string[] = []
@@ -57,7 +61,7 @@ Usage:
   kanban-agent report --status <running|idle|none> [--task <id>] [--cwd <dir>] [--project <id>]
                       [--harness <name>] [--session <id>] [--title <str>] [--cost <num>] [--todos-json <json>]
   kanban-agent projects list
-  kanban-agent projects add <dir> [--name <name>]
+  kanban-agent projects add <dir> [--name <name>] [--mode <full|simple>] [--preset <default|engineering>]
   kanban-agent projects remove <id>
   kanban-agent tasks list --project <id> [--column <id>] [--query <text>]
   kanban-agent tasks create --project <id> --title <title> [--branch <name>] [--worktree] [--detached] [--prompt <text>] [--harness <name>]
@@ -151,8 +155,41 @@ async function cmdProjects(sub: string | undefined, rest: string[], flags: Map<s
   }
   if (sub === "add") {
     const dir = rest[0]
-    if (!dir) throw new Error("Usage: kanban-agent projects add <dir> [--name <name>]")
-    const added = await registry.addProject(dir, { name: flagString(flags, "name"), checkGit: isGitRepo })
+    if (!dir) {
+      throw new Error("Usage: kanban-agent projects add <dir> [--name <name>] [--mode <full|simple>] [--preset <default|engineering>]")
+    }
+    const modeRaw = flagString(flags, "mode")
+    let kanbanMode: KanbanMode | undefined
+    if (modeRaw !== undefined) {
+      kanbanMode = normalizeKanbanMode(modeRaw)
+      if (!kanbanMode) throw new Error("--mode must be 'full' or 'simple'.")
+    }
+    const presetRaw = flagString(flags, "preset")
+    let preset: BoardPreset | undefined
+    if (presetRaw !== undefined) {
+      preset = normalizeBoardPreset(presetRaw)
+      if (!preset) throw new Error("--preset must be 'default' or 'engineering'.")
+    }
+    const added = await registry.addProject(dir, {
+      name: flagString(flags, "name"),
+      kanbanMode,
+      checkGit: isGitRepo,
+    })
+    if (preset && !existsSync(join(added.project.root, BOARD_FILE))) {
+      const locale = resolveLocale(registry.getPrefs().locale)
+      const initialBoard: Board = {
+        ...defaultBoard(),
+        mode: added.project.kanbanMode,
+        categories: presetCategories(preset, locale),
+      }
+      const written = await writeBoardFile(
+        added.project.root,
+        JSON.stringify(initialBoard, null, 2) + "\n",
+        "board",
+      )
+      if (!written.ok) throw new Error(written.message)
+      added.project.hasBoardFile = true
+    }
     console.log(JSON.stringify(added, null, 2))
     return
   }

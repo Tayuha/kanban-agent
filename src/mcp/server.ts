@@ -5,15 +5,14 @@ import {
   categories,
   createTask,
   defaultBoard,
+  effectiveKanbanMode,
   generateBranch,
   isBoardLike,
   moveTask,
   newID,
-  normalizeBoard,
   restoreTask,
   updateTask,
 } from "../shared/board.ts"
-import { projectKey, scopeBoardToProject } from "../shared/boards.ts"
 import { matchesQuery, matchesTags } from "../shared/select.ts"
 import type {
   AgentEventInput,
@@ -23,7 +22,7 @@ import type {
   TodoItem,
   WorktreeMode,
 } from "../shared/types.ts"
-import { readBoardFile, writeBoardFile } from "../server/board-file.ts"
+import { readBoardFile, scopeProjectBoard, writeBoardFile } from "../server/board-file.ts"
 import { createWorktree, getVcsChanges, isGitRepo } from "../server/git.ts"
 import { ProjectRegistry, resolveConfigDir, resolveDataDir } from "../server/registry.ts"
 import { readServerInfo, type ServerRuntimeInfo } from "../server/security.ts"
@@ -90,7 +89,7 @@ export const MCP_TOOLS = [
       properties: {
         projectId: { type: "string" },
         title: { type: "string" },
-        branch: { type: "string", description: "Optional branch name; auto-generated if omitted." },
+        branch: { type: "string", description: "Optional branch name; auto-generated in full mode or left empty in simple mode." },
         baseBranch: { type: "string", description: "Optional base git ref." },
         categoryId: { type: "string", description: "Optional column ID; defaults to first column." },
         notes: { type: "string" },
@@ -265,7 +264,7 @@ export class KanbanMcpHandler {
     if (!file.ok) return { board: defaultBoard() }
     const parsed: unknown = JSON.parse(file.json)
     if (!isBoardLike(parsed)) return { board: defaultBoard() }
-    return { board: scopeBoardToProject(normalizeBoard(parsed), projectKey(project.root, project.id), project.id) }
+    return { board: scopeProjectBoard(parsed, project) }
   }
 
   private async saveBoard(project: RegisteredProject, board: Board, etag?: string): Promise<Board> {
@@ -280,7 +279,7 @@ export class KanbanMcpHandler {
     if (remote.ok) return remote.data.board
     if (!remote.offline) throw new Error(remote.error)
 
-    const normalized = scopeBoardToProject(normalizeBoard(board), projectKey(project.root, project.id), project.id)
+    const normalized = scopeProjectBoard(board, project)
     const written = await writeBoardFile(project.root, JSON.stringify(normalized, null, 2) + "\n", "board")
     if (!written.ok) throw new Error(written.message)
     return normalized
@@ -334,7 +333,10 @@ export class KanbanMcpHandler {
           "GET",
           `/api/live?projectId=${encodeURIComponent(project.id)}`,
         )
-        const changes = await getVcsChanges(task.directory ?? task.worktreePath ?? project.root).catch(() => undefined)
+        const changes =
+          effectiveKanbanMode(board, project) === "simple"
+            ? undefined
+            : await getVcsChanges(task.directory ?? task.worktreePath ?? project.root).catch(() => undefined)
         return {
           task,
           live: liveRes.ok ? (liveRes.data.tasks[task.id] ?? null) : null,
@@ -347,9 +349,12 @@ export class KanbanMcpHandler {
         const title = typeof args.title === "string" ? args.title.trim() : ""
         if (!title) throw new Error("title is required.")
         const { board, etag } = await this.getBoard(project)
-        const branch = typeof args.branch === "string" && args.branch.trim() ? args.branch.trim() : generateBranch()
-        const baseBranch = typeof args.baseBranch === "string" ? args.baseBranch.trim() || undefined : undefined
+        const mode = effectiveKanbanMode(board, project)
         const makeWorktree = Boolean(args.makeWorktree)
+        const rawBranch = typeof args.branch === "string" ? args.branch.trim() : ""
+        const isSimpleNoBranch = mode === "simple" && !rawBranch && !makeWorktree
+        const branch = isSimpleNoBranch ? "" : rawBranch || generateBranch()
+        const baseBranch = typeof args.baseBranch === "string" ? args.baseBranch.trim() || undefined : undefined
         const worktreeMode: WorktreeMode = args.worktreeMode === "detached" ? "detached" : "branch"
 
         let worktreePath: string | undefined
@@ -389,6 +394,7 @@ export class KanbanMcpHandler {
           id,
           title,
           branch,
+          allowEmptyBranch: isSimpleNoBranch,
           baseBranch,
           projectID: project.id,
           projectRoot: project.root,

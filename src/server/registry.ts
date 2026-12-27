@@ -3,7 +3,7 @@ import { existsSync } from "node:fs"
 import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
-import { DEFAULT_COMMAND_TEMPLATE, DEFAULT_PREFS } from "../shared/board.ts"
+import { DEFAULT_COMMAND_TEMPLATE, DEFAULT_PREFS, normalizeKanbanMode } from "../shared/board.ts"
 import { baseName } from "../shared/projects.ts"
 import { normalizePath } from "../shared/status.ts"
 import type {
@@ -12,6 +12,8 @@ import type {
   Density,
   HandoffAction,
   HandoffEditor,
+  KanbanMode,
+  LocalePref,
   Prefs,
   RegisteredProject,
   ThemeMode,
@@ -54,6 +56,7 @@ const VALID_VIEWS = new Set<BoardView>(["board", "detail", "archive", "help"])
 const VALID_ALIGNMENTS = new Set<Alignment>(["fit", "scroll"])
 const VALID_DENSITIES = new Set<Density>(["comfortable", "compact"])
 const VALID_THEMES = new Set<ThemeMode>(["system", "light", "dark"])
+const VALID_LOCALES = new Set<LocalePref>(["auto", "en", "pt-BR"])
 const VALID_WORKTREE_MODES = new Set<WorktreeMode>(["branch", "detached"])
 const VALID_EDITORS = new Set<HandoffEditor>(["vscode", "cursor", "zed", "custom"])
 const VALID_HANDOFF_ACTIONS = new Set<HandoffAction>(["editor", "copy-command", "copy-prompt", "url"])
@@ -75,6 +78,10 @@ export function sanitizePrefs(raw: unknown, base: Prefs = DEFAULT_PREFS): Prefs 
   const theme = typeof input.theme === "string" && VALID_THEMES.has(input.theme as ThemeMode)
     ? (input.theme as ThemeMode)
     : base.theme
+  const locale = typeof input.locale === "string" && VALID_LOCALES.has(input.locale as LocalePref)
+    ? (input.locale as LocalePref)
+    : base.locale
+  const defaultKanbanMode = normalizeKanbanMode(input.defaultKanbanMode) ?? base.defaultKanbanMode
   const notify = typeof input.notify === "boolean" ? input.notify : base.notify
   const defaultCategoryID =
     input.defaultCategoryID === null || input.defaultCategoryID === ""
@@ -131,6 +138,8 @@ export function sanitizePrefs(raw: unknown, base: Prefs = DEFAULT_PREFS): Prefs 
     columnWidth,
     density,
     theme,
+    locale,
+    defaultKanbanMode,
     notify,
     ...(defaultCategoryID ? { defaultCategoryID } : {}),
     initialPrompt,
@@ -189,6 +198,7 @@ export class ProjectRegistry {
           root: item.root,
           isGitRepo: Boolean(item.isGitRepo),
           hasBoardFile: existsSync(join(item.root, BOARD_FILE)),
+          kanbanMode: normalizeKanbanMode(item.kanbanMode),
           defaultWorktreeMode:
             item.defaultWorktreeMode === "branch" || item.defaultWorktreeMode === "detached"
               ? item.defaultWorktreeMode
@@ -237,7 +247,7 @@ export class ProjectRegistry {
 
   async addProject(
     dirPath: string,
-    options: { name?: string; checkGit?: (root: string) => Promise<boolean> } = {},
+    options: { name?: string; kanbanMode?: KanbanMode; checkGit?: (root: string) => Promise<boolean> } = {},
   ): Promise<{ project: RegisteredProject; created: boolean }> {
     const trimmed = dirPath.trim()
     if (!trimmed) throw new Error("Project directory path is required.")
@@ -256,6 +266,7 @@ export class ProjectRegistry {
     const existing = this.config.projects.find((item) => normalizePath(item.root) === normalized)
     const isGitRepo = options.checkGit ? await options.checkGit(canonical) : existsSync(join(canonical, ".git"))
 
+    const requestedMode = normalizeKanbanMode(options.kanbanMode)
     if (existing) {
       const updated: RegisteredProject = {
         ...existing,
@@ -263,6 +274,7 @@ export class ProjectRegistry {
         name: options.name?.trim() || existing.name,
         isGitRepo,
         hasBoardFile: existsSync(join(canonical, BOARD_FILE)),
+        kanbanMode: requestedMode ?? existing.kanbanMode,
       }
       this.config.projects = this.config.projects
         .map((item) => (item.id === existing.id ? updated : item))
@@ -277,11 +289,33 @@ export class ProjectRegistry {
       root: canonical,
       isGitRepo,
       hasBoardFile: existsSync(join(canonical, BOARD_FILE)),
+      kanbanMode: requestedMode ?? (isGitRepo ? "full" : "simple"),
       addedAt: Date.now(),
     }
     this.config.projects = [...this.config.projects, project].sort((a, b) => a.name.localeCompare(b.name))
     await this.save()
     return { project, created: true }
+  }
+
+  async updateProject(
+    id: string,
+    patch: { name?: string; kanbanMode?: KanbanMode },
+  ): Promise<RegisteredProject | undefined> {
+    const existing = this.config.projects.find((item) => item.id === id)
+    if (!existing) return undefined
+    const nextName = typeof patch.name === "string" && patch.name.trim() ? patch.name.trim() : existing.name
+    const nextMode = normalizeKanbanMode(patch.kanbanMode) ?? existing.kanbanMode
+    const updated: RegisteredProject = {
+      ...existing,
+      name: nextName,
+      hasBoardFile: existsSync(join(existing.root, BOARD_FILE)),
+      ...(nextMode ? { kanbanMode: nextMode } : {}),
+    }
+    this.config.projects = this.config.projects
+      .map((item) => (item.id === id ? updated : item))
+      .sort((a, b) => a.name.localeCompare(b.name))
+    await this.save()
+    return updated
   }
 
   async removeProject(id: string): Promise<boolean> {

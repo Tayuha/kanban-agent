@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto"
 import { watch, type FSWatcher } from "node:fs"
-import { boardKey, isBoardLike, normalizeBoard } from "../shared/board.ts"
-import { projectKey, scopeBoardToProject } from "../shared/boards.ts"
+import { boardKey, isBoardLike } from "../shared/board.ts"
 import type { Board, RegisteredProject } from "../shared/types.ts"
-import { BOARD_FILE, readBoardFile } from "./board-file.ts"
+import { BOARD_FILE, readBoardFile, scopeProjectBoard } from "./board-file.ts"
 
 export function boardEtag(board: Board): string {
   return createHash("sha256").update(boardKey(board)).digest("hex").slice(0, 16)
@@ -93,7 +92,7 @@ export class BoardWatcher {
       return
     }
     if (!isBoardLike(parsed)) return
-    const normalized = scopeBoardToProject(normalizeBoard(parsed), projectKey(project.root, project.id), project.id)
+    const normalized = scopeProjectBoard(parsed, project)
     const etag = boardEtag(normalized)
     if (etag === this.lastEmittedEtag.get(project.id)) return
 

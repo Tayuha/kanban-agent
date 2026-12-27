@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -218,5 +218,197 @@ describe("HTTP + SSE server", () => {
     expect(liveData.tasks.task_http_1?.cost).toBe(0.25)
 
     sseAbort.abort()
+  })
+
+  it("persists defaultKanbanMode and locale prefs via PUT /api/prefs", async () => {
+    const configDir = await makeTempDir("ka-cfg-")
+    const dataDir = await makeTempDir("ka-data-")
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
+    servers.push(server)
+    const authHeaders = {
+      Authorization: `Bearer ${server.token}`,
+      "Content-Type": "application/json",
+    }
+
+    const putRes = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ defaultKanbanMode: "simple", locale: "pt-BR" }),
+    })
+    expect(putRes.status).toBe(200)
+    const updated = (await putRes.json()) as { defaultKanbanMode: string; locale: string }
+    expect(updated.defaultKanbanMode).toBe("simple")
+    expect(updated.locale).toBe("pt-BR")
+
+    // Invalid values fall back to persisted valid values
+    const badRes = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ defaultKanbanMode: "invalid", locale: "xx-YY" }),
+    })
+    expect(badRes.status).toBe(200)
+    const afterBad = (await badRes.json()) as { defaultKanbanMode: string; locale: string }
+    expect(afterBad.defaultKanbanMode).toBe("simple")
+    expect(afterBad.locale).toBe("pt-BR")
+
+    const getRes = await fetch(`${server.url}/api/prefs`, { headers: authHeaders })
+    const fetched = (await getRes.json()) as { defaultKanbanMode: string; locale: string }
+    expect(fetched.defaultKanbanMode).toBe("simple")
+    expect(fetched.locale).toBe("pt-BR")
+  })
+
+  it("initializes engineering preset on POST /api/projects without overwriting existing boards", async () => {
+    const configDir = await makeTempDir("ka-cfg-")
+    const dataDir = await makeTempDir("ka-data-")
+    const folder = await makeTempDir("ka-eng-")
+    const existingDir = await makeTempDir("ka-existing-")
+    const existingBoard = {
+      ...defaultBoard(),
+      categories: [{ id: "custom-col", name: "Custom", color: "#5b8def", position: 0 }],
+      tasks: [],
+    }
+    await writeFile(join(existingDir, "kanban-board.json"), JSON.stringify(existingBoard, null, 2) + "\n", "utf8")
+
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
+    servers.push(server)
+    const authHeaders = {
+      Authorization: `Bearer ${server.token}`,
+      "Content-Type": "application/json",
+    }
+
+    // Set PT-BR locale so preset names are localized
+    await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ locale: "pt-BR" }),
+    })
+
+    // Reject invalid kanbanMode / preset
+    const badMode = await fetch(`${server.url}/api/projects`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: folder, kanbanMode: "turbo" }),
+    })
+    expect(badMode.status).toBe(400)
+
+    const badPreset = await fetch(`${server.url}/api/projects`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: folder, kanbanMode: "simple", preset: "unknown" }),
+    })
+    expect(badPreset.status).toBe(400)
+
+    // Valid simple + engineering preset initializes kanban-board.json
+    const addRes = await fetch(`${server.url}/api/projects`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: folder, name: "Casa Verde", kanbanMode: "simple", preset: "engineering" }),
+    })
+    expect(addRes.status).toBe(201)
+    const added = (await addRes.json()) as {
+      project: { id: string; root: string; kanbanMode: string; hasBoardFile: boolean }
+    }
+    expect(added.project.kanbanMode).toBe("simple")
+    expect(added.project.hasBoardFile).toBe(true)
+
+    const boardRes = await fetch(`${server.url}/api/projects/${added.project.id}/board`, { headers: authHeaders })
+    expect(boardRes.status).toBe(200)
+    const loaded = (await boardRes.json()) as {
+      board: { mode?: string; categories: { id: string; name: string }[] }
+      exists: boolean
+    }
+    expect(loaded.exists).toBe(true)
+    expect(loaded.board.mode).toBe("simple")
+    expect(loaded.board.categories.map((c) => c.id)).toEqual([
+      "briefing",
+      "estudo-preliminar",
+      "anteprojeto",
+      "projeto-executivo",
+      "entrega",
+    ])
+    expect(loaded.board.categories[0]?.name).toBe("Briefing / Levantamento")
+
+    // Existing kanban-board.json must NOT be overwritten
+    const addExisting = await fetch(`${server.url}/api/projects`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: existingDir, kanbanMode: "simple", preset: "engineering" }),
+    })
+    expect(addExisting.status).toBe(201)
+    const diskRaw = JSON.parse(await readFile(join(existingDir, "kanban-board.json"), "utf8")) as {
+      categories: { id: string }[]
+    }
+    expect(diskRaw.categories.map((c) => c.id)).toEqual(["custom-col"])
+  })
+
+  it("supports PATCH /api/projects/:id to switch kanbanMode and preserves board.mode on PUT/GET", async () => {
+    const configDir = await makeTempDir("ka-cfg-")
+    const dataDir = await makeTempDir("ka-data-")
+    const folder = await makeTempDir("ka-patch-")
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
+    servers.push(server)
+    const authHeaders = {
+      Authorization: `Bearer ${server.token}`,
+      "Content-Type": "application/json",
+    }
+
+    // Non-git folder defaults to simple
+    const addRes = await fetch(`${server.url}/api/projects`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: folder }),
+    })
+    const { project } = (await addRes.json()) as { project: { id: string; root: string; name: string; kanbanMode: string } }
+    expect(project.kanbanMode).toBe("simple")
+
+    // Reject invalid mode with 400
+    const badPatch = await fetch(`${server.url}/api/projects/${project.id}`, {
+      method: "PATCH",
+      headers: authHeaders,
+      body: JSON.stringify({ kanbanMode: "invalid" }),
+    })
+    expect(badPatch.status).toBe(400)
+
+    // Unknown project returns 404
+    const missingPatch = await fetch(`${server.url}/api/projects/proj_missing`, {
+      method: "PATCH",
+      headers: authHeaders,
+      body: JSON.stringify({ kanbanMode: "full" }),
+    })
+    expect(missingPatch.status).toBe(404)
+
+    // Switch simple -> full -> simple
+    const toFull = await fetch(`${server.url}/api/projects/${project.id}`, {
+      method: "PATCH",
+      headers: authHeaders,
+      body: JSON.stringify({ kanbanMode: "full", name: "Renamed" }),
+    })
+    expect(toFull.status).toBe(200)
+    const fullData = (await toFull.json()) as { project: { name: string; kanbanMode: string } }
+    expect(fullData.project.name).toBe("Renamed")
+    expect(fullData.project.kanbanMode).toBe("full")
+
+    const toSimple = await fetch(`${server.url}/api/projects/${project.id}`, {
+      method: "PATCH",
+      headers: authHeaders,
+      body: JSON.stringify({ kanbanMode: "simple" }),
+    })
+    expect(toSimple.status).toBe(200)
+    const simpleData = (await toSimple.json()) as { project: { kanbanMode: string } }
+    expect(simpleData.project.kanbanMode).toBe("simple")
+
+    // PUT /board preserves board.mode end-to-end
+    const putBoard = await fetch(`${server.url}/api/projects/${project.id}/board`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ board: { ...defaultBoard(), mode: "simple" } }),
+    })
+    expect(putBoard.status).toBe(200)
+    const saved = (await putBoard.json()) as { board: { mode?: string } }
+    expect(saved.board.mode).toBe("simple")
+
+    const getBoard = await fetch(`${server.url}/api/projects/${project.id}/board`, { headers: authHeaders })
+    const loaded = (await getBoard.json()) as { board: { mode?: string } }
+    expect(loaded.board.mode).toBe("simple")
   })
 })

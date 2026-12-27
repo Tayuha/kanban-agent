@@ -1,5 +1,8 @@
 import { copyFile, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
 import { isAbsolute, join } from "node:path"
+import { normalizeBoard } from "../shared/board.ts"
+import { projectKey, scopeBoardToProject } from "../shared/boards.ts"
+import type { Board, RegisteredProject } from "../shared/types.ts"
 
 export const BOARD_FILE = "kanban-board.json"
 export const BOARD_BACKUP = "kanban-board.backup.json"
@@ -79,6 +82,19 @@ export async function readBoardFile(
   return { ok: true, path, json }
 }
 
+
+/**
+ * Scopes a parsed per-project board file to one project while preserving custom
+ * columns, tags, and mode on freshly initialized empty boards (`tasks.length === 0`).
+ */
+export function scopeProjectBoard(
+  board: Partial<Board> | undefined,
+  project: Pick<RegisteredProject, "id" | "root">,
+): Board {
+  const normalized = normalizeBoard(board)
+  if (normalized.tasks.length === 0) return normalized
+  return scopeBoardToProject(normalized, projectKey(project.root, project.id), project.id)
+}
 
 export type BoardWriteResult =
   | { ok: true; path: string; backupPath?: string }
