@@ -412,9 +412,9 @@ html, body, #root {
 /* Tags */
 .kb-tag {
   --kb-tag: #5b8def;
-  display: inline-flex;
-  align-items: center;
-  max-width: 150px;
+  display: inline-block;
+  vertical-align: middle;
+  max-width: 220px;
   padding: 0 7px;
   border: 1px solid color-mix(in oklab, var(--kb-tag) 45%, transparent);
   border-radius: 999px;
@@ -598,12 +598,13 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--kb-tag) 22%, transpa
 .kb-detail-head { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
 .kb-detail-title { flex: 1 1 auto; min-width: 0; font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
 .kb-detail-actions { display: flex; flex-wrap: wrap; gap: 5px; }
-.kb-grid { display: grid; grid-template-columns: minmax(86px, 0.55fr) minmax(0, 1.45fr); gap: 5px 10px; margin: 0; font-size: 12.5px; }
+.kb-grid { display: grid; grid-template-columns: minmax(112px, 0.72fr) minmax(0, 1.28fr); gap: 5px 10px; margin: 0; font-size: 12.5px; }
 .kb-grid dt { color: var(--kb-muted); }
 .kb-grid dd { margin: 0; min-width: 0; overflow-wrap: anywhere; display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
 .kb-mono { font-family: var(--kb-mono); font-size: 11.5px; }
 .kb-section { display: flex; flex-direction: column; gap: 6px; }
 .kb-section-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.kb-section-head > [data-action="load-checklist-template"] { margin-left: auto; }
 .kb-section-title { font-weight: 600; font-size: 12.5px; }
 .kb-section-detail { color: var(--kb-muted); font-size: 11.5px; }
 .kb-note { color: var(--kb-muted); font-size: 12.5px; }
@@ -624,6 +625,8 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--kb-tag) 22%, transpa
 .kb-row-icon { flex: none; width: 16px; text-align: center; color: var(--kb-muted); font-family: var(--kb-mono); font-size: 11px; }
 .kb-row-main { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kb-row-meta { flex: none; color: var(--kb-muted); font-variant-numeric: tabular-nums; font-size: 11.5px; }
+.kb-todo { align-items: flex-start; }
+.kb-todo .kb-row-main { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; line-height: 1.35; }
 .kb-todo[data-done="true"] .kb-row-main { color: var(--kb-muted); text-decoration: line-through; }
 .kb-todo[data-active="true"] .kb-row-icon { color: var(--kb-info); }
 .kb-checklist-editor { display: flex; flex-direction: column; gap: 6px; }

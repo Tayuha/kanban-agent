@@ -249,13 +249,23 @@ test("full browser workflow: project register, real worktree, move, SSE live age
   }
 })
 
-test("simplified engineering mode: non-Git folder, PT-BR, checklist, detail drawer, lossless mode switch, ColumnsDialog preset", async ({
+test("simplified architecture & engineering v1.1: non-Git folders, PT-BR, NBR 16636-2 preset, stage checklists, revision, dueDate, lossless mode switch, ColumnsDialog preset", async ({
   page,
 }) => {
   const configDir = await mkdtemp(join(tmpdir(), "ka-e2e-simple-cfg-"))
   const dataDir = await mkdtemp(join(tmpdir(), "ka-e2e-simple-data-"))
-  const engFolder = await mkdtemp(join(tmpdir(), "ka-e2e-eng-"))
+  const archFolder = await mkdtemp(join(tmpdir(), "ka-e2e-arch-"))
   const defaultFolder = await mkdtemp(join(tmpdir(), "ka-e2e-default-"))
+
+  const formatLocalIso = (daysFromNow: number): string => {
+    const d = new Date()
+    d.setDate(d.getDate() + daysFromNow)
+    const y = d.getFullYear()
+    const m = String(d.getMonth() + 1).padStart(2, "0")
+    const day = String(d.getDate()).padStart(2, "0")
+    return `${y}-${m}-${day}`
+  }
+  const soonDueDate = formatLocalIso(2)
 
   const server = await startServerProcess(configDir, dataDir)
   const consoleErrors: string[] = []
@@ -290,17 +300,30 @@ test("simplified engineering mode: non-Git folder, PT-BR, checklist, detail draw
     await expect(page.getByRole("button", { name: "Adicionar projeto" })).toBeVisible()
     await expect(page.getByRole("button", { name: "Nova tarefa" }).first()).toBeVisible()
 
-    // 2. Register a plain (non-Git) folder in Simplified mode with Engineering & Architecture preset
+    // Dismiss the non-blocking first-visit tour banner for unobstructed workspace views
+    const dismissBanner = page.locator('[data-tour-banner="true"]').getByRole("button", { name: "Agora não" })
+    if ((await dismissBanner.count()) > 0) {
+      await dismissBanner.click()
+    }
+
+    // 2. Register a plain (non-Git) folder in Simplified mode with Architecture (NBR 16636-2) preset
     await page.getByRole("button", { name: "Adicionar projeto" }).click()
     const projectsDialog = page.getByRole("dialog", { name: "Projetos" })
-    await projectsDialog.getByLabel("Caminho da pasta local").fill(engFolder)
+    await projectsDialog.getByLabel("Caminho da pasta local").fill(archFolder)
     await projectsDialog.getByLabel("Tipo de Kanban").selectOption("simple")
     await expect(projectsDialog.getByLabel("Modelo de etapas")).toBeVisible()
-    await projectsDialog.getByLabel("Modelo de etapas").selectOption("engineering")
+    await projectsDialog.getByLabel("Modelo de etapas").selectOption("architecture")
     await projectsDialog.getByRole("button", { name: "Adicionar projeto" }).click()
     await expect(projectsDialog.getByText("Pasta", { exact: true })).toBeVisible()
     await expect(projectsDialog.locator('.kb-badge[data-mode="simple"]')).toHaveText("Simplificado")
     await projectsDialog.getByRole("button", { name: "Fechar" }).first().click()
+
+    // Verify automatic Architecture discipline tags render in the subbar immediately
+    const tagsFilter = page.locator(".kb-tags-filter")
+    await expect(tagsFilter).toBeVisible()
+    for (const tag of ["Interiores", "Legal / Prefeitura", "Compatibilização", "RRT Emitida"]) {
+      await expect(tagsFilter.getByRole("button", { name: tag, exact: true })).toBeVisible()
+    }
 
     // Verify topbar segmented mode selector (.kb-mode-switch) in PT-BR
     const modeSwitch = page.locator(".kb-mode-switch")
@@ -319,7 +342,7 @@ test("simplified engineering mode: non-Git folder, PT-BR, checklist, detail draw
     await expect(settingsSimple.getByText("Integração com Agentes (MCP e CLI)")).toHaveCount(0)
     await settingsSimple.getByRole("button", { name: "Fechar" }).first().click()
 
-    // 3. Create a card WITHOUT any Git branch, with initial step-by-step checklist items
+    // 3. Create a card in TaskDialog (Simple mode) with revision, dueDate, directory, and 1-click stage checklist template
     await page.getByRole("button", { name: "Nova tarefa" }).first().click()
     const taskDialog = page.getByRole("dialog", { name: "Nova tarefa" })
     await expect(taskDialog.getByLabel("Nome da branch")).toHaveCount(0)
@@ -328,60 +351,95 @@ test("simplified engineering mode: non-Git folder, PT-BR, checklist, detail draw
     await expect(taskDialog.getByLabel("Prompt")).toHaveCount(0)
     await expect(taskDialog.getByLabel("Criar uma worktree git")).toHaveCount(0)
 
-    await taskDialog.getByLabel("Título").fill("Revisão da planta baixa — 2º pavimento")
-    await taskDialog.getByLabel("Notas").fill("Conferir cotas estruturais e eixos hidráulicos.")
-    await taskDialog.getByLabel("Checklist passo a passo").fill("Validar eixos estruturais")
-    await taskDialog.getByRole("button", { name: "Adicionar etapa" }).click()
-    await taskDialog.getByLabel("Checklist passo a passo").fill("Compatibilizar prumada hidráulica")
-    await taskDialog.getByRole("button", { name: "Adicionar etapa" }).click()
-    await expect(taskDialog).toContainText("Validar eixos estruturais")
-    await expect(taskDialog).toContainText("Compatibilizar prumada hidráulica")
+    await taskDialog.getByLabel("Título").fill("Projeto Legal — Casa Jardins")
+    await taskDialog.getByLabel("Coluna").selectOption("projeto-legal")
+    await taskDialog.locator('[data-field="revision"]').fill("R01")
+    await taskDialog.locator('[data-field="dueDate"]').fill(soonDueDate)
+    await taskDialog.locator('[data-field="directory"]').fill("/projetos/casa-jardins/04_legal")
+    await taskDialog.getByLabel("Notas").fill("Protocolo municipal com quadro de áreas NBR 6492.")
+    await taskDialog.getByRole("button", { name: "Legal / Prefeitura", exact: true }).click()
+
+    // Click 1-click "Carregar checklist modelo" and verify template steps appear before submit
+    await taskDialog.locator('[data-action="load-checklist-template"]').click()
+    await expect(taskDialog).toContainText("Formatar pranchas no padrão da Prefeitura / Condomínio (NBR 6492:2021)")
+    await expect(taskDialog).toContainText("Emitir e vincular RRT de projeto legal (CAU)")
     await taskDialog.getByRole("button", { name: "Criar tarefa" }).click()
 
-    // Verify all 5 Engineering & Architecture stage columns render in PT-BR
-    const expectedStages = [
+    // Verify all 6 Architecture (NBR 16636-2) columns render in PT-BR
+    const expectedArchStages = [
       "Briefing / Levantamento",
-      "Estudo Preliminar",
-      "Anteprojeto",
-      "Projeto Executivo",
-      "Aprovação / Entrega",
+      "Estudo Preliminar (EP)",
+      "Anteprojeto (AP)",
+      "Projeto Legal / Aprovações",
+      "Projeto Executivo (PE)",
+      "Entregue / As Built",
     ]
-    for (const stage of expectedStages) {
+    await expect(page.locator(".kb-col-title")).toHaveCount(6)
+    for (const stage of expectedArchStages) {
       await expect(page.locator(".kb-col-title", { hasText: stage })).toBeVisible()
     }
 
-    const card = page.locator(".kb-card", { hasText: "Revisão da planta baixa — 2º pavimento" })
+    const card = page.locator(".kb-card", { hasText: "Projeto Legal — Casa Jardins" })
     await expect(card).toBeVisible()
-    await expect(card).toContainText("0/2")
+    await expect(card.locator('[data-badge="revision"]')).toHaveText("R01")
+    await expect(card.locator('[data-badge="dueDate"]')).toHaveText(soonDueDate)
+    await expect(card.locator('[data-badge="dueDate"]')).toHaveAttribute("data-due", "soon")
+    await expect(card).toContainText("0/5")
+    await expect(card).toContainText("04_legal")
     await expect(card.locator(".kb-card-branch")).toHaveCount(0)
     await expect(card.locator(".kb-card-status")).toHaveCount(0)
-    await expect(card.locator(".kb-badge")).toHaveCount(0)
+    await expect(card.locator('[data-badge="harness"]')).toHaveCount(0)
+    await expect(card.locator('[data-badge="model"]')).toHaveCount(0)
     await expect(card).not.toContainText("$")
 
-    const engBoardPath = join(engFolder, "kanban-board.json")
-    const engBoardInitial = JSON.parse(await readFile(engBoardPath, "utf8")) as {
+    // Verify searching "R01" in the board search box matches the card
+    const searchInput = page.locator(".kb-subbar-search input")
+    await searchInput.fill("R01")
+    await expect(card).toBeVisible()
+    await searchInput.fill("R99-inexistente")
+    await expect(card).toHaveCount(0)
+    await searchInput.fill("")
+    await expect(card).toBeVisible()
+
+    const archBoardPath = join(archFolder, "kanban-board.json")
+    const archBoardInitial = JSON.parse(await readFile(archBoardPath, "utf8")) as {
       mode?: string
       categories: { id: string; name: string }[]
-      tasks: { branch: string; manualTodos?: { content: string; completed: boolean }[] }[]
+      tagsByProject?: Record<string, { id: string; name: string }[]>
+      tasks: {
+        branch: string
+        revision?: string
+        dueDate?: string
+        directory?: string
+        manualTodos?: { content: string; completed: boolean }[]
+      }[]
     }
-    expect(engBoardInitial.mode).toBe("simple")
-    expect(engBoardInitial.categories.map((c) => c.id)).toEqual([
+    expect(archBoardInitial.mode).toBe("simple")
+    expect(archBoardInitial.categories.map((c) => c.id)).toEqual([
       "briefing",
       "estudo-preliminar",
       "anteprojeto",
+      "projeto-legal",
       "projeto-executivo",
       "entrega",
     ])
-    expect(engBoardInitial.tasks).toHaveLength(1)
-    expect(engBoardInitial.tasks[0]!.branch).toBe("")
-    expect(engBoardInitial.tasks[0]!.manualTodos).toHaveLength(2)
+    expect(archBoardInitial.tasks).toHaveLength(1)
+    expect(archBoardInitial.tasks[0]!.branch).toBe("")
+    expect(archBoardInitial.tasks[0]!.revision).toBe("R01")
+    expect(archBoardInitial.tasks[0]!.dueDate).toBe(soonDueDate)
+    expect(archBoardInitial.tasks[0]!.directory).toBe("/projetos/casa-jardins/04_legal")
+    expect(archBoardInitial.tasks[0]!.manualTodos).toHaveLength(5)
 
-    // 4. Open card DetailView by double-clicking, verify no Git chrome, check off checklist item & persist
-    await card.dblclick()
+    // 4. Open card DetailView by double-clicking title, verify v1.1 fields & no Git chrome, check off item & verify idempotent template load
+    await card.locator(".kb-card-title").dblclick()
     const drawer = page.locator("aside.kb-drawer")
     await expect(drawer).toBeVisible()
+    await expect(drawer.locator('[data-detail="revision"]')).toHaveText("R01")
+    await expect(drawer.locator('[data-detail="dueDate"]')).toContainText(soonDueDate)
+    await expect(drawer.getByText("Pasta de arquivos (CAD/BIM/PDF)")).toBeVisible()
+    await expect(drawer).toContainText("/projetos/casa-jardins/04_legal")
     await expect(drawer.getByText("Checklist passo a passo")).toBeVisible()
-    await expect(drawer.getByText("0 de 2 concluídos")).toBeVisible()
+    await expect(drawer.getByText("0 de 5 concluídos")).toBeVisible()
     await expect(drawer.getByText("Branch", { exact: true })).toHaveCount(0)
     await expect(drawer.getByText("Command", { exact: true })).toHaveCount(0)
     await expect(drawer.getByText("Prompt", { exact: true })).toHaveCount(0)
@@ -389,70 +447,84 @@ test("simplified engineering mode: non-Git folder, PT-BR, checklist, detail draw
     await expect(drawer.getByRole("button", { name: "Copiar comando" })).toHaveCount(0)
     await expect(drawer.getByRole("button", { name: "Abrir no editor" })).toHaveCount(0)
 
-    await drawer.getByRole("checkbox", { name: "Validar eixos estruturais" }).check()
-    await expect(drawer.getByText("1 de 2 concluídos")).toBeVisible()
-    await expect(card).toContainText("1/2")
+    await drawer
+      .getByRole("checkbox", { name: "Formatar pranchas no padrão da Prefeitura / Condomínio (NBR 6492:2021)" })
+      .check()
+    await expect(drawer.getByText("1 de 5 concluídos")).toBeVisible()
+    await expect(card).toContainText("1/5")
+
+    // Clicking "Carregar checklist modelo" when already loaded shows no-duplicates toast without duplicating items
+    await drawer.locator('[data-action="load-checklist-template"]').click()
+    await expect(page.locator(".kb-toast", { hasText: "Todas as etapas modelo já estão no checklist." })).toBeVisible()
+    await expect(drawer.getByText("1 de 5 concluídos")).toBeVisible()
 
     await expect
       .poll(async () => {
-        const json = JSON.parse(await readFile(engBoardPath, "utf8")) as {
+        const json = JSON.parse(await readFile(archBoardPath, "utf8")) as {
           tasks: { manualTodos?: { completed: boolean }[] }[]
         }
         return json.tasks[0]?.manualTodos?.map((item) => item.completed)
       })
-      .toEqual([true, false])
+      .toEqual([true, false, false, false, false])
 
-    // Reload and verify checklist completion, PT-BR, and Simplified Engineering board persist
+    // Reload and verify checklist completion, revision, dueDate, PT-BR, and 6-column Architecture board persist
     await page.reload({ waitUntil: "networkidle" })
-    await expect(page.locator(".kb-col-title")).toHaveCount(5)
-    const reloadedCard = page.locator(".kb-card", { hasText: "Revisão da planta baixa — 2º pavimento" })
+    await expect(page.locator(".kb-col-title")).toHaveCount(6)
+    const reloadedCard = page.locator(".kb-card", { hasText: "Projeto Legal — Casa Jardins" })
     await expect(reloadedCard).toBeVisible()
-    await expect(reloadedCard).toContainText("1/2")
+    await expect(reloadedCard.locator('[data-badge="revision"]')).toHaveText("R01")
+    await expect(reloadedCard.locator('[data-badge="dueDate"]')).toHaveText(soonDueDate)
+    await expect(reloadedCard).toContainText("1/5")
     await expect(modeSwitch.locator('[data-mode-option="simple"]')).toHaveAttribute("aria-pressed", "true")
 
-    await maybeScreenshot(page, "simplified-engineering-ptbr.png")
+    // Re-open DetailView drawer for the Architecture NBR 16636-2 screenshot
+    await reloadedCard.locator(".kb-card-title").click()
+    const archDrawer = page.locator("aside.kb-drawer")
+    await expect(archDrawer).toBeVisible()
+    await expect(archDrawer.locator('[data-detail="revision"]')).toHaveText("R01")
+    await reloadedCard.scrollIntoViewIfNeeded()
+    await page.waitForTimeout(150)
+    await maybeScreenshot(page, "arch-nbr16636-board-ptbr.png")
 
     // 5. Lossless mode switching: Simplified -> Full -> Simplified via topbar .kb-mode-switch
     await modeSwitch.locator('[data-mode-option="full"]').click()
     await expect(modeSwitch.locator('[data-mode-option="full"]')).toHaveAttribute("aria-pressed", "true")
     await expect(reloadedCard).toBeVisible()
-    await expect(reloadedCard).toContainText("1/2")
-
-    await reloadedCard.click()
-    const fullDrawer = page.locator("aside.kb-drawer")
-    await expect(fullDrawer).toBeVisible()
-    await expect(fullDrawer.getByText("Branch", { exact: true })).toBeVisible()
-    await expect(fullDrawer.getByText("Command", { exact: true })).toBeVisible()
-    await expect(fullDrawer.getByText("Alterações", { exact: true })).toBeVisible()
-    await expect(fullDrawer.getByRole("button", { name: "Copiar comando" }).first()).toBeVisible()
+    await expect(reloadedCard).toContainText("1/5")
+    await expect(archDrawer.getByText("Branch", { exact: true })).toBeVisible()
+    await expect(archDrawer.getByText("Command", { exact: true })).toBeVisible()
+    await expect(archDrawer.getByText("Alterações", { exact: true })).toBeVisible()
+    await expect(archDrawer.getByRole("button", { name: "Copiar comando" }).first()).toBeVisible()
 
     await modeSwitch.locator('[data-mode-option="simple"]').click()
     await expect(modeSwitch.locator('[data-mode-option="simple"]')).toHaveAttribute("aria-pressed", "true")
     await expect(reloadedCard).toBeVisible()
-    await expect(reloadedCard).toContainText("1/2")
-    await expect(fullDrawer.getByText("Branch", { exact: true })).toHaveCount(0)
-    await expect(fullDrawer.getByText("Command", { exact: true })).toHaveCount(0)
-    await expect(fullDrawer.getByText("Alterações", { exact: true })).toHaveCount(0)
+    await expect(reloadedCard).toContainText("1/5")
+    await expect(archDrawer.getByText("Branch", { exact: true })).toHaveCount(0)
+    await expect(archDrawer.getByText("Command", { exact: true })).toHaveCount(0)
+    await expect(archDrawer.getByText("Alterações", { exact: true })).toHaveCount(0)
 
     await expect
       .poll(async () => {
-        const json = JSON.parse(await readFile(engBoardPath, "utf8")) as {
+        const json = JSON.parse(await readFile(archBoardPath, "utf8")) as {
           mode?: string
-          tasks: { title: string; manualTodos?: { completed: boolean }[] }[]
+          tasks: { title: string; revision?: string; manualTodos?: { completed: boolean }[] }[]
         }
         return {
           mode: json.mode,
           title: json.tasks[0]?.title,
+          revision: json.tasks[0]?.revision,
           completed: json.tasks[0]?.manualTodos?.map((item) => item.completed),
         }
       })
       .toEqual({
         mode: "simple",
-        title: "Revisão da planta baixa — 2º pavimento",
-        completed: [true, false],
+        title: "Projeto Legal — Casa Jardins",
+        revision: "R01",
+        completed: [true, false, false, false, false],
       })
 
-    // 6. Apply Engineering preset from ColumnsDialog without losing existing cards
+    // 6. Apply Engineering & Complementares preset from ColumnsDialog on a board with an existing card and custom tag
     await page.getByRole("button", { name: "Projetos" }).click()
     const projectsDialog2 = page.getByRole("dialog", { name: "Projetos" })
     await projectsDialog2.getByLabel("Caminho da pasta local").fill(defaultFolder)
@@ -462,43 +534,97 @@ test("simplified engineering mode: non-Git folder, PT-BR, checklist, detail draw
     await projectsDialog2.locator(`[title="${defaultFolder}"]`).waitFor({ state: "visible" })
     await projectsDialog2.getByRole("button", { name: "Fechar" }).first().click()
 
+    // Create a custom user tag that MUST survive preset application
+    await page.getByRole("button", { name: "Tags", exact: true }).click()
+    const tagsDialog = page.getByRole("dialog", { name: "Tags" })
+    await tagsDialog.getByRole("button", { name: "Adicionar tag" }).click()
+    const customTagInput = tagsDialog.getByLabel("Nome da tag 1")
+    await customTagInput.fill("Cliente VIP")
+    await tagsDialog.getByRole("button", { name: "Fechar" }).first().click()
+    await expect(page.locator(".kb-tags-filter").getByRole("button", { name: "Cliente VIP", exact: true })).toBeVisible()
+
+    // Create an existing card in column "in-progress"
     await page.getByRole("button", { name: "Nova tarefa" }).first().click()
     const defaultTaskDialog = page.getByRole("dialog", { name: "Nova tarefa" })
-    await defaultTaskDialog.getByLabel("Título").fill("Estudo de viabilidade")
+    await defaultTaskDialog.getByLabel("Título").fill("Cálculo de fundações — Bloco A")
     await defaultTaskDialog.getByLabel("Coluna").selectOption("in-progress")
+    await defaultTaskDialog.locator('[data-field="revision"]').fill("R00")
+    await defaultTaskDialog.getByRole("button", { name: "Cliente VIP", exact: true }).click()
     await defaultTaskDialog.getByRole("button", { name: "Criar tarefa" }).click()
     await expect(page.locator(".kb-col-title")).toHaveCount(3)
-    await expect(page.locator('[data-column-id="in-progress"] .kb-card', { hasText: "Estudo de viabilidade" })).toBeVisible()
+    await expect(
+      page.locator('[data-column-id="in-progress"] .kb-card', { hasText: "Cálculo de fundações — Bloco A" }),
+    ).toBeVisible()
 
+    // Apply Engineering & Complementares preset via [data-columns-preset="true"] Select + [data-action="apply-preset"]
     await page.getByRole("button", { name: "Colunas", exact: true }).click()
     const columnsDialog = page.getByRole("dialog", { name: "Colunas" })
-    await columnsDialog.getByRole("button", { name: "Aplicar etapas de Engenharia / Arquitetura" }).click()
+    const presetBar = columnsDialog.locator('[data-columns-preset="true"]')
+    await expect(presetBar).toBeVisible()
+    await presetBar.locator("select").selectOption("engineering")
+    await presetBar.locator('[data-action="apply-preset"]').click()
     const confirmPreset = page.getByRole("dialog", { name: "Aplicar etapas de Engenharia / Arquitetura?" })
     await expect(confirmPreset).toBeVisible()
     await confirmPreset.getByRole("button", { name: "Salvar" }).click()
+    await expect(page.locator(".kb-toast", { hasText: "Etapas de Engenharia & Complementares aplicadas." })).toBeVisible()
     await columnsDialog.getByRole("button", { name: "Fechar" }).first().click()
 
-    for (const stage of expectedStages) {
+    const expectedEngStages = [
+      "Dados de Entrada / Briefing",
+      "Pré-dimensionamento",
+      "Modelagem & Cálculo",
+      "Compatibilização (BIM)",
+      "Pranchas & Memoriais",
+      "ART / Entrega",
+    ]
+    await expect(page.locator(".kb-col-title")).toHaveCount(6)
+    for (const stage of expectedEngStages) {
       await expect(page.locator(".kb-col-title", { hasText: stage })).toBeVisible()
     }
-    await expect(page.locator('[data-column-id="briefing"] .kb-card', { hasText: "Estudo de viabilidade" })).toBeVisible()
+
+    // Verify existing card was safely re-homed to first engineering column ("dados-entrada")
+    await expect(
+      page.locator('[data-column-id="dados-entrada"] .kb-card', { hasText: "Cálculo de fundações — Bloco A" }),
+    ).toBeVisible()
+
+    // Verify engineering discipline tags were merged WITHOUT removing existing custom user tag
+    const engTagsFilter = page.locator(".kb-tags-filter")
+    for (const tag of ["Cliente VIP", "Estrutural", "Hidrossanitário", "Elétrico / SPDA", "PPCI / Incêndio"]) {
+      await expect(engTagsFilter.getByRole("button", { name: tag, exact: true })).toBeVisible()
+    }
 
     const defaultBoardPath = join(defaultFolder, "kanban-board.json")
     await expect
       .poll(async () => {
         const json = JSON.parse(await readFile(defaultBoardPath, "utf8")) as {
           categories: { id: string }[]
+          tagsByProject?: Record<string, { name: string }[]>
           tasks: { title: string; categoryID: string }[]
         }
+        const projectTags = Object.values(json.tagsByProject ?? {})[0]?.map((t) => t.name) ?? []
         return {
           cols: json.categories.map((c) => c.id),
+          hasCustomTag: projectTags.includes("Cliente VIP"),
+          hasStructuralTag: projectTags.includes("Estrutural"),
           task: json.tasks.map((t) => ({ title: t.title, categoryID: t.categoryID })),
         }
       })
       .toEqual({
-        cols: ["briefing", "estudo-preliminar", "anteprojeto", "projeto-executivo", "entrega"],
-        task: [{ title: "Estudo de viabilidade", categoryID: "briefing" }],
+        cols: [
+          "dados-entrada",
+          "pre-dimensionamento",
+          "modelagem-calculo",
+          "compatibilizacao",
+          "pranchas-memoriais",
+          "art-entrega",
+        ],
+        hasCustomTag: true,
+        hasStructuralTag: true,
+        task: [{ title: "Cálculo de fundações — Bloco A", categoryID: "dados-entrada" }],
       })
+
+    await page.waitForTimeout(150)
+    await maybeScreenshot(page, "eng-preset-board-ptbr.png")
 
     expect(consoleErrors).toEqual([])
     expect(pageErrors).toEqual([])
@@ -507,7 +633,7 @@ test("simplified engineering mode: non-Git folder, PT-BR, checklist, detail draw
     await new Promise((r) => setTimeout(r, 300))
     await rm(configDir, { recursive: true, force: true }).catch(() => undefined)
     await rm(dataDir, { recursive: true, force: true }).catch(() => undefined)
-    await rm(engFolder, { recursive: true, force: true }).catch(() => undefined)
+    await rm(archFolder, { recursive: true, force: true }).catch(() => undefined)
     await rm(defaultFolder, { recursive: true, force: true }).catch(() => undefined)
   }
 })
@@ -561,7 +687,7 @@ test("phase 2: first-visit tour banner, 6-step guided onboarding tour, reopen fl
     await page.getByRole("button", { name: "Nova tarefa" }).first().click()
     const taskDialog1 = page.getByRole("dialog", { name: "Nova tarefa" })
     await taskDialog1.getByLabel("Título").fill("Levantamento topográfico")
-    await taskDialog1.getByLabel("Coluna").selectOption("briefing")
+    await taskDialog1.getByLabel("Coluna").selectOption("dados-entrada")
     await taskDialog1.getByLabel("Checklist passo a passo").fill("Conferir curvas de nível")
     await taskDialog1.getByRole("button", { name: "Adicionar etapa" }).click()
     await taskDialog1.getByRole("button", { name: "Criar tarefa" }).click()
@@ -569,12 +695,12 @@ test("phase 2: first-visit tour banner, 6-step guided onboarding tour, reopen fl
     await page.getByRole("button", { name: "Nova tarefa" }).first().click()
     const taskDialog2 = page.getByRole("dialog", { name: "Nova tarefa" })
     await taskDialog2.getByLabel("Título").fill("Compatibilização estrutural")
-    await taskDialog2.getByLabel("Coluna").selectOption("anteprojeto")
+    await taskDialog2.getByLabel("Coluna").selectOption("compatibilizacao")
     await taskDialog2.getByLabel("Checklist passo a passo").fill("Validar pilares e vigas")
     await taskDialog2.getByRole("button", { name: "Adicionar etapa" }).click()
     await taskDialog2.getByRole("button", { name: "Criar tarefa" }).click()
 
-    await expect(page.locator(".kb-col-title")).toHaveCount(5)
+    await expect(page.locator(".kb-col-title")).toHaveCount(6)
     await expect(tourBanner).toBeVisible()
 
     // 2. Start tour from the banner and walk through all 6 steps
@@ -642,7 +768,7 @@ test("phase 2: first-visit tour banner, 6-step guided onboarding tour, reopen fl
       .toBe(true)
 
     await page.reload({ waitUntil: "networkidle" })
-    await expect(page.locator(".kb-col-title")).toHaveCount(5)
+    await expect(page.locator(".kb-col-title")).toHaveCount(6)
     await expect(tourBanner).toHaveCount(0)
 
     // 3. Reopen tour via topbar Tour button and close via Escape
@@ -661,7 +787,7 @@ test("phase 2: first-visit tour banner, 6-step guided onboarding tour, reopen fl
 
     // Return to Board view before opening Server Quick-Start Dialog
     await page.getByRole("button", { name: "Quadro", exact: true }).click()
-    await expect(page.locator(".kb-col-title")).toHaveCount(5)
+    await expect(page.locator(".kb-col-title")).toHaveCount(6)
 
     // 4. Open Server Quick-Start Dialog by clicking topbar server status pill
     await page.locator('[data-tour="server"]').click()

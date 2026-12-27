@@ -367,27 +367,44 @@ export function AppProvider(props: { children: JSX.Element }) {
     toast("success", t("toast.projectRemoved"))
   }
 
-  const saveBoard = async (projectID: string, next: Board, options?: { force?: boolean }): Promise<boolean> => {
+  const saveQueues = new Map<string, Promise<boolean>>()
+  const saveSeqs = new Map<string, number>()
+
+  const saveBoard = (projectID: string, next: Board, options?: { force?: boolean }): Promise<boolean> => {
     const previous = boards()[projectID]
+    const seq = (saveSeqs.get(projectID) ?? 0) + 1
+    saveSeqs.set(projectID, seq)
     setBoards((prev) => ({ ...prev, [projectID]: next }))
-    try {
-      const saved = await api.saveBoard(projectID, next, etags()[projectID], options?.force)
-      setBoards((prev) => ({ ...prev, [projectID]: saved.board }))
-      setEtags((prev) => ({ ...prev, [projectID]: saved.etag }))
-      if (conflictProjectID() === projectID) setConflictProjectID(undefined)
-      return true
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 409 && error.code === "conflict") {
-        setConflictProjectID(projectID)
-        toast("error", t("toast.boardConflict"), undefined, [
-          { label: t("board.conflict.reload"), run: () => void reloadBoard(projectID, false) },
-        ])
+
+    const run = async (): Promise<boolean> => {
+      try {
+        const saved = await api.saveBoard(projectID, next, etags()[projectID], options?.force)
+        setEtags((prev) => ({ ...prev, [projectID]: saved.etag }))
+        if (saveSeqs.get(projectID) === seq) {
+          setBoards((prev) => ({ ...prev, [projectID]: saved.board }))
+        }
+        if (conflictProjectID() === projectID) setConflictProjectID(undefined)
+        return true
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 409 && error.code === "conflict") {
+          setConflictProjectID(projectID)
+          toast("error", t("toast.boardConflict"), undefined, [
+            { label: t("board.conflict.reload"), run: () => void reloadBoard(projectID, false) },
+          ])
+          return false
+        }
+        if (saveSeqs.get(projectID) === seq && previous) {
+          setBoards((prev) => ({ ...prev, [projectID]: previous }))
+        }
+        toast("error", t("toast.error"), errorMessage(error))
         return false
       }
-      if (previous) setBoards((prev) => ({ ...prev, [projectID]: previous }))
-      toast("error", t("toast.error"), errorMessage(error))
-      return false
     }
+
+    const prior = saveQueues.get(projectID)
+    const chained = prior ? prior.then(run, run) : run()
+    saveQueues.set(projectID, chained)
+    return chained
   }
 
   const setKanbanMode = async (projectID: string, mode: KanbanMode) => {
