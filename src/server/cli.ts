@@ -5,13 +5,15 @@ import { join, resolve } from "node:path"
 import { runMcpStdio, KanbanMcpHandler } from "../mcp/server.ts"
 import {
   defaultBoard,
+  effectiveKanbanMode,
   normalizeBoardPreset,
   normalizeKanbanMode,
   presetCategories,
   presetTags,
 } from "../shared/board.ts"
 import { resolveLocale } from "../shared/i18n.ts"
-import { BOARD_FILE, writeBoardFile } from "./board-file.ts"
+import { buildClientSummary, renderClientSummaryMarkdown } from "../shared/summary.ts"
+import { BOARD_FILE, readBoardFile, scopeProjectBoard, writeBoardFile } from "./board-file.ts"
 import { isGitRepo } from "./git.ts"
 import { startKanbanServer } from "./http.ts"
 import { ProjectRegistry, resolveConfigDir } from "./registry.ts"
@@ -22,7 +24,7 @@ import {
   renderKanbanSkill,
   VALID_SKILL_TARGETS,
 } from "./skill-template.ts"
-import type { AgentEventInput, Board, BoardPreset, KanbanMode } from "../shared/types.ts"
+import type { AgentEventInput, Board, BoardPreset, KanbanMode, Locale } from "../shared/types.ts"
 
 function parseArgs(argv: string[]): { positionals: string[]; flags: Map<string, string | true> } {
   const positionals: string[] = []
@@ -123,6 +125,7 @@ Usage:
   kanban-agent tasks list --project <id> [--column <id>] [--query <text>]
   kanban-agent tasks create --project <id> --title <title> [--branch <name>] [--worktree] [--detached] [--prompt <text>] [--harness <name>] [--model <name>]
   kanban-agent tasks move --project <id> --task <id> --column <id>
+  kanban-agent summary --project <id> [--locale <en|pt-BR>]
   kanban-agent skill print
   kanban-agent skill install [--target <project|claude|agents|path>] [--dir <path>] [--force]
 `)
@@ -344,6 +347,41 @@ async function cmdTasks(sub: string | undefined, flags: Map<string, string | tru
   throw new Error(`Unknown tasks command: ${sub}`)
 }
 
+async function cmdSummary(flags: Map<string, string | true>): Promise<void> {
+  const projectId = flagString(flags, "project")
+  if (!projectId) throw new Error("--project <id> is required.")
+
+  const localeRaw = flagString(flags, "locale")
+  if (localeRaw !== undefined && localeRaw !== "en" && localeRaw !== "pt-BR") {
+    throw new Error("--locale must be 'en' or 'pt-BR'.")
+  }
+
+  const registry = new ProjectRegistry()
+  await registry.load()
+  const project = registry.getProject(projectId)
+  if (!project) throw new Error(`Project not found: ${projectId}`)
+
+  const file = await readBoardFile(project.root)
+  let board: Board
+  if (file.ok) {
+    board = scopeProjectBoard(JSON.parse(file.json) as Partial<Board>, project)
+  } else if (file.code === "not_found") {
+    board = defaultBoard()
+  } else {
+    throw new Error(file.message)
+  }
+
+  const prefs = registry.getPrefs()
+  const locale: Locale = localeRaw ?? resolveLocale(prefs.locale)
+  const mode = effectiveKanbanMode(board, project, prefs)
+  const report = buildClientSummary(board, project.id, {
+    projectName: project.name,
+    mode,
+    locale,
+  })
+  process.stdout.write(renderClientSummaryMarkdown(report))
+}
+
 async function cmdSkill(sub: string | undefined, flags: Map<string, string | true>): Promise<void> {
   if (sub === "print") {
     process.stdout.write(renderKanbanSkill())
@@ -392,6 +430,9 @@ async function main(): Promise<void> {
       return
     case "tasks":
       await cmdTasks(sub, flags)
+      return
+    case "summary":
+      await cmdSummary(flags)
       return
     case "skill":
       await cmdSkill(sub, flags)

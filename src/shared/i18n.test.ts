@@ -112,6 +112,40 @@ describe("i18n", () => {
       "detail.model",
       "settings.defaultModel",
       "settings.defaultModel.description",
+      "action.clientSummary",
+      "command.clientSummary",
+      "summary.title",
+      "summary.description",
+      "summary.tab.preview",
+      "summary.tab.markdown",
+      "summary.copyMarkdown",
+      "summary.downloadMarkdown",
+      "summary.print",
+      "summary.toast.copied",
+      "summary.toast.downloaded",
+      "summary.kpi.total",
+      "summary.kpi.completed",
+      "summary.kpi.pending",
+      "summary.kpi.checklist",
+      "summary.kpi.overdue",
+      "summary.kpi.soon",
+      "summary.section.overview",
+      "summary.section.disciplines",
+      "summary.section.stages",
+      "summary.stage.empty",
+      "summary.options.includeChecklist",
+      "summary.options.includeNotes",
+      "summary.options.includeEmpty",
+      "summary.activeFilter",
+      "summary.generatedAt",
+      "summary.noTasks",
+      "summary.col.discipline",
+      "summary.col.tasks",
+      "summary.col.final",
+      "summary.col.checklist",
+      "summary.col.progress",
+      "summary.untagged",
+      "summary.md.title",
     ]) {
       expect(messages[key], key).toBeTruthy()
     }
@@ -152,6 +186,10 @@ describe("i18n", () => {
     expect(t("tour.stepCounter", { current: 2, total: 6 }, "pt-BR")).toBe("Passo 2 de 6")
     expect(t("checklist.templateLoaded", { count: 5 })).toBe("Added 5 template steps.")
     expect(t("checklist.templateLoaded", { count: 5 }, "pt-BR")).toBe("5 etapas modelo adicionadas.")
+    expect(t("summary.md.title", { project: "Casa Jardim" })).toBe("Casa Jardim — Client Meeting Summary")
+    expect(t("summary.md.title", { project: "Casa Jardim" }, "pt-BR")).toBe("Casa Jardim — Resumo para Reunião com Cliente")
+    expect(t("summary.activeFilter", { tags: "Estrutural, Elétrico" }, "pt-BR")).toBe("Filtrado por: Estrutural, Elétrico")
+    expect(t("summary.generatedAt", { date: "2026-05-15" })).toBe("Date: 2026-05-15")
     expect(t("missing.key")).toBe("missing.key")
     expect(t("missing.key", undefined, "pt-BR")).toBe("missing.key")
   })
