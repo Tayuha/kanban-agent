@@ -96,6 +96,7 @@ export function sanitizePrefs(raw: unknown, base: Prefs = DEFAULT_PREFS): Prefs 
       ? (input.defaultWorktreeMode as WorktreeMode)
       : base.defaultWorktreeMode
   const defaultHarness = typeof input.defaultHarness === "string" ? input.defaultHarness.trim() : base.defaultHarness
+  const defaultModel = typeof input.defaultModel === "string" ? input.defaultModel.trim() : base.defaultModel
   const handoffEditor =
     typeof input.handoffEditor === "string" && VALID_EDITORS.has(input.handoffEditor as HandoffEditor)
       ? (input.handoffEditor as HandoffEditor)
@@ -147,6 +148,7 @@ export function sanitizePrefs(raw: unknown, base: Prefs = DEFAULT_PREFS): Prefs 
     initialPrompt,
     defaultWorktreeMode,
     defaultHarness,
+    defaultModel,
     handoffEditor,
     ...(handoffCustomUri ? { handoffCustomUri } : {}),
     handoffCommandTemplate,
@@ -207,6 +209,9 @@ export class ProjectRegistry {
               : undefined,
           defaultHarness: typeof item.defaultHarness === "string" && item.defaultHarness.trim()
             ? item.defaultHarness.trim()
+            : undefined,
+          defaultModel: typeof item.defaultModel === "string" && item.defaultModel.trim()
+            ? item.defaultModel.trim()
             : undefined,
           worktreeBaseDir: typeof item.worktreeBaseDir === "string" && item.worktreeBaseDir.trim()
             ? item.worktreeBaseDir.trim()

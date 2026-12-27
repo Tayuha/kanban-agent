@@ -35,13 +35,15 @@ function board(): Board {
 }
 
 describe("search", () => {
-  it("matches title, branch, project, and notes case-insensitively", () => {
+  it("matches title, branch, project, harness, model, and notes case-insensitively", () => {
     const task = board().tasks[0]!
     expect(matchesQuery(task, "")).toBe(true)
     expect(matchesQuery(task, "PARSER")).toBe(true)
     expect(matchesQuery(task, "repo")).toBe(true)
     expect(matchesQuery(task, "missing")).toBe(false)
     expect(matchesQuery({ ...task, notes: "urgent" }, "urgen")).toBe(true)
+    expect(matchesQuery({ ...task, harness: "antigravity" }, "ANTIGRAV")).toBe(true)
+    expect(matchesQuery({ ...task, model: "gemini-helium-high" }, "HELIUM")).toBe(true)
   })
 
   it("scopes visible tasks by server and keeps legacy tasks", () => {

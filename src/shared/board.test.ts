@@ -109,6 +109,8 @@ describe("DEFAULT_PREFS", () => {
     expect(DEFAULT_PREFS.handoffEditor).toBe("vscode")
     expect(DEFAULT_PREFS.defaultKanbanMode).toBe("full")
     expect(DEFAULT_PREFS.locale).toBe("auto")
+    expect(DEFAULT_PREFS.defaultHarness).toBe("")
+    expect(DEFAULT_PREFS.defaultModel).toBe("")
   })
 })
 
@@ -329,6 +331,44 @@ describe("task updates", () => {
     const board = createTask(defaultBoard(), input())
     const claimed = claimTask(board, board.tasks[0]!.id, "s1")
     expect(claimed.tasks[0]!.serverID).toBe("s1")
+  })
+
+  it("persists, trims, clears, and normalizes harness and model independently", () => {
+    const created = createTask(
+      defaultBoard(),
+      input({ harness: "  antigravity  ", model: "  gemini-helium-high  " }),
+    )
+    const id = created.tasks[0]!.id
+    expect(created.tasks[0]!.harness).toBe("antigravity")
+    expect(created.tasks[0]!.model).toBe("gemini-helium-high")
+
+    const updated = updateTask(created, id, { model: "  claude-opus-5-6  " }, 2000)
+    expect(updated.tasks[0]!.harness).toBe("antigravity")
+    expect(updated.tasks[0]!.model).toBe("claude-opus-5-6")
+
+    const cleared = updateTask(updated, id, { model: "   " }, 3000)
+    expect(cleared.tasks[0]!.harness).toBe("antigravity")
+    expect(cleared.tasks[0]!.model).toBeUndefined()
+
+    const normalized = normalizeBoard({
+      ...created,
+      tasks: [{ ...created.tasks[0]!, harness: "  claude-code  ", model: "  qwen-4  " }],
+    })
+    expect(normalized.tasks[0]!.harness).toBe("claude-code")
+    expect(normalized.tasks[0]!.model).toBe("qwen-4")
+
+    const emptyModel = normalizeBoard({
+      ...created,
+      tasks: [{ ...created.tasks[0]!, model: "   " }],
+    })
+    expect(emptyModel.tasks[0]!.model).toBeUndefined()
+
+    // Legacy v1 task without model stays compatible
+    const legacy = normalizeBoard({
+      ...created,
+      tasks: [{ ...created.tasks[0]!, model: undefined }],
+    })
+    expect(legacy.tasks[0]!.model).toBeUndefined()
   })
 })
 

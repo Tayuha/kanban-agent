@@ -209,6 +209,7 @@ describe("HTTP + SSE server", () => {
         taskId: "task_http_1",
         status: "running",
         harness: "codex",
+        model: "qwen-4",
         cost: 0.25,
       }),
     })
@@ -219,9 +220,12 @@ describe("HTTP + SSE server", () => {
     expect(stream).toContain("event: live.updated")
 
     const liveRes = await fetch(`${server.url}/api/live?projectId=${project.id}`, { headers: authHeaders })
-    const liveData = (await liveRes.json()) as { tasks: Record<string, { status: string; harness?: string; cost: number }> }
+    const liveData = (await liveRes.json()) as {
+      tasks: Record<string, { status: string; harness?: string; model?: string; cost: number }>
+    }
     expect(liveData.tasks.task_http_1?.status).toBe("running")
     expect(liveData.tasks.task_http_1?.harness).toBe("codex")
+    expect(liveData.tasks.task_http_1?.model).toBe("qwen-4")
     expect(liveData.tasks.task_http_1?.cost).toBe(0.25)
 
     sseAbort.abort()
@@ -244,43 +248,64 @@ describe("HTTP + SSE server", () => {
     const putRes = await fetch(`${server.url}/api/prefs`, {
       method: "PUT",
       headers: authHeaders,
-      body: JSON.stringify({ defaultKanbanMode: "simple", locale: "pt-BR", tourCompleted: true }),
+      body: JSON.stringify({
+        defaultKanbanMode: "simple",
+        locale: "pt-BR",
+        tourCompleted: true,
+        defaultHarness: "  antigravity  ",
+        defaultModel: "  gemini-helium-high  ",
+      }),
     })
     expect(putRes.status).toBe(200)
     const updated = (await putRes.json()) as {
       defaultKanbanMode: string
       locale: string
       tourCompleted: boolean
+      defaultHarness: string
+      defaultModel: string
     }
     expect(updated.defaultKanbanMode).toBe("simple")
     expect(updated.locale).toBe("pt-BR")
     expect(updated.tourCompleted).toBe(true)
+    expect(updated.defaultHarness).toBe("antigravity")
+    expect(updated.defaultModel).toBe("gemini-helium-high")
 
     // Invalid values fall back to persisted valid values
     const badRes = await fetch(`${server.url}/api/prefs`, {
       method: "PUT",
       headers: authHeaders,
-      body: JSON.stringify({ defaultKanbanMode: "invalid", locale: "xx-YY", tourCompleted: "yes" }),
+      body: JSON.stringify({
+        defaultKanbanMode: "invalid",
+        locale: "xx-YY",
+        tourCompleted: "yes",
+        defaultModel: 42,
+      }),
     })
     expect(badRes.status).toBe(200)
     const afterBad = (await badRes.json()) as {
       defaultKanbanMode: string
       locale: string
       tourCompleted: boolean
+      defaultModel: string
     }
     expect(afterBad.defaultKanbanMode).toBe("simple")
     expect(afterBad.locale).toBe("pt-BR")
     expect(afterBad.tourCompleted).toBe(true)
+    expect(afterBad.defaultModel).toBe("gemini-helium-high")
 
     const getRes = await fetch(`${server.url}/api/prefs`, { headers: authHeaders })
     const fetched = (await getRes.json()) as {
       defaultKanbanMode: string
       locale: string
       tourCompleted: boolean
+      defaultHarness: string
+      defaultModel: string
     }
     expect(fetched.defaultKanbanMode).toBe("simple")
     expect(fetched.locale).toBe("pt-BR")
     expect(fetched.tourCompleted).toBe(true)
+    expect(fetched.defaultHarness).toBe("antigravity")
+    expect(fetched.defaultModel).toBe("gemini-helium-high")
   })
 
   it("initializes engineering preset on POST /api/projects without overwriting existing boards", async () => {

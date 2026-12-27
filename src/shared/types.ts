@@ -46,8 +46,10 @@ export type Task = {
   tagIDs?: readonly string[]
   /** Optional linked session identifier (legacy or agent-reported). */
   sessionID?: string
-  /** Optional agent/harness label (e.g. claude-code, codex, opencode, gemini). */
+  /** Optional harness label (e.g. antigravity, claude-code, opencode, cursor, codex, unsloth). */
   harness?: string
+  /** Optional AI model label (e.g. gemini-helium-high, claude-opus-5-6, qwen-4). */
+  model?: string
   /** Optional task prompt kept on the card for one-click copy/handoff. */
   prompt?: string
   /** Optional external URL (PR, issue, or remote session link). */
@@ -104,6 +106,7 @@ export type Prefs = {
   initialPrompt: string
   defaultWorktreeMode: WorktreeMode
   defaultHarness: string
+  defaultModel: string
   handoffEditor: HandoffEditor
   handoffCustomUri?: string
   handoffCommandTemplate: string
@@ -125,6 +128,7 @@ export type RegisteredProject = ProjectRow & {
   kanbanMode?: KanbanMode
   defaultWorktreeMode?: WorktreeMode
   defaultHarness?: string
+  defaultModel?: string
   worktreeBaseDir?: string
   addedAt: number
 }
@@ -156,6 +160,7 @@ export type LiveTask = {
   taskID: string
   status: TaskStatus
   harness?: string
+  model?: string
   sessionID?: string
   sessionTitle?: string
   sessionUpdated?: number
@@ -192,6 +197,7 @@ export type AgentEventInput = {
   projectId?: string
   cwd?: string
   harness?: string
+  model?: string
   sessionId?: string
   sessionTitle?: string
   cost?: number

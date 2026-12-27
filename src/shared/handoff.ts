@@ -68,6 +68,7 @@ export type CommandTemplateVars = {
   title?: string
   prompt?: string
   harness?: string
+  model?: string
   taskId?: string
 }
 
@@ -83,12 +84,13 @@ export function renderCommandTemplate(template: string, vars: CommandTemplateVar
     title: shellQuote(vars.title ?? ""),
     prompt: shellQuote(vars.prompt ?? ""),
     harness: vars.harness?.trim() ? shellQuote(vars.harness.trim()) : "",
+    model: vars.model?.trim() ? shellQuote(vars.model.trim()) : "",
     taskId: shellQuote(vars.taskId ?? ""),
   }
-  const rendered = base.replace(/\{\{(dir|branch|title|prompt|harness|taskId)\}\}/g, (_match, key: string) => {
+  const rendered = base.replace(/\{\{(dir|branch|title|prompt|harness|model|taskId)\}\}/g, (_match, key: string) => {
     return values[key] ?? ""
   })
-  // Tidy dangling `&&` when optional harness/prompt placeholders were empty.
+  // Tidy dangling `&&` when optional harness/model/prompt placeholders were empty.
   return rendered
     .replace(/\s+&&\s*(?=$|&&)/g, "")
     .replace(/^\s*&&\s*/g, "")

@@ -40,6 +40,23 @@ describe("renderCommandTemplate", () => {
         dir: "/tmp/repo",
       }),
     ).toBe("cd /tmp/repo")
+
+    expect(
+      renderCommandTemplate("cd {{dir}} && {{harness}} --model {{model}} {{prompt}}", {
+        dir: "/tmp/repo",
+        harness: "claude-code",
+        model: "claude-opus-5-6",
+        prompt: "Review diff",
+      }),
+    ).toBe("cd /tmp/repo && claude-code --model claude-opus-5-6 'Review diff'")
+
+    expect(
+      renderCommandTemplate("cd {{dir}} && {{harness}} --model {{model}}", {
+        dir: "/tmp/repo",
+        harness: "unsloth",
+        model: "qwen-4 special's",
+      }),
+    ).toBe("cd /tmp/repo && unsloth --model 'qwen-4 special'\\''s'")
   })
 })
 

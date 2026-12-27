@@ -46,6 +46,7 @@ export const DEFAULT_PREFS: Prefs = {
   initialPrompt: "",
   defaultWorktreeMode: "branch",
   defaultHarness: "",
+  defaultModel: "",
   handoffEditor: "vscode",
   handoffCommandTemplate: DEFAULT_COMMAND_TEMPLATE,
   defaultHandoffAction: "copy-command",
@@ -377,6 +378,7 @@ export type CreateTaskInput = {
   directory?: string
   sessionID?: string
   harness?: string
+  model?: string
   prompt?: string
   externalUrl?: string
   manualTodos?: readonly TodoItem[]
@@ -418,6 +420,7 @@ export function createTask(board: Board, input: CreateTaskInput): Board {
     tagIDs: tagIDs.length ? tagIDs : undefined,
     sessionID: input.sessionID,
     harness: input.harness?.trim() || undefined,
+    model: input.model?.trim() || undefined,
     prompt: input.prompt?.trim() || undefined,
     externalUrl: input.externalUrl?.trim() || undefined,
     manualTodos,
@@ -451,6 +454,7 @@ export type UpdateTaskPatch = {
   categoryID?: string
   tagIDs?: string[]
   harness?: string
+  model?: string
   prompt?: string
   externalUrl?: string
   manualTodos?: readonly TodoItem[]
@@ -479,6 +483,7 @@ export function updateTask(board: Board, taskID: string, patch: UpdateTaskPatch,
             title: patch.title?.trim() || item.title,
             notes: patch.notes === undefined ? item.notes : patch.notes.trim() || undefined,
             harness: patch.harness === undefined ? item.harness : patch.harness.trim() || undefined,
+            model: patch.model === undefined ? item.model : patch.model.trim() || undefined,
             prompt: patch.prompt === undefined ? item.prompt : patch.prompt.trim() || undefined,
             externalUrl: patch.externalUrl === undefined ? item.externalUrl : patch.externalUrl.trim() || undefined,
             manualTodos: patch.manualTodos === undefined ? item.manualTodos : normalizeManualTodos(patch.manualTodos),
@@ -882,6 +887,7 @@ export function normalizeBoard(input: Partial<Board> | undefined): Board {
       tagIDs: tagIDs.length ? tagIDs : undefined,
       sessionID: typeof raw.sessionID === "string" ? raw.sessionID : undefined,
       harness: typeof raw.harness === "string" && raw.harness.trim() ? raw.harness.trim() : undefined,
+      model: typeof raw.model === "string" && raw.model.trim() ? raw.model.trim() : undefined,
       prompt: typeof raw.prompt === "string" && raw.prompt.trim() ? raw.prompt.trim() : undefined,
       externalUrl: typeof raw.externalUrl === "string" && raw.externalUrl.trim() ? raw.externalUrl.trim() : undefined,
       manualTodos: normalizeManualTodos(raw.manualTodos),

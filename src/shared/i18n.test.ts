@@ -83,9 +83,16 @@ describe("i18n", () => {
       "help.tour.title",
       "help.tour.body",
       "help.tour.start",
+      "task.field.model",
+      "task.field.model.placeholder",
+      "detail.model",
+      "settings.defaultModel",
+      "settings.defaultModel.description",
     ]) {
       expect(messages[key], key).toBeTruthy()
     }
+    expect(messages["settings.commandTemplate.description"]).toContain("{{model}}")
+    expect(messagesPtBR["settings.commandTemplate.description"]).toContain("{{model}}")
   })
 
   it("maintains strict 100% key and placeholder parity between English and PT-BR", () => {

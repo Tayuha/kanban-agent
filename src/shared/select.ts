@@ -4,9 +4,14 @@ import { tasksFor, archivedTasks, categories } from "./board.ts"
 export function matchesQuery(task: Task, query: string): boolean {
   const needle = query.trim().toLowerCase()
   if (!needle) return true
-  return [task.title, task.branch, task.projectName, task.notes ?? ""].some((value) =>
-    value.toLowerCase().includes(needle),
-  )
+  return [
+    task.title,
+    task.branch,
+    task.projectName,
+    task.harness ?? "",
+    task.model ?? "",
+    task.notes ?? "",
+  ].some((value) => value.toLowerCase().includes(needle))
 }
 
 /** Tags use AND semantics: a task must carry every selected tag. */

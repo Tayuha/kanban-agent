@@ -70,7 +70,8 @@ describe("MCP stdio server", () => {
           projectId: project.id,
           title: "MCP created task",
           branch: "feature/mcp-demo",
-          harness: "claude",
+          harness: "claude-code",
+          model: "claude-opus-5-6",
           prompt: "Ship MCP tests",
         },
       },
@@ -92,8 +93,24 @@ describe("MCP stdio server", () => {
 
     const createRes = await waitFor(4)
     const createdText = (createRes?.result as { content: [{ text: string }] }).content[0].text
-    const createdTask = (JSON.parse(createdText) as { task: { id: string; harness: string } }).task
-    expect(createdTask.harness).toBe("claude")
+    const createdTask = (JSON.parse(createdText) as { task: { id: string; harness: string; model: string } }).task
+    expect(createdTask.harness).toBe("claude-code")
+    expect(createdTask.model).toBe("claude-opus-5-6")
+
+    send({
+      jsonrpc: "2.0",
+      id: 8,
+      method: "tools/call",
+      params: {
+        name: "update_task",
+        arguments: {
+          projectId: project.id,
+          taskId: createdTask.id,
+          harness: "antigravity",
+          model: "gemini-helium-high",
+        },
+      },
+    })
 
     send({
       jsonrpc: "2.0",
@@ -113,7 +130,8 @@ describe("MCP stdio server", () => {
         arguments: {
           taskId: createdTask.id,
           status: "running",
-          harness: "claude",
+          harness: "antigravity",
+          model: "gemini-helium-high",
           cost: 0.12,
           todos: [{ content: "Verify MCP", status: "completed" }],
         },
@@ -126,16 +144,21 @@ describe("MCP stdio server", () => {
       params: { name: "get_task", arguments: { projectId: project.id, taskId: createdTask.id } },
     })
 
+    await waitFor(8)
     await waitFor(5)
     await waitFor(6)
     const getRes = await waitFor(7)
     const getText = (getRes?.result as { content: [{ text: string }] }).content[0].text
     const detail = JSON.parse(getText) as {
-      task: { categoryID: string }
-      live: { status: string; cost: number; todos: { done: number; total: number } }
+      task: { categoryID: string; harness?: string; model?: string }
+      live: { status: string; harness?: string; model?: string; cost: number; todos: { done: number; total: number } }
     }
     expect(detail.task.categoryID).toBe("in-progress")
+    expect(detail.task.harness).toBe("antigravity")
+    expect(detail.task.model).toBe("gemini-helium-high")
     expect(detail.live.status).toBe("running")
+    expect(detail.live.harness).toBe("antigravity")
+    expect(detail.live.model).toBe("gemini-helium-high")
     expect(detail.live.cost).toBe(0.12)
     expect(detail.live.todos.done).toBe(1)
 

@@ -101,6 +101,7 @@ export const MCP_TOOLS = [
         notes: { type: "string" },
         prompt: { type: "string" },
         harness: { type: "string" },
+        model: { type: "string" },
         externalUrl: { type: "string" },
         tagIds: { type: "array", items: { type: "string" } },
         makeWorktree: { type: "boolean" },
@@ -112,7 +113,7 @@ export const MCP_TOOLS = [
   },
   {
     name: "update_task",
-    description: "Update a task's title, notes, prompt, harness, link, column, tags, or manualTodos.",
+    description: "Update a task's title, notes, prompt, harness, model, link, column, tags, or manualTodos.",
     inputSchema: {
       type: "object",
       properties: {
@@ -122,6 +123,7 @@ export const MCP_TOOLS = [
         notes: { type: "string" },
         prompt: { type: "string" },
         harness: { type: "string" },
+        model: { type: "string" },
         externalUrl: { type: "string" },
         categoryId: { type: "string" },
         tagIds: { type: "array", items: { type: "string" } },
@@ -182,6 +184,7 @@ export const MCP_TOOLS = [
         projectId: { type: "string" },
         cwd: { type: "string", description: "Working directory used to match a task if taskId is omitted." },
         harness: { type: "string" },
+        model: { type: "string" },
         sessionId: { type: "string" },
         sessionTitle: { type: "string" },
         cost: { type: "number" },
@@ -448,6 +451,7 @@ export class KanbanMcpHandler {
           notes: typeof args.notes === "string" ? args.notes : undefined,
           prompt: typeof args.prompt === "string" ? args.prompt : undefined,
           harness: typeof args.harness === "string" ? args.harness : undefined,
+          model: typeof args.model === "string" ? args.model : undefined,
           externalUrl: typeof args.externalUrl === "string" ? args.externalUrl : undefined,
           tagIDs: Array.isArray(args.tagIds) ? args.tagIds.filter((t): t is string => typeof t === "string") : undefined,
         })
@@ -468,6 +472,7 @@ export class KanbanMcpHandler {
           notes: typeof args.notes === "string" ? args.notes : undefined,
           prompt: typeof args.prompt === "string" ? args.prompt : undefined,
           harness: typeof args.harness === "string" ? args.harness : undefined,
+          model: typeof args.model === "string" ? args.model : undefined,
           externalUrl: typeof args.externalUrl === "string" ? args.externalUrl : undefined,
           categoryID: typeof args.categoryId === "string" ? args.categoryId : undefined,
           tagIDs: Array.isArray(args.tagIds) ? args.tagIds.filter((t): t is string => typeof t === "string") : undefined,
@@ -509,6 +514,7 @@ export class KanbanMcpHandler {
           projectId: typeof args.projectId === "string" ? args.projectId : undefined,
           cwd: typeof args.cwd === "string" ? args.cwd : undefined,
           harness: typeof args.harness === "string" ? args.harness : undefined,
+          model: typeof args.model === "string" ? args.model : undefined,
           sessionId: typeof args.sessionId === "string" ? args.sessionId : undefined,
           sessionTitle: typeof args.sessionTitle === "string" ? args.sessionTitle : undefined,
           cost: typeof args.cost === "number" ? args.cost : undefined,

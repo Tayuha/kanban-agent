@@ -107,12 +107,12 @@ Usage:
   kanban-agent serve [--port 4310] [--host 127.0.0.1] [--project <dir>] [--mode <full|simple>] [--preset <default|engineering>] [--no-open]
   kanban-agent mcp
   kanban-agent report --status <running|idle|none> [--task <id>] [--cwd <dir>] [--project <id>]
-                      [--harness <name>] [--session <id>] [--title <str>] [--cost <num>] [--todos-json <json>]
+                      [--harness <name>] [--model <name>] [--session <id>] [--title <str>] [--cost <num>] [--todos-json <json>]
   kanban-agent projects list
   kanban-agent projects add <dir> [--name <name>] [--mode <full|simple>] [--preset <default|engineering>]
   kanban-agent projects remove <id>
   kanban-agent tasks list --project <id> [--column <id>] [--query <text>]
-  kanban-agent tasks create --project <id> --title <title> [--branch <name>] [--worktree] [--detached] [--prompt <text>] [--harness <name>]
+  kanban-agent tasks create --project <id> --title <title> [--branch <name>] [--worktree] [--detached] [--prompt <text>] [--harness <name>] [--model <name>]
   kanban-agent tasks move --project <id> --task <id> --column <id>
   kanban-agent skill print
   kanban-agent skill install [--target <project|claude|agents|path>] [--dir <path>] [--force]
@@ -236,6 +236,7 @@ async function cmdReport(flags: Map<string, string | true>): Promise<void> {
     projectId: flagString(flags, "project"),
     cwd: flagString(flags, "cwd"),
     harness: flagString(flags, "harness"),
+    model: flagString(flags, "model"),
     sessionId: flagString(flags, "session"),
     sessionTitle: flagString(flags, "title"),
     cost,
@@ -316,6 +317,7 @@ async function cmdTasks(sub: string | undefined, flags: Map<string, string | tru
       prompt: flagString(flags, "prompt"),
       notes: flagString(flags, "notes"),
       harness: flagString(flags, "harness"),
+      model: flagString(flags, "model"),
       makeWorktree: flags.has("worktree"),
       worktreeMode: flags.has("detached") ? "detached" : "branch",
     })

@@ -41,7 +41,8 @@ describe("LiveAggregator", () => {
       {
         cwd: "/worktrees/ui/",
         status: "running",
-        harness: "claude",
+        harness: "claude-code",
+        model: "claude-opus-5-6",
         sessionId: "ses_1",
         cost: 0.42,
         todos: [{ content: "Implement", status: "in_progress" }],
@@ -53,11 +54,14 @@ describe("LiveAggregator", () => {
     )
     expect(ingest1.matched).toBe(true)
     expect(ingest1.taskID).toBe("task_1")
+    expect(ingest1.record?.harness).toBe("claude-code")
+    expect(ingest1.record?.model).toBe("claude-opus-5-6")
 
     const snap1 = live.snapshot(board, 150)
     expect(snap1.tasks.task_1?.status).toBe("running")
     expect(snap1.tasks.task_1?.cost).toBe(0.42)
-    expect(snap1.tasks.task_1?.harness).toBe("claude")
+    expect(snap1.tasks.task_1?.harness).toBe("claude-code")
+    expect(snap1.tasks.task_1?.model).toBe("claude-opus-5-6")
     expect(snap1.tasks.task_1?.runningSubagents).toBe(1)
     expect(snap1.tasks.task_1?.todos?.items[0]?.content).toBe("Implement")
 

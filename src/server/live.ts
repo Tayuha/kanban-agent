@@ -30,6 +30,7 @@ type StoredLiveRecord = {
   projectID?: string
   status: TaskStatus
   harness?: string
+  model?: string
   sessionID?: string
   sessionTitle?: string
   cost: number
@@ -206,6 +207,7 @@ export class LiveAggregator {
       projectID,
       status,
       harness: input.harness?.trim() || previous?.harness || task?.harness,
+      model: input.model?.trim() || previous?.model || task?.model,
       sessionID: input.sessionId?.trim() || previous?.sessionID,
       sessionTitle: input.sessionTitle?.trim() || previous?.sessionTitle,
       cost,
@@ -227,6 +229,7 @@ export class LiveAggregator {
       taskID: next.taskID,
       status: next.status,
       harness: next.harness,
+      model: next.model,
       sessionID: next.sessionID,
       sessionTitle: next.sessionTitle,
       sessionUpdated: next.updatedAt,
@@ -267,6 +270,7 @@ export class LiveAggregator {
           taskID: task.id,
           status: "none",
           harness: task.harness,
+          model: task.model,
           sessionID: task.sessionID,
           cost: 0,
           subagents: [],
@@ -280,6 +284,7 @@ export class LiveAggregator {
         taskID: task.id,
         status: record.status,
         harness: record.harness ?? task.harness,
+        model: record.model ?? task.model,
         sessionID: record.sessionID ?? task.sessionID,
         sessionTitle: record.sessionTitle,
         sessionUpdated: record.updatedAt,
