@@ -24,7 +24,7 @@ const STEPS: readonly TourStep[] = [
   { target: "settings", titleKey: "tour.step.settings.title", bodyKey: "tour.step.settings.body" },
 ]
 
-const SPOTLIGHT_PAD = 6
+const SPOTLIGHT_PAD = 4
 const VIEWPORT_MARGIN = 12
 const CARD_GAP = 14
 const CARD_MAX_WIDTH = 380
@@ -169,7 +169,7 @@ export function OnboardingTour(props: { onClose(): void; onComplete(): void }) {
 
   return (
     <div class="kb-tour-layer">
-      <div class="kb-tour-backdrop" aria-hidden="true" />
+      <div class="kb-tour-backdrop" aria-hidden="true" data-has-spotlight={rect() ? "true" : undefined} />
       <Show when={rect()}>
         {(target) => <div class="kb-tour-spotlight" aria-hidden="true" style={spotlightStyle(target())} />}
       </Show>

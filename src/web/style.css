@@ -943,7 +943,7 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--kb-tag) 22%, transpa
   position: fixed;
   right: 16px;
   bottom: 16px;
-  z-index: 80;
+  z-index: 100;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -983,7 +983,7 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--kb-tag) 22%, transpa
   gap: 4px;
   padding-bottom: 8px;
   border-bottom: 1px solid var(--kb-border);
-  margin-bottom: 12px;
+  margin-bottom: 0;
 }
 .kb-server-tabs button {
   all: unset;
@@ -1020,14 +1020,17 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--kb-tag) 22%, transpa
   position: fixed;
   inset: 0;
   z-index: 90;
-  background: rgba(0, 0, 0, 0.32);
+  background: rgba(0, 0, 0, 0.36);
+}
+.kb-tour-backdrop[data-has-spotlight="true"] {
+  background: transparent;
 }
 .kb-tour-spotlight {
   position: fixed;
   z-index: 91;
   border-radius: 10px;
   border: 2px solid var(--kb-accent);
-  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.28), 0 0 0 4px color-mix(in oklab, var(--kb-accent) 32%, transparent);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.36), 0 0 0 4px color-mix(in oklab, var(--kb-accent) 30%, transparent);
   pointer-events: none;
   transition: top 180ms ease, left 180ms ease, width 180ms ease, height 180ms ease;
 }
@@ -1075,12 +1078,17 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--kb-tag) 22%, transpa
   gap: 6px;
 }
 .kb-tour-dot {
+  appearance: none;
+  border: 0;
+  padding: 0;
   width: 7px;
   height: 7px;
   border-radius: 999px;
   background: var(--kb-border-strong);
+  cursor: pointer;
   transition: background 140ms ease, width 140ms ease;
 }
+.kb-tour-dot:focus-visible { outline: 2px solid var(--kb-info); outline-offset: 2px; }
 .kb-tour-dot[data-active="true"] {
   width: 18px;
   background: var(--kb-accent);

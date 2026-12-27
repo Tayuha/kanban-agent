@@ -14,8 +14,8 @@ async function maybeScreenshot(page: import("@playwright/test").Page, filename: 
   await mkdir(screenshotDir, { recursive: true })
   // Dismiss transient toasts so screenshots show the unobstructed board/drawer
   const closeToasts = page.locator('.kb-toast button[aria-label="Dismiss"]')
-  while ((await closeToasts.count()) > 0) {
-    await closeToasts.first().click().catch(() => undefined)
+  for (let i = 0; i < 10 && (await closeToasts.count()) > 0; i++) {
+    await closeToasts.first().click({ timeout: 1500 }).catch(() => undefined)
   }
   await page.screenshot({ path: join(screenshotDir, filename), fullPage: false })
 }
@@ -479,5 +479,200 @@ test("simplified engineering mode: non-Git folder, PT-BR, checklist, detail draw
     await rm(dataDir, { recursive: true, force: true }).catch(() => undefined)
     await rm(engFolder, { recursive: true, force: true }).catch(() => undefined)
     await rm(defaultFolder, { recursive: true, force: true }).catch(() => undefined)
+  }
+})
+
+test("phase 2: first-visit tour banner, 6-step guided onboarding tour, reopen flows, and server quick-start dialog (PT-BR)", async ({
+  page,
+}) => {
+  const configDir = await mkdtemp(join(tmpdir(), "ka-e2e-p2-cfg-"))
+  const dataDir = await mkdtemp(join(tmpdir(), "ka-e2e-p2-data-"))
+  const engFolder = await mkdtemp(join(tmpdir(), "ka-e2e-p2-eng-"))
+
+  const server = await startServerProcess(configDir, dataDir)
+  const serverPort = new URL(server.url).port
+  const consoleErrors: string[] = []
+  const pageErrors: string[] = []
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text())
+  })
+  page.on("pageerror", (error) => pageErrors.push(error.message))
+
+  try {
+    await page.emulateMedia({ colorScheme: "light" })
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.goto(server.authUrl, { waitUntil: "networkidle" })
+    expect(page.url()).toBe(`${server.url}/`)
+
+    // 1. Fresh config shows non-blocking first-visit tour banner
+    const tourBanner = page.locator('[data-tour-banner="true"]')
+    await expect(tourBanner).toBeVisible()
+
+    // Switch language to PT-BR while banner stays non-blocking
+    await page.getByRole("button", { name: "Settings" }).click()
+    const settingsDialog = page.getByRole("dialog", { name: "Settings" })
+    await settingsDialog.getByLabel("Language").selectOption("pt-BR")
+    const settingsPt = page.getByRole("dialog", { name: "Configurações" })
+    await expect(settingsPt).toBeVisible()
+    await settingsPt.getByRole("button", { name: "Fechar" }).first().click()
+    await expect(tourBanner).toBeVisible()
+    await expect(tourBanner).toContainText("Iniciar tour (6 passos)")
+
+    // Register a non-Git Engineering folder with 2 sample cards so the board behind the spotlight is populated
+    await page.getByRole("button", { name: "Adicionar projeto" }).click()
+    const projectsDialog = page.getByRole("dialog", { name: "Projetos" })
+    await projectsDialog.getByLabel("Caminho da pasta local").fill(engFolder)
+    await projectsDialog.getByLabel("Tipo de Kanban").selectOption("simple")
+    await projectsDialog.getByLabel("Modelo de etapas").selectOption("engineering")
+    await projectsDialog.getByRole("button", { name: "Adicionar projeto" }).click()
+    await expect(projectsDialog.getByText("Pasta", { exact: true })).toBeVisible()
+    await projectsDialog.getByRole("button", { name: "Fechar" }).first().click()
+
+    await page.getByRole("button", { name: "Nova tarefa" }).first().click()
+    const taskDialog1 = page.getByRole("dialog", { name: "Nova tarefa" })
+    await taskDialog1.getByLabel("Título").fill("Levantamento topográfico")
+    await taskDialog1.getByLabel("Coluna").selectOption("briefing")
+    await taskDialog1.getByLabel("Checklist passo a passo").fill("Conferir curvas de nível")
+    await taskDialog1.getByRole("button", { name: "Adicionar etapa" }).click()
+    await taskDialog1.getByRole("button", { name: "Criar tarefa" }).click()
+
+    await page.getByRole("button", { name: "Nova tarefa" }).first().click()
+    const taskDialog2 = page.getByRole("dialog", { name: "Nova tarefa" })
+    await taskDialog2.getByLabel("Título").fill("Compatibilização estrutural")
+    await taskDialog2.getByLabel("Coluna").selectOption("anteprojeto")
+    await taskDialog2.getByLabel("Checklist passo a passo").fill("Validar pilares e vigas")
+    await taskDialog2.getByRole("button", { name: "Adicionar etapa" }).click()
+    await taskDialog2.getByRole("button", { name: "Criar tarefa" }).click()
+
+    await expect(page.locator(".kb-col-title")).toHaveCount(5)
+    await expect(tourBanner).toBeVisible()
+
+    // 2. Start tour from the banner and walk through all 6 steps
+    await tourBanner.getByRole("button", { name: "Iniciar tour (6 passos)" }).click()
+    const tourDialog = page.locator('[data-tour-dialog="true"]')
+    const spotlight = page.locator(".kb-tour-spotlight")
+    await expect(tourDialog).toBeVisible()
+    await expect(tourBanner).toHaveCount(0)
+
+    const expectedSteps: { id: string; counter: string }[] = [
+      { id: "server", counter: "Passo 1 de 6" },
+      { id: "projects", counter: "Passo 2 de 6" },
+      { id: "mode", counter: "Passo 3 de 6" },
+      { id: "columns", counter: "Passo 4 de 6" },
+      { id: "new-task", counter: "Passo 5 de 6" },
+      { id: "settings", counter: "Passo 6 de 6" },
+    ]
+
+    for (let i = 0; i < expectedSteps.length; i++) {
+      const step = expectedSteps[i]!
+      await expect(tourDialog).toHaveAttribute("data-tour-step", step.id)
+      await expect(tourDialog).toContainText(step.counter)
+      await expect(spotlight).toBeVisible()
+
+      if (i === 0) {
+        await expect(tourDialog.getByRole("button", { name: "Anterior" })).toBeDisabled()
+      } else {
+        await expect(tourDialog.getByRole("button", { name: "Anterior" })).toBeEnabled()
+      }
+
+      if (step.id === "columns") {
+        await expect(tourDialog).toContainText(/colunas/i)
+        await expect(tourDialog).toContainText(/etapas/i)
+        await expect(tourDialog).toContainText(/Engenharia/i)
+        await page.waitForTimeout(250)
+        await maybeScreenshot(page, "tour-step-columns-ptbr.png")
+      }
+
+      if (i < expectedSteps.length - 1) {
+        await tourDialog.getByRole("button", { name: "Próximo" }).click()
+      }
+    }
+
+    // Verify Back navigation from step 6 -> step 5 and Next back to step 6
+    await tourDialog.getByRole("button", { name: "Anterior" }).click()
+    await expect(tourDialog).toHaveAttribute("data-tour-step", "new-task")
+    await expect(tourDialog).toContainText("Passo 5 de 6")
+    await tourDialog.getByRole("button", { name: "Próximo" }).click()
+    await expect(tourDialog).toHaveAttribute("data-tour-step", "settings")
+    await expect(tourDialog).toContainText("Passo 6 de 6")
+
+    // Finish tour and confirm tourCompleted persists across reload
+    await tourDialog.getByRole("button", { name: "Concluir tour" }).click()
+    await expect(tourDialog).toHaveCount(0)
+    await expect(tourBanner).toHaveCount(0)
+
+    await expect
+      .poll(async () => {
+        const res = await fetch(`${server.url}/api/prefs`, {
+          headers: { Authorization: `Bearer ${server.token}` },
+        })
+        const json = (await res.json()) as { tourCompleted?: boolean }
+        return json.tourCompleted
+      })
+      .toBe(true)
+
+    await page.reload({ waitUntil: "networkidle" })
+    await expect(page.locator(".kb-col-title")).toHaveCount(5)
+    await expect(tourBanner).toHaveCount(0)
+
+    // 3. Reopen tour via topbar Tour button and close via Escape
+    await page.locator('[data-action="tour"]').click()
+    await expect(tourDialog).toBeVisible()
+    await expect(tourDialog).toHaveAttribute("data-tour-step", "server")
+    await page.keyboard.press("Escape")
+    await expect(tourDialog).toHaveCount(0)
+
+    // Reopen tour via Help view and close via Skip
+    await page.getByRole("button", { name: "Ajuda" }).click()
+    await page.getByRole("button", { name: "Iniciar tour guiado" }).click()
+    await expect(tourDialog).toBeVisible()
+    await tourDialog.getByRole("button", { name: "Pular tour" }).click()
+    await expect(tourDialog).toHaveCount(0)
+
+    // Return to Board view before opening Server Quick-Start Dialog
+    await page.getByRole("button", { name: "Quadro", exact: true }).click()
+    await expect(page.locator(".kb-col-title")).toHaveCount(5)
+
+    // 4. Open Server Quick-Start Dialog by clicking topbar server status pill
+    await page.locator('[data-tour="server"]').click()
+    const serverDialog = page.getByRole("dialog", { name: "Servidor e Início Rápido" })
+    await expect(serverDialog).toBeVisible()
+
+    // Direct use tab
+    const directTab = serverDialog.locator('[data-server-tab="direct"]')
+    await expect(directTab).toHaveAttribute("aria-selected", "true")
+    await expect(serverDialog).toContainText(server.url)
+    await expect(serverDialog.locator("dt", { hasText: "Porta" })).toBeVisible()
+    await expect(serverDialog.getByText(serverPort, { exact: true })).toBeVisible()
+    await expect(serverDialog.locator("dt", { hasText: "PID" })).toBeVisible()
+    await expect(serverDialog).toContainText("kanban-agent open")
+    await expect(serverDialog).toContainText("scripts/open-kanban.sh")
+
+    // Click Reconnect / check server and verify connected toast + online status
+    await serverDialog.getByRole("button", { name: "Reconectar / verificar servidor" }).click()
+    await expect(page.locator(".kb-toast", { hasText: "Conectado ao servidor local." })).toBeVisible()
+    await expect(serverDialog.locator('.kb-conn[data-state="connected"]')).toBeVisible()
+
+    // Switch to Agents / Claude Code tab
+    const agentsTab = serverDialog.locator('[data-server-tab="agents"]')
+    await agentsTab.click()
+    await expect(agentsTab).toHaveAttribute("aria-selected", "true")
+    await expect(serverDialog).toContainText("claude mcp add kanban-agent -- kanban-agent mcp")
+    await expect(serverDialog).toContainText('"mcpServers"')
+    await expect(serverDialog).toContainText('"kanban-agent"')
+    await expect(serverDialog).toContainText('"args"')
+    await maybeScreenshot(page, "server-dialog-agents-ptbr.png")
+
+    await serverDialog.getByRole("button", { name: "Fechar" }).first().click()
+    await expect(serverDialog).toHaveCount(0)
+
+    expect(consoleErrors).toEqual([])
+    expect(pageErrors).toEqual([])
+  } finally {
+    server.proc.kill("SIGTERM")
+    await new Promise((r) => setTimeout(r, 300))
+    await rm(configDir, { recursive: true, force: true }).catch(() => undefined)
+    await rm(dataDir, { recursive: true, force: true }).catch(() => undefined)
+    await rm(engFolder, { recursive: true, force: true }).catch(() => undefined)
   }
 })
