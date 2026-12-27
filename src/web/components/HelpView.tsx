@@ -1,8 +1,8 @@
 import { For, Show } from "solid-js"
 import { useApp } from "../context.tsx"
-import { Keybind } from "../ui/primitives.tsx"
+import { Button, Keybind } from "../ui/primitives.tsx"
 
-export function HelpView() {
+export function HelpView(props: { onStartTour?: () => void; onOpenServer?: () => void } = {}) {
   const app = useApp()
   const isSimple = () => app.kanbanMode() === "simple"
   const rows = (): { keys: readonly string[]; text: string }[] => [
@@ -22,6 +22,19 @@ export function HelpView() {
 
   return (
     <div class="kb-help">
+      <div class="kb-section">
+        <span class="kb-section-title">{app.t("help.tour.title")}</span>
+        <span class="kb-note">{app.t("help.tour.body")}</span>
+        <div class="kb-detail-actions">
+          <Button variant="contrast" icon="help" onClick={() => props.onStartTour?.()}>
+            {app.t("help.tour.start")}
+          </Button>
+          <Button variant="neutral" icon="terminal" onClick={() => props.onOpenServer?.()}>
+            {app.t("action.server")}
+          </Button>
+        </div>
+      </div>
+
       <div class="kb-section">
         <span class="kb-section-title">{app.t("help.title")}</span>
         <span class="kb-note">{app.t(isSimple() ? "help.intro.simple" : "help.intro")}</span>
