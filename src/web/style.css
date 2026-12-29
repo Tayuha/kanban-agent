@@ -1082,6 +1082,33 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--kb-tag) 22%, transpa
 .kb-modal-foot { padding: 10px 16px; border-top: 1px solid var(--kb-border); display: flex; justify-content: flex-end; gap: 6px; }
 
 .kb-form { display: flex; flex-direction: column; gap: 11px; }
+.kb-wave-loading { display: inline-flex; align-items: center; gap: 7px; }
+.kb-wave-mode { width: 100%; justify-content: space-between; }
+.kb-wave-mode .kb-ctx-mode-btn { flex: 1 1 0; padding: 5px 8px; }
+.kb-wave-mode .kb-ctx-mode-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.kb-wave-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px;
+  border: 1px solid var(--kb-border);
+  border-radius: 8px;
+  background: var(--kb-surface);
+}
+.kb-wave-list { display: flex; flex-direction: column; gap: 5px; max-height: 220px; overflow-y: auto; }
+.kb-wave-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border: 1px solid var(--kb-border);
+  border-radius: 6px;
+  background: var(--kb-panel-bg);
+}
+.kb-wave-item-title { font-size: 12px; font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.kb-wave-item-meta { display: inline-flex; align-items: center; gap: 5px; flex: none; font-size: 11px; color: var(--kb-muted); }
+.kb-wave-empty { font-size: 12px; color: var(--kb-muted); }
 .kb-two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .kb-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .kb-field-label { font-weight: 600; font-size: 11.5px; }

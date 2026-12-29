@@ -21,9 +21,10 @@ import {
   type TaskFilterOptions,
 } from "../../shared/select.ts"
 import type { BoardGroupBy, BoardView as ViewMode, LocalePref, Task } from "../../shared/types.ts"
+import { api, type DispatchMode, type DispatchWaveItem, type HarnessInfo } from "../api-client.ts"
 import { useApp } from "../context.tsx"
 import { Icon } from "../ui/icons.tsx"
-import { Button, IconButton, Select, Tooltip } from "../ui/primitives.tsx"
+import { Button, Dialog, IconButton, Loader, Select, Switch as Toggle, Tooltip } from "../ui/primitives.tsx"
 import { ArchiveView } from "./ArchiveView.tsx"
 import { BoardView } from "./BoardView.tsx"
 import { ClientSummaryDialog } from "./ClientSummaryDialog.tsx"
@@ -57,6 +58,7 @@ export function Workspace() {
   const [showServer, setShowServer] = createSignal(false)
   const [showSummary, setShowSummary] = createSignal(false)
   const [showMetrics, setShowMetrics] = createSignal(false)
+  const [showWave, setShowWave] = createSignal(false)
   const [showTour, setShowTour] = createSignal(false)
   const [tourBannerDismissed, setTourBannerDismissed] = createSignal(false)
   const [showPalette, setShowPalette] = createSignal(false)
@@ -445,6 +447,7 @@ export function Workspace() {
         showServer() ||
         showSummary() ||
         showMetrics() ||
+        showWave() ||
         showTour() ||
         showPalette(),
     )
@@ -461,6 +464,7 @@ export function Workspace() {
     const simple = isSimple()
     const list: PaletteCommand[] = [
       { id: "new-task", label: app.t("command.newTask"), icon: "plus", shortcut: "N", run: () => openNewTask() },
+      { id: "run-wave", label: app.t("action.runWave"), icon: "terminal", disabled: !hasProject || simple, run: () => setShowWave(true) },
       { id: "projects", label: app.t("command.projects"), icon: "folder", run: () => setShowProjects(true) },
       { id: "columns", label: app.t("command.columns"), icon: "sliders", disabled: !hasProject, run: () => setShowColumns(true) },
       { id: "tags", label: app.t("command.tags"), icon: "tags", disabled: !hasProject, run: () => setTagsProjectID(projectID()) },
@@ -672,6 +676,21 @@ export function Workspace() {
               {app.t("action.newTask")}
             </Button>
           </span>
+          <Show when={projectID() && !isSimple()}>
+            <button
+              type="button"
+              class="kb-btn"
+              data-variant="neutral"
+              data-size="small"
+              data-action="run-wave"
+              aria-label={app.t("action.runWave")}
+              title={app.t("wave.description")}
+              onClick={() => setShowWave(true)}
+            >
+              <Icon name="terminal" size="small" />
+              <span>{app.t("action.runWave")}</span>
+            </button>
+          </Show>
           <button
             type="button"
             class="kb-btn"
@@ -1210,6 +1229,9 @@ export function Workspace() {
           onClose={() => setShowMetrics(false)}
         />
       </Show>
+      <Show when={showWave() && projectID() && !isSimple()}>
+        <RunWaveDialog projectID={projectID()} onClose={() => setShowWave(false)} />
+      </Show>
       <Show when={showTour()}>
         <OnboardingTour
           onClose={() => setShowTour(false)}
@@ -1306,5 +1328,326 @@ export function Workspace() {
         <CommandPalette commands={commands()} onClose={() => setShowPalette(false)} />
       </Show>
     </div>
+  )
+}
+
+function RunWaveDialog(props: { projectID: string; onClose(): void }) {
+  const app = useApp()
+  const [harnesses, setHarnesses] = createSignal<HarnessInfo[]>([])
+  const [harnessesLoading, setHarnessesLoading] = createSignal(true)
+  const [harnessesError, setHarnessesError] = createSignal<string | undefined>()
+  const [harnessId, setHarnessId] = createSignal("")
+  const [model, setModel] = createSignal("")
+  const [mode, setMode] = createSignal<DispatchMode>("headless")
+  const [limit, setLimit] = createSignal(1)
+  const [createWorktrees, setCreateWorktrees] = createSignal(true)
+  const [preview, setPreview] = createSignal<DispatchWaveItem[]>([])
+  const [previewLoading, setPreviewLoading] = createSignal(false)
+  const [previewError, setPreviewError] = createSignal<string | undefined>()
+  const [submitting, setSubmitting] = createSignal(false)
+  let previewSeq = 0
+
+  const board = () => app.board(props.projectID)
+  const detected = () => harnesses().filter((harness) => harness.detected)
+  const selectedHarness = () => harnesses().find((harness) => harness.id === harnessId())
+
+  const chooseHarness = (id: string) => {
+    const harness = harnesses().find((item) => item.id === id)
+    setHarnessId(id)
+    if (!harness?.capabilities.headless) setMode("terminal")
+    if (harness?.capabilities.supportsModel === false) setModel("")
+  }
+
+  createEffect(
+    on(
+      () => props.projectID,
+      () => {
+        let cancelled = false
+        setHarnessesLoading(true)
+        setHarnessesError(undefined)
+        void app
+          .fetchHarnesses(props.projectID)
+          .then((list) => {
+            if (cancelled) return
+            setHarnesses(list)
+            const available = list.filter((item) => item.detected)
+            const preferred = app.prefs().defaultHarness
+            const chosen = available.find((item) => item.id === preferred) ?? available[0]
+            if (chosen) {
+              setHarnessId(chosen.id)
+              setMode(chosen.capabilities.headless ? "headless" : "terminal")
+              const preferredModel = app.prefs().defaultModel
+              if (chosen.capabilities.supportsModel !== false && preferredModel) setModel(preferredModel)
+            }
+          })
+          .catch((error) => {
+            if (!cancelled) setHarnessesError(error instanceof Error ? error.message : String(error))
+          })
+          .finally(() => {
+            if (!cancelled) setHarnessesLoading(false)
+          })
+        onCleanup(() => {
+          cancelled = true
+        })
+      },
+    ),
+  )
+
+  createEffect(() => {
+    const id = harnessId()
+    const currentLimit = limit()
+    const currentMode = mode()
+    const worktrees = createWorktrees()
+    const currentModel = model().trim()
+    const seq = ++previewSeq
+    if (!id) {
+      setPreview([])
+      setPreviewError(undefined)
+      setPreviewLoading(false)
+      return
+    }
+    setPreviewLoading(true)
+    setPreviewError(undefined)
+    void api
+      .dispatchWave(props.projectID, {
+        harnessId: id,
+        mode: currentMode,
+        limit: currentLimit,
+        ...(currentModel ? { model: currentModel } : {}),
+        createWorktrees: worktrees,
+        dryRun: true,
+      })
+      .then((result) => {
+        if (seq !== previewSeq) return
+        setPreview(result.results)
+      })
+      .catch((error) => {
+        if (seq !== previewSeq) return
+        setPreview([])
+        setPreviewError(error instanceof Error ? error.message : String(error))
+      })
+      .finally(() => {
+        if (seq === previewSeq) setPreviewLoading(false)
+      })
+  })
+
+  const modelSuggestions = () => {
+    const values = new Set<string>()
+    const harness = selectedHarness()
+    for (const option of harness?.models ?? []) {
+      if (option.model) values.add(option.model)
+    }
+    for (const profile of harness?.profiles ?? []) {
+      if (profile.model) values.add(profile.model)
+    }
+    const preferred = app.prefs().defaultModel
+    if (preferred) values.add(preferred)
+    return [...values]
+  }
+
+  const columnName = (categoryID: string | undefined) => {
+    if (!categoryID) return ""
+    return categories(board(), props.projectID).find((category) => category.id === categoryID)?.name ?? categoryID
+  }
+
+  const taskFor = (taskID: string) => board().tasks.find((task) => task.id === taskID)
+
+  const submit = async () => {
+    const id = harnessId()
+    if (!id || submitting()) return
+    setSubmitting(true)
+    try {
+      const result = await app.dispatchWave(props.projectID, {
+        harnessId: id,
+        mode: mode(),
+        limit: limit(),
+        ...(model().trim() && selectedHarness()?.capabilities.supportsModel !== false
+          ? { model: model().trim() }
+          : {}),
+        createWorktrees: createWorktrees(),
+        dryRun: false,
+      })
+      if (result) props.onClose()
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <Dialog
+      title={app.t("wave.title")}
+      description={app.t("wave.description")}
+      size="large"
+      onClose={props.onClose}
+      footer={
+        <>
+          <Button variant="ghost" onClick={props.onClose} disabled={submitting()}>
+            {app.t("action.cancel")}
+          </Button>
+          <Button
+            variant="contrast"
+            icon="terminal"
+            busy={submitting()}
+            disabled={!harnessId() || detected().length === 0 || harnessesLoading()}
+            data-action="dispatch-wave-submit"
+            onClick={() => void submit()}
+          >
+            {app.t("wave.submit")}
+          </Button>
+        </>
+      }
+    >
+      <div class="kb-form" data-wave-dialog="true">
+        <Show when={harnessesError()}>
+          <div class="kb-error" role="alert">
+            {harnessesError()}
+          </div>
+        </Show>
+        <Show when={!harnessesError() && harnessesLoading()}>
+          <div class="kb-wave-loading">
+            <Loader size="small" />
+            <span class="kb-note">{app.t("dispatch.loading")}</span>
+          </div>
+        </Show>
+        <Show when={!harnessesError() && !harnessesLoading() && detected().length === 0}>
+          <div class="kb-error" role="alert">
+            {app.t("dispatch.empty")}
+          </div>
+        </Show>
+        <Show when={!harnessesError() && !harnessesLoading() && detected().length > 0}>
+          <div class="kb-field">
+            <span class="kb-field-label">{app.t("wave.harness")}</span>
+            <select
+              class="kb-select"
+              aria-label={app.t("wave.harness")}
+              data-wave-field="harness"
+              value={harnessId()}
+              onChange={(event) => chooseHarness(event.currentTarget.value)}
+            >
+              <For each={detected()}>
+                {(harness) => <option value={harness.id}>{harness.name}</option>}
+              </For>
+            </select>
+          </div>
+
+          <div class="kb-two-col">
+            <label class="kb-field">
+              <span class="kb-field-label">{app.t("wave.model")}</span>
+              <input
+                type="text"
+                class="kb-input"
+                aria-label={app.t("wave.model")}
+                data-wave-field="model"
+                list="kb-wave-model-options"
+                placeholder={
+                  selectedHarness()?.capabilities.supportsModel === false
+                    ? app.t("wave.model.unsupported")
+                    : app.t("wave.model.placeholder")
+                }
+                value={model()}
+                disabled={selectedHarness()?.capabilities.supportsModel === false}
+                onInput={(event) => setModel(event.currentTarget.value)}
+              />
+              <datalist id="kb-wave-model-options">
+                <For each={modelSuggestions()}>{(option) => <option value={option} />}</For>
+              </datalist>
+            </label>
+
+            <div class="kb-field">
+              <span class="kb-field-label">{app.t("wave.mode")}</span>
+              <div class="kb-ctx-mode-toggle kb-wave-mode" role="group" aria-label={app.t("wave.mode")}>
+                <button
+                  type="button"
+                  class="kb-ctx-mode-btn"
+                  data-active={mode() === "headless" ? "true" : undefined}
+                  aria-pressed={mode() === "headless"}
+                  disabled={!selectedHarness()?.capabilities.headless}
+                  onClick={() => setMode("headless")}
+                >
+                  {app.t("dispatch.mode.headless")}
+                </button>
+                <button
+                  type="button"
+                  class="kb-ctx-mode-btn"
+                  data-active={mode() === "terminal" ? "true" : undefined}
+                  aria-pressed={mode() === "terminal"}
+                  onClick={() => setMode("terminal")}
+                >
+                  {app.t("dispatch.mode.terminal")}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="kb-two-col">
+            <label class="kb-field">
+              <span class="kb-field-label">{app.t("wave.limit")}</span>
+              <select
+                class="kb-select"
+                aria-label={app.t("wave.limit")}
+                data-wave-field="limit"
+                value={String(limit())}
+                onChange={(event) => setLimit(Number(event.currentTarget.value) || 1)}
+              >
+                <For each={[1, 2, 3, 4, 5]}>{(value) => <option value={String(value)}>{value}</option>}</For>
+              </select>
+            </label>
+
+            <div class="kb-field">
+              <span class="kb-field-label">{app.t("wave.createWorktrees")}</span>
+              <div class="kb-switch-row">
+                <span class="kb-switch-description">{app.t("wave.createWorktrees.hint")}</span>
+                <Toggle
+                  label={app.t("wave.createWorktrees")}
+                  checked={createWorktrees()}
+                  onChange={setCreateWorktrees}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div class="kb-wave-preview" data-wave-preview="true">
+            <div class="kb-section-head">
+              <span class="kb-section-title">{app.t("wave.preview.title")}</span>
+              <span class="kb-note">{app.t("wave.preview.count", { count: preview().length })}</span>
+            </div>
+            <Show when={previewLoading()}>
+              <div class="kb-wave-loading">
+                <Loader size="small" />
+                <span class="kb-note">{app.t("wave.preview.loading")}</span>
+              </div>
+            </Show>
+            <Show when={!previewLoading() && previewError()}>
+              <div class="kb-error" role="alert">
+                {previewError()}
+              </div>
+            </Show>
+            <Show when={!previewLoading() && !previewError() && preview().length === 0}>
+              <div class="kb-wave-empty">{app.t("wave.preview.empty")}</div>
+            </Show>
+            <Show when={!previewLoading() && !previewError() && preview().length > 0}>
+              <div class="kb-wave-list">
+                <For each={preview()}>
+                  {(item) => {
+                    const task = () => taskFor(item.taskId)
+                    return (
+                      <div class="kb-wave-item" data-wave-task={item.taskId}>
+                        <span class="kb-wave-item-title">{item.title ?? task()?.title ?? item.taskId}</span>
+                        <span class="kb-wave-item-meta">
+                          {columnName(task()?.categoryID)}
+                          <Show when={createWorktrees() && task() && !task()?.worktreePath}>
+                            <span class="kb-badge">{app.t("wave.preview.worktree")}</span>
+                          </Show>
+                        </span>
+                      </div>
+                    )
+                  }}
+                </For>
+              </div>
+            </Show>
+          </div>
+        </Show>
+      </div>
+    </Dialog>
   )
 }

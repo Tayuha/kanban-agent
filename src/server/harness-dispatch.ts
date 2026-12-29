@@ -181,7 +181,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
 }
 
-function normalizeHarnessAlias(raw: string): HarnessId | undefined {
+export function normalizeHarnessAlias(raw: string): HarnessId | undefined {
   const value = raw.trim().toLowerCase()
   if (!value) return undefined
   if (isHarnessId(value)) return value

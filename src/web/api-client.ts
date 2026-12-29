@@ -81,6 +81,33 @@ export type DispatchResult = {
   warning?: string
 }
 
+export type DispatchWavePayload = {
+  harnessId: string
+  mode?: DispatchMode
+  model?: string
+  agent?: string
+  limit: number
+  categoryId?: string
+  tagIds?: string[]
+  createWorktrees?: boolean
+  dryRun?: boolean
+}
+
+export type DispatchWaveItem = {
+  taskId: string
+  title?: string
+  started: boolean
+  worktreePath?: string
+  error?: string
+}
+
+export type DispatchWaveResult = {
+  ok: boolean
+  dryRun: boolean
+  limit: number
+  results: DispatchWaveItem[]
+}
+
 export type TaskLogsResponse = {
   projectId: string
   taskId: string
@@ -258,6 +285,15 @@ export const api = {
   dispatchTask: (projectID: string, taskId: string, payload: DispatchTaskPayload) =>
     requestJson<DispatchResult>(
       `/api/projects/${encodeURIComponent(projectID)}/tasks/${encodeURIComponent(taskId)}/dispatch`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  dispatchWave: (projectID: string, payload: DispatchWavePayload) =>
+    requestJson<DispatchWaveResult>(
+      `/api/projects/${encodeURIComponent(projectID)}/dispatch-wave`,
       {
         method: "POST",
         body: JSON.stringify(payload),
