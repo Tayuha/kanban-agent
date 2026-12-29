@@ -81,6 +81,9 @@ claude mcp add kanban-agent -- kanban-agent mcp
 - `claim_next_task({ projectId, categoryId?, tagIds?, owner?, harness?, model?, ttlMs? })` — atomically claims the next eligible unblocked task with a TTL lock.
 - `release_task_claim({ projectId, taskId, owner? })` — releases an active claim lock.
 - `set_brand_profile({ projectId, name?, subtitle?, logoUrl?, primaryColor?, secondaryColor?, clientName?, footerText?, clear? })` — configures or clears the brand identity used in client-facing PDF/print and Markdown summaries.
+- `manage_tags({ projectId, action, tagId?, name?, color?, role?, clientVisible? })` — lists, adds, updates, or deletes project tags, including `role` (`"primary" | "auxiliary"`) and `clientVisible`.
+- `get_client_summary({ projectId, locale?, includeArchived?, includeEmptyStages?, includeNotes?, includeChecklistItems?, uniquePrimaryTag?, tagIds? })` — returns structured client-facing metrics and rendered Markdown (plus suggested `fileName`).
+- `list_task_templates({ projectId })` — lists reusable `taskTemplates` configured on the project's board.
 
 When `kanban-agent serve` is running, the MCP server authenticates using `~/.config/kanban-agent/server.json` so browser views update immediately via SSE. When `serve` is stopped, board tools fall back to reading and writing `kanban-board.json` directly.
 

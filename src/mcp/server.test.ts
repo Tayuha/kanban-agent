@@ -5,6 +5,8 @@ import { join } from "node:path"
 import { PassThrough } from "node:stream"
 import { promisify } from "node:util"
 import { afterEach, describe, expect, it } from "vitest"
+import { addTaskTemplate, defaultBoard } from "../shared/board.ts"
+import { writeBoardFile } from "../server/board-file.ts"
 import { startKanbanServer, type KanbanServer } from "../server/http.ts"
 import { isGitRepo } from "../server/git.ts"
 import { ProjectRegistry } from "../server/registry.ts"
@@ -90,7 +92,7 @@ describe("MCP stdio server", () => {
     expect((initRes?.result as { protocolVersion: string }).protocolVersion).toBe("2025-03-26")
 
     const listToolsRes = await waitFor(2)
-    expect((listToolsRes?.result as { tools: unknown[] }).tools).toHaveLength(13)
+    expect((listToolsRes?.result as { tools: unknown[] }).tools).toHaveLength(16)
 
     const createRes = await waitFor(4)
     const createdText = (createRes?.result as { content: [{ text: string }] }).content[0].text
@@ -422,5 +424,295 @@ describe("MCP stdio server", () => {
       clear: true,
     })) as { brandProfile: null }
     expect(cleared.brandProfile).toBeNull()
+  })
+
+  it("supports manage_tags (list, add, update, delete) with role and clientVisible", async () => {
+    const configDir = await makeTempDir("ka-mcp-tags-cfg-")
+    const dataDir = await makeTempDir("ka-mcp-tags-data-")
+    const projectDir = await makeTempDir("ka-mcp-tags-proj-")
+
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: true })
+    servers.push(server)
+    const { project } = await server.registry.addProject(projectDir, { kanbanMode: "simple", checkGit: isGitRepo })
+    const handler = new KanbanMcpHandler({ configDir, dataDir })
+
+    const initial = (await handler.callTool("manage_tags", {
+      projectId: project.id,
+      action: "list",
+    })) as { projectId: string; tags: Array<{ id: string }> }
+    expect(initial.projectId).toBe(project.id)
+    expect(initial.tags).toEqual([])
+
+    // Add a primary tag with clientVisible=false
+    const addedPrimary = (await handler.callTool("manage_tags", {
+      projectId: project.id,
+      action: "add",
+      name: "Internal Architecture",
+      color: "#5b8def",
+      role: "primary",
+      clientVisible: false,
+    })) as {
+      tag: { id: string; name: string; color: string; role?: string; clientVisible?: boolean }
+      tags: Array<{ id: string }>
+    }
+    expect(addedPrimary.tag.name).toBe("Internal Architecture")
+    expect(addedPrimary.tag.color).toBe("#5b8def")
+    expect(addedPrimary.tag.role).toBe("primary")
+    expect(addedPrimary.tag.clientVisible).toBe(false)
+    expect(addedPrimary.tags).toHaveLength(1)
+
+    // Add an auxiliary tag (role omitted for v1 compatibility)
+    const addedAux = (await handler.callTool("manage_tags", {
+      projectId: project.id,
+      action: "add",
+      name: "Urgent",
+      color: "#d05c5c",
+      role: "auxiliary",
+    })) as {
+      tag: { id: string; name: string; role?: string; clientVisible?: boolean }
+    }
+    expect(addedAux.tag.name).toBe("Urgent")
+    expect(addedAux.tag.role).toBeUndefined()
+    expect(addedAux.tag.clientVisible).toBeUndefined()
+
+    // Update: promote aux to primary and reveal primary tag to client
+    const updatedPrimary = (await handler.callTool("manage_tags", {
+      projectId: project.id,
+      action: "update",
+      tagId: addedPrimary.tag.id,
+      name: "Architecture",
+      color: "#2f9e6e",
+      clientVisible: true,
+    })) as {
+      tag: { id: string; name: string; color: string; role?: string; clientVisible?: boolean }
+    }
+    expect(updatedPrimary.tag.name).toBe("Architecture")
+    expect(updatedPrimary.tag.color).toBe("#2f9e6e")
+    expect(updatedPrimary.tag.role).toBe("primary")
+    expect(updatedPrimary.tag.clientVisible).toBeUndefined()
+
+    const updatedAux = (await handler.callTool("manage_tags", {
+      projectId: project.id,
+      action: "update",
+      tagId: addedAux.tag.id,
+      role: "primary",
+    })) as { tag: { role?: string } }
+    expect(updatedAux.tag.role).toBe("primary")
+
+    // Demoting back to auxiliary clears optional role property
+    const demoted = (await handler.callTool("manage_tags", {
+      projectId: project.id,
+      action: "update",
+      tagId: addedAux.tag.id,
+      role: "auxiliary",
+    })) as { tag: { role?: string } }
+    expect(demoted.tag.role).toBeUndefined()
+
+    // Validation errors
+    await expect(
+      handler.callTool("manage_tags", { projectId: project.id, action: "add", name: "   " }),
+    ).rejects.toThrow(/name is required/)
+    await expect(
+      handler.callTool("manage_tags", { projectId: project.id, action: "update", tagId: "missing" }),
+    ).rejects.toThrow(/Tag not found/)
+    await expect(
+      handler.callTool("manage_tags", { projectId: project.id, action: "delete", tagId: "missing" }),
+    ).rejects.toThrow(/Tag not found/)
+    await expect(
+      handler.callTool("manage_tags", {
+        projectId: project.id,
+        action: "add",
+        name: "Bad",
+        role: "secondary",
+      }),
+    ).rejects.toThrow(/Invalid tag role/)
+
+    // Attach tag to a task, then delete tag and confirm cleanup from task
+    const created = (await handler.callTool("create_task", {
+      projectId: project.id,
+      title: "Tagged task",
+      tagIds: [addedPrimary.tag.id, addedAux.tag.id],
+    })) as { task: { id: string; tagIDs?: string[] } }
+    expect(created.task.tagIDs).toEqual([addedPrimary.tag.id, addedAux.tag.id])
+
+    const deleted = (await handler.callTool("manage_tags", {
+      projectId: project.id,
+      action: "delete",
+      tagId: addedAux.tag.id,
+    })) as { deletedTagId: string; tags: Array<{ id: string }> }
+    expect(deleted.deletedTagId).toBe(addedAux.tag.id)
+    expect(deleted.tags.map((t) => t.id)).toEqual([addedPrimary.tag.id])
+
+    const taskAfter = (await handler.callTool("get_task", {
+      projectId: project.id,
+      taskId: created.task.id,
+    })) as { task: { tagIDs?: string[] } }
+    expect(taskAfter.task.tagIDs).toEqual([addedPrimary.tag.id])
+  })
+
+  it("supports get_client_summary with structured metrics, Markdown, and uniquePrimaryTag", async () => {
+    const configDir = await makeTempDir("ka-mcp-summary-cfg-")
+    const dataDir = await makeTempDir("ka-mcp-summary-data-")
+    const projectDir = await makeTempDir("ka-mcp-summary-proj-")
+
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: true })
+    servers.push(server)
+    const { project } = await server.registry.addProject(projectDir, {
+      name: "Casa Sol",
+      kanbanMode: "simple",
+      checkGit: isGitRepo,
+    })
+    const handler = new KanbanMcpHandler({ configDir, dataDir })
+
+    const auxTag = (await handler.callTool("manage_tags", {
+      projectId: project.id,
+      action: "add",
+      name: "Urgent",
+      role: "auxiliary",
+    })) as { tag: { id: string } }
+    const primaryTag = (await handler.callTool("manage_tags", {
+      projectId: project.id,
+      action: "add",
+      name: "Structure",
+      role: "primary",
+    })) as { tag: { id: string } }
+    const hiddenTag = (await handler.callTool("manage_tags", {
+      projectId: project.id,
+      action: "add",
+      name: "Internal",
+      role: "primary",
+      clientVisible: false,
+    })) as { tag: { id: string } }
+
+    const t1 = (await handler.callTool("create_task", {
+      projectId: project.id,
+      title: "Foundation beams",
+      categoryId: "in-progress",
+      tagIds: [auxTag.tag.id, primaryTag.tag.id, hiddenTag.tag.id],
+      notes: "Waiting soil test.",
+    })) as { task: { id: string } }
+    await handler.callTool("update_task", {
+      projectId: project.id,
+      taskId: t1.task.id,
+      manualTodos: [
+        { content: "Draft loads", status: "completed", completed: true },
+        { content: "Issue sheet", status: "pending", completed: false },
+      ],
+    })
+    await handler.callTool("create_task", {
+      projectId: project.id,
+      title: "Site survey",
+      categoryId: "done",
+      tagIds: [primaryTag.tag.id],
+    })
+    const archived = (await handler.callTool("create_task", {
+      projectId: project.id,
+      title: "Old draft",
+    })) as { task: { id: string } }
+    await handler.callTool("archive_task", {
+      projectId: project.id,
+      taskId: archived.task.id,
+      archived: true,
+    })
+
+    const summary = (await handler.callTool("get_client_summary", {
+      projectId: project.id,
+      locale: "pt-BR",
+      uniquePrimaryTag: true,
+      includeEmptyStages: false,
+    })) as {
+      projectId: string
+      fileName: string
+      report: {
+        totalTasks: number
+        completedStageTasks: number
+        pendingTasks: number
+        checklistDone: number
+        checklistTotal: number
+        checklistPercent: number
+        hiddenDisciplineCount: number
+        hasTagOverlap: boolean
+        stages: Array<{ id: string }>
+        disciplines: Array<{ name: string; totalTasks: number }>
+      }
+      markdown: string
+    }
+
+    expect(summary.projectId).toBe(project.id)
+    expect(summary.fileName).toMatch(/^casa-sol-resumo-\d{4}-\d{2}-\d{2}\.md$/)
+    expect(summary.report.totalTasks).toBe(2)
+    expect(summary.report.completedStageTasks).toBe(1)
+    expect(summary.report.pendingTasks).toBe(1)
+    expect(summary.report.checklistDone).toBe(1)
+    expect(summary.report.checklistTotal).toBe(2)
+    expect(summary.report.checklistPercent).toBe(50)
+    expect(summary.report.hiddenDisciplineCount).toBe(1)
+    expect(summary.report.hasTagOverlap).toBe(false)
+    expect(summary.report.stages.map((s) => s.id)).toEqual(["in-progress", "done"])
+    // uniquePrimaryTag must pick visible primary ("Structure") instead of auxiliary ("Urgent") or hidden ("Internal")
+    expect(summary.report.disciplines).toEqual([
+      expect.objectContaining({ name: "Structure", totalTasks: 2 }),
+    ])
+    expect(summary.markdown).toContain("Casa Sol")
+    expect(summary.markdown).toContain("Foundation beams")
+    expect(summary.markdown).toContain("Waiting soil test.")
+    expect(summary.markdown).not.toContain("Old draft")
+
+    const withArchived = (await handler.callTool("get_client_summary", {
+      projectId: project.id,
+      locale: "en",
+      includeArchived: true,
+      includeNotes: false,
+      includeChecklistItems: false,
+    })) as {
+      report: { totalTasks: number }
+      markdown: string
+    }
+    expect(withArchived.report.totalTasks).toBe(3)
+    expect(withArchived.markdown).toContain("Old draft")
+    expect(withArchived.markdown).not.toContain("Waiting soil test.")
+    expect(withArchived.markdown).not.toContain("Draft loads")
+  })
+
+  it("supports list_task_templates for empty and populated boards", async () => {
+    const configDir = await makeTempDir("ka-mcp-tpl-cfg-")
+    const dataDir = await makeTempDir("ka-mcp-tpl-data-")
+    const projectDir = await makeTempDir("ka-mcp-tpl-proj-")
+    const registry = new ProjectRegistry({ configDir, dataDir })
+    await registry.load()
+    const { project } = await registry.addProject(projectDir, { name: "Templates Demo", kanbanMode: "simple" })
+
+    const handler = new KanbanMcpHandler({ configDir, dataDir })
+
+    const emptyRes = (await handler.callTool("list_task_templates", {
+      projectId: project.id,
+    })) as { projectId: string; templates: unknown[] }
+    expect(emptyRes).toEqual({ projectId: project.id, templates: [] })
+
+    const boardWithTemplate = addTaskTemplate(defaultBoard(), {
+      id: "tpl_review",
+      name: "Permit Review",
+      defaultCategoryID: "todo",
+      revision: "R00",
+      assignee: "Legal Team",
+      manualTodos: [{ content: "Check setbacks", status: "pending", completed: false }],
+    })
+    await writeBoardFile(projectDir, JSON.stringify(boardWithTemplate, null, 2) + "\n", "board")
+
+    const res = (await handler.callTool("list_task_templates", {
+      projectId: project.id,
+    })) as {
+      projectId: string
+      templates: Array<{ id: string; name: string; revision?: string; assignee?: string; manualTodos?: unknown[] }>
+    }
+    expect(res.projectId).toBe(project.id)
+    expect(res.templates).toHaveLength(1)
+    expect(res.templates[0]).toMatchObject({
+      id: "tpl_review",
+      name: "Permit Review",
+      revision: "R00",
+      assignee: "Legal Team",
+    })
+    expect(res.templates[0]?.manualTodos).toHaveLength(1)
   })
 })

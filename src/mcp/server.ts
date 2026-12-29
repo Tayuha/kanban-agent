@@ -1,10 +1,12 @@
 import { createInterface } from "node:readline"
 import type { Readable, Writable } from "node:stream"
 import {
+  addTag,
   archiveTask,
   categories,
   createTask,
   defaultBoard,
+  deleteTag,
   effectiveKanbanMode,
   generateBranch,
   isBoardLike,
@@ -14,17 +16,21 @@ import {
   normalizeBrandProfile,
   restoreTask,
   setBrandProfile,
+  tagsOf,
+  updateTag,
   updateTask,
   VALID_APPROVAL_STATUSES,
 } from "../shared/board.ts"
 import { renderTaskBriefMarkdown } from "../shared/brief.ts"
 import { resolveLocale } from "../shared/i18n.ts"
 import { matchesQuery, matchesTags } from "../shared/select.ts"
+import { buildClientSummary, renderClientSummaryMarkdown, summaryFileName } from "../shared/summary.ts"
 import type {
   AgentEventInput,
   Board,
   Locale,
   RegisteredProject,
+  TagRole,
   Task,
   TodoItem,
   WorktreeMode,
@@ -279,6 +285,71 @@ export const MCP_TOOLS = [
         clientName: { type: "string", description: "Client or project name shown on the report." },
         footerText: { type: "string", description: "Footer or contact text." },
         clear: { type: "boolean", description: "Set true to clear the project's brand profile." },
+      },
+      required: ["projectId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "manage_tags",
+    description:
+      "List, add, update, or delete project tags, including primary/auxiliary role and clientVisible flag. Usable by any MCP harness (OpenCode, Claude Code, Codex, Gemini CLI, Cursor, Antigravity, custom).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Registered project ID." },
+        action: {
+          type: "string",
+          enum: ["list", "add", "update", "delete"],
+          description: "Tag operation to perform.",
+        },
+        tagId: { type: "string", description: "Tag ID (required for update and delete)." },
+        name: { type: "string", description: "Tag display name (required for add, optional for update)." },
+        color: { type: "string", description: "Optional hex color (e.g. #5b8def)." },
+        role: {
+          type: "string",
+          enum: ["primary", "auxiliary"],
+          description: "Optional tag role (primary or auxiliary; omitted/auxiliary is v1 default).",
+        },
+        clientVisible: {
+          type: "boolean",
+          description: "Whether the tag is visible in client-facing summaries (defaults to true).",
+        },
+      },
+      required: ["projectId", "action"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_client_summary",
+    description:
+      "Generate a client-facing project summary with structured metrics (KPIs, stages, disciplines, checklist progress) and rendered Markdown. Usable by any MCP harness.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Registered project ID." },
+        locale: { type: "string", enum: ["en", "pt-BR"], description: "Optional locale override." },
+        includeArchived: { type: "boolean", description: "Include archived tasks when true." },
+        includeEmptyStages: { type: "boolean", description: "Include stages with zero tasks (default true)." },
+        includeNotes: { type: "boolean", description: "Include task notes in output (default true)." },
+        includeChecklistItems: { type: "boolean", description: "Include checklist items in output (default true)." },
+        uniquePrimaryTag: {
+          type: "boolean",
+          description: "Count each task only under its first client-visible primary tag (or first visible tag).",
+        },
+        tagIds: { type: "array", items: { type: "string" }, description: "Optional AND tag ID filter." },
+      },
+      required: ["projectId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_task_templates",
+    description: "List reusable task templates configured on a project's board. Usable by any MCP harness.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Registered project ID." },
       },
       required: ["projectId"],
       additionalProperties: false,
@@ -732,6 +803,122 @@ export class KanbanMcpHandler {
               )
         const saved = await this.saveBoard(project, nextBoard, etag)
         return { projectId: project.id, brandProfile: saved.brandProfile ?? null }
+      }
+
+      case "manage_tags": {
+        const project = await this.requireProject(String(args.projectId ?? ""))
+        const action = typeof args.action === "string" ? args.action : ""
+        const parseRole = (value: unknown): TagRole | undefined => {
+          if (value === undefined) return undefined
+          if (value === "primary" || value === "auxiliary") return value
+          throw new Error(`Invalid tag role: ${String(value)}. Expected primary or auxiliary.`)
+        }
+        const { board, etag } = await this.getBoard(project)
+
+        if (action === "list") {
+          return { projectId: project.id, tags: tagsOf(board, project.id) }
+        }
+
+        if (action === "add") {
+          const name = typeof args.name === "string" ? args.name.trim() : ""
+          if (!name) throw new Error("name is required.")
+          const color = typeof args.color === "string" ? args.color : undefined
+          const role = parseRole(args.role)
+          const existingIds = new Set(tagsOf(board, project.id).map((tag) => tag.id))
+          let nextBoard = addTag(board, project.id, name, color, role)
+          const created = tagsOf(nextBoard, project.id).find((tag) => !existingIds.has(tag.id))
+          if (created && args.clientVisible === false) {
+            nextBoard = updateTag(nextBoard, project.id, created.id, { clientVisible: false })
+          }
+          const saved = await this.saveBoard(project, nextBoard, etag)
+          const savedTags = tagsOf(saved, project.id)
+          const savedTag = created ? savedTags.find((tag) => tag.id === created.id) : savedTags.at(-1)
+          return { projectId: project.id, tag: savedTag ?? null, tags: savedTags }
+        }
+
+        if (action === "update") {
+          const tagId = typeof args.tagId === "string" ? args.tagId.trim() : ""
+          if (!tagId) throw new Error("tagId is required.")
+          if (!tagsOf(board, project.id).some((tag) => tag.id === tagId)) {
+            throw new Error(`Tag not found: ${tagId}`)
+          }
+          const role = parseRole(args.role)
+          const nextBoard = updateTag(board, project.id, tagId, {
+            name: typeof args.name === "string" ? args.name : undefined,
+            color: typeof args.color === "string" ? args.color : undefined,
+            role,
+            clientVisible: typeof args.clientVisible === "boolean" ? args.clientVisible : undefined,
+          })
+          const saved = await this.saveBoard(project, nextBoard, etag)
+          const savedTags = tagsOf(saved, project.id)
+          return {
+            projectId: project.id,
+            tag: savedTags.find((tag) => tag.id === tagId) ?? null,
+            tags: savedTags,
+          }
+        }
+
+        if (action === "delete") {
+          const tagId = typeof args.tagId === "string" ? args.tagId.trim() : ""
+          if (!tagId) throw new Error("tagId is required.")
+          if (!tagsOf(board, project.id).some((tag) => tag.id === tagId)) {
+            throw new Error(`Tag not found: ${tagId}`)
+          }
+          const nextBoard = deleteTag(board, project.id, tagId)
+          const saved = await this.saveBoard(project, nextBoard, etag)
+          return { projectId: project.id, deletedTagId: tagId, tags: tagsOf(saved, project.id) }
+        }
+
+        throw new Error(`Invalid action: ${action}. Expected list, add, update, or delete.`)
+      }
+
+      case "get_client_summary": {
+        const project = await this.requireProject(String(args.projectId ?? ""))
+        const { board } = await this.getBoard(project)
+        const mode = effectiveKanbanMode(board, project)
+        let locale: Locale
+        if (args.locale === "en" || args.locale === "pt-BR") {
+          locale = args.locale
+        } else {
+          const registry = await this.loadRegistry()
+          locale = resolveLocale(registry.getPrefs().locale)
+        }
+        const includeArchived = args.includeArchived === true
+        const includeEmptyStages = args.includeEmptyStages !== false
+        const includeNotes = args.includeNotes !== false
+        const includeChecklistItems = args.includeChecklistItems !== false
+        const uniquePrimaryTag = args.uniquePrimaryTag === true
+        const tagIDs = Array.isArray(args.tagIds)
+          ? args.tagIds.filter((id): id is string => typeof id === "string")
+          : undefined
+        const report = buildClientSummary(board, project.id, {
+          projectName: project.name,
+          mode,
+          locale,
+          includeArchived,
+          includeEmptyStages,
+          includeNotes,
+          includeChecklistItems,
+          uniquePrimaryTag,
+          tagIDs,
+        })
+        const markdown = renderClientSummaryMarkdown(report, {
+          includeEmptyStages,
+          includeNotes,
+          includeChecklistItems,
+        })
+        return {
+          projectId: project.id,
+          fileName: summaryFileName(project.name, report.generatedDate, locale),
+          report,
+          markdown,
+        }
+      }
+
+      case "list_task_templates": {
+        const project = await this.requireProject(String(args.projectId ?? ""))
+        const { board } = await this.getBoard(project)
+        return { projectId: project.id, templates: board.taskTemplates ?? [] }
       }
 
       default:

@@ -56,6 +56,9 @@ kanban-agent open [--project <dir>] [--mode simple|full] [--preset engineering]
 - \`archive_task\` — archive (\`archived: true\`) or restore (\`archived: false\`) a card.
 - \`report_task_status\` — report live status (\`running\` / \`idle\` / \`none\`), cost, todos, and subagents.
 - \`set_brand_profile\` — configure or clear report branding (name, subtitle, logo, colors, client, footer) from any MCP harness.
+- \`manage_tags\` — list, add, update, or delete project tags (including \`role: "primary" | "auxiliary"\` and \`clientVisible\`).
+- \`get_client_summary\` — generate structured client-facing metrics and rendered Markdown for a project.
+- \`list_task_templates\` — list reusable task templates configured on a project's board.
 
 ### Via CLI
 
