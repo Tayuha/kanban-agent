@@ -3155,3 +3155,113 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--kb-tag) 22%, transpa
   background: var(--kb-surface-strong);
   border-color: var(--kb-border-strong);
 }
+
+/* v2.0 QA review bar & colored diff viewer */
+.kb-qa-review {
+  padding: 8px 10px;
+  border: 1px solid var(--kb-border);
+  border-radius: 8px;
+  background: var(--kb-surface);
+}
+.kb-qa-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.kb-qa-note {
+  flex: 1 1 180px;
+  min-width: 140px;
+}
+.kb-qa-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.kb-diff-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.kb-diff-toggle:focus-visible {
+  outline: 2px solid var(--kb-info);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.kb-diff-chevron {
+  flex: none;
+  width: 10px;
+  color: var(--kb-muted);
+  font-size: 11px;
+}
+.kb-diff-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.kb-diff-file-label {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  min-width: 0;
+}
+.kb-diff-file-select {
+  width: 100%;
+  max-width: 100%;
+  font-family: var(--kb-mono);
+  font-size: 11.5px;
+}
+.kb-diff-truncated {
+  align-self: flex-start;
+  color: var(--kb-warning);
+  border-color: color-mix(in oklab, var(--kb-warning) 40%, transparent);
+  background: color-mix(in oklab, var(--kb-warning) 12%, transparent);
+}
+.kb-diff-viewer {
+  max-height: 360px;
+  overflow: auto;
+  padding: 4px 0;
+  border: 1px solid var(--kb-border);
+  border-radius: 7px;
+  background: var(--kb-surface);
+  font-family: var(--kb-mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.kb-diff-line {
+  display: flex;
+  width: max-content;
+  min-width: 100%;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border-left: 3px solid transparent;
+}
+.kb-diff-text {
+  flex: 1 1 auto;
+  white-space: pre;
+}
+.kb-diff-line[data-kind="add"] {
+  color: var(--kb-success);
+  background: color-mix(in oklab, var(--kb-success) 14%, transparent);
+  border-left-color: var(--kb-success);
+}
+.kb-diff-line[data-kind="del"] {
+  color: var(--kb-danger);
+  background: color-mix(in oklab, var(--kb-danger) 14%, transparent);
+  border-left-color: var(--kb-danger);
+}
+.kb-diff-line[data-kind="hunk"] {
+  color: var(--kb-info);
+  background: color-mix(in oklab, var(--kb-info) 12%, transparent);
+}
+.kb-diff-line[data-kind="meta"] {
+  color: var(--kb-muted);
+}

@@ -412,6 +412,15 @@ export type VcsSummary = {
   deletions: number
 }
 
+export type VcsDiff = {
+  file?: string
+  diff: string
+  truncated: boolean
+  bytes: number
+  maxBytes: number
+  untracked?: boolean
+}
+
 export type AgentEventInput = {
   status: TaskStatus
   taskId?: string

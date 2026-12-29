@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import {
   createWorktree,
   getVcsChanges,
+  getVcsDiff,
   GitError,
   isGitRepo,
   listBranches,
@@ -158,5 +159,46 @@ describe("git service", () => {
     })
     expect(existsSync(attached.worktreePath)).toBe(true)
     await removeWorktree(repo, attached.worktreePath, false)
+  })
+
+  it("returns bounded diffs, file-scoped diffs, untracked previews, and rejects path traversal", async () => {
+    const repo = await initRepo()
+    await writeFile(join(repo, "README.md"), "hello\nworld\n", "utf8")
+    await writeFile(join(repo, "untracked.txt"), "brand new\nline two\n", "utf8")
+
+    const all = await getVcsDiff(repo)
+    expect(all.file).toBeUndefined()
+    expect(all.truncated).toBe(false)
+    expect(all.diff).toContain("+world")
+    expect(all.diff).toContain("+brand new")
+    expect(all.untracked).toBe(true)
+    expect(all.maxBytes).toBe(200_000)
+
+    const scoped = await getVcsDiff(repo, { file: "README.md" })
+    expect(scoped.file).toBe("README.md")
+    expect(scoped.diff).toContain("--- a/README.md")
+    expect(scoped.diff).not.toContain("untracked.txt")
+
+    const untrackedDiff = await getVcsDiff(repo, { file: "untracked.txt" })
+    expect(untrackedDiff.untracked).toBe(true)
+    expect(untrackedDiff.diff).toContain("--- /dev/null")
+    expect(untrackedDiff.diff).toContain("+brand new")
+    expect(untrackedDiff.diff).toContain("+line two")
+
+    const tiny = await getVcsDiff(repo, { file: "README.md", maxBytes: 24 })
+    expect(tiny.truncated).toBe(true)
+    expect(Buffer.byteLength(tiny.diff, "utf8")).toBeLessThanOrEqual(24)
+
+    await writeFile(join(repo, "big.txt"), `${"x".repeat(250_000)}\n`, "utf8")
+    const capped = await getVcsDiff(repo, { file: "big.txt" })
+    expect(capped.truncated).toBe(true)
+    expect(capped.bytes).toBeLessThanOrEqual(200_000)
+    expect(Buffer.byteLength(capped.diff, "utf8")).toBeLessThanOrEqual(200_000)
+
+    await expect(getVcsDiff(repo, { file: "../escape.txt" })).rejects.toMatchObject({ code: "invalid_path" })
+    await expect(getVcsDiff(repo, { file: "/etc/passwd" })).rejects.toMatchObject({ code: "invalid_path" })
+
+    const nonGit = await makeTempDir("ka-nongit-diff-")
+    await expect(getVcsDiff(nonGit)).rejects.toMatchObject({ code: "not_git" })
   })
 })

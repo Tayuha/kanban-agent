@@ -11,6 +11,7 @@ import type {
   TaskLogEvent,
   TaskLogLine,
   TaskRunStateEvent,
+  VcsDiff,
   VcsSummary,
   WorktreeMode,
 } from "../shared/types.ts"
@@ -93,6 +94,11 @@ export type StopTaskResult = {
   ok: boolean
   taskId: string
   stopped: boolean
+}
+
+export type TaskDiffResponse = VcsDiff & {
+  projectId: string
+  taskId: string
 }
 
 export class ApiError extends Error {
@@ -267,6 +273,13 @@ export const api = {
   getTaskLogs: (projectID: string, taskId: string) =>
     requestJson<TaskLogsResponse>(
       `/api/projects/${encodeURIComponent(projectID)}/tasks/${encodeURIComponent(taskId)}/logs`,
+    ),
+
+  getTaskDiff: (projectID: string, taskId: string, file?: string) =>
+    requestJson<TaskDiffResponse>(
+      `/api/projects/${encodeURIComponent(projectID)}/tasks/${encodeURIComponent(taskId)}/diff${
+        file ? `?file=${encodeURIComponent(file)}` : ""
+      }`,
     ),
 
   stopTask: (projectID: string, taskId: string) =>

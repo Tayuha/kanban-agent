@@ -34,7 +34,7 @@ import type {
 } from "../shared/types.ts"
 import { BOARD_FILE, MAX_BOARD_BYTES, readBoardFile, scopeProjectBoard, writeBoardFile } from "./board-file.ts"
 import { ClaimManager } from "./claims.ts"
-import { createWorktree, getVcsChanges, GitError, isGitRepo, listBranches, removeWorktree } from "./git.ts"
+import { createWorktree, getVcsChanges, getVcsDiff, GitError, isGitRepo, listBranches, removeWorktree } from "./git.ts"
 import {
   DispatchError,
   discoverHarnessAgents,
@@ -956,6 +956,31 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
         return
       }
 
+      const taskDiffMatch = /^\/tasks\/([^/]+)\/diff$/.exec(sub)
+      if (method === "GET" && taskDiffMatch) {
+        const taskId = decodeURIComponent(taskDiffMatch[1]!)
+        const loaded = await loadProjectBoard(project)
+        if (loaded.error) {
+          sendJson(res, 422, { error: loaded.error, code: loaded.code })
+          return
+        }
+        const task = loaded.board.tasks.find((item) => item.id === taskId)
+        if (!task) {
+          sendJson(res, 404, { error: "Task not found." })
+          return
+        }
+        const fileParam = url.searchParams.get("file")
+        const file = fileParam !== null && fileParam.trim() !== "" ? fileParam : undefined
+        if (file !== undefined && file.length > 2048) {
+          sendJson(res, 400, { error: "Invalid file path.", code: "invalid_path" })
+          return
+        }
+        const targetDir = task.directory ?? task.worktreePath ?? project.root
+        const diff = await getVcsDiff(targetDir, { file })
+        sendJson(res, 200, { projectId: project.id, taskId, ...diff })
+        return
+      }
+
       const taskLogsMatch = /^\/tasks\/([^/]+)\/logs$/.exec(sub)
       if (method === "GET" && taskLogsMatch) {
         const taskId = decodeURIComponent(taskLogsMatch[1]!)
@@ -1103,7 +1128,7 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
         const status =
           error.code === "dirty" || error.code === "branch_exists"
             ? 409
-            : error.code === "invalid_branch" || error.code === "invalid_base" || error.code === "not_git" || error.code === "not_worktree"
+            : error.code === "invalid_branch" || error.code === "invalid_base" || error.code === "invalid_path" || error.code === "not_git" || error.code === "not_worktree"
               ? 400
               : 500
         sendJson(res, status, { error: error.message, code: error.code })
