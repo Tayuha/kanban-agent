@@ -70,7 +70,7 @@ describe("renderKanbanSkill", () => {
   it("matches the static repository copy at skills/kanban-agent/SKILL.md", async () => {
     const repoRoot = resolve(fileURLToPath(new URL("../../", import.meta.url)))
     const staticCopy = await readFile(join(repoRoot, "skills", "kanban-agent", "SKILL.md"), "utf8")
-    expect(staticCopy).toBe(renderKanbanSkill())
+    expect(staticCopy.replace(/\r\n/g, "\n")).toBe(renderKanbanSkill().replace(/\r\n/g, "\n"))
   })
 })
 

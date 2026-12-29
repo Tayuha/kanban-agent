@@ -1,16 +1,41 @@
 import { execFile } from "node:child_process"
+import { realpathSync } from "node:fs"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { delimiter, join, resolve } from "node:path"
 import { promisify } from "node:util"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import { addAutomation, createTask, defaultBoard, tagsOf } from "../shared/board.ts"
 import { startKanbanServer, type KanbanServer } from "./http.ts"
 
 const execFileAsync = promisify(execFile)
 const tempDirs: string[] = []
 const servers: KanbanServer[] = []
+let originalGitCeiling: string | undefined
+
+function withTmpdirCeiling(existing?: string): string {
+  const dirs = new Set<string>(existing ? existing.split(delimiter).filter(Boolean) : [])
+  const tempRoot = tmpdir()
+  dirs.add(resolve(tempRoot))
+  try {
+    dirs.add(realpathSync(tempRoot))
+  } catch {
+    // Ignore realpath failures on virtual temp directories
+  }
+  return [...dirs].join(delimiter)
+}
+
+beforeAll(() => {
+  originalGitCeiling = process.env.GIT_CEILING_DIRECTORIES
+  // Prevent parent .git repositories above the OS temp directory (e.g. ~/.git) from matching temp dirs
+  process.env.GIT_CEILING_DIRECTORIES = withTmpdirCeiling(originalGitCeiling)
+})
+
+afterAll(() => {
+  if (originalGitCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES
+  else process.env.GIT_CEILING_DIRECTORIES = originalGitCeiling
+})
 
 async function makeTempDir(prefix: string): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), prefix))

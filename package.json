@@ -24,7 +24,7 @@
     "dev:web": "vite",
     "dev:server": "npm run build:server && node dist/server/cli.js serve --no-open",
     "build:web": "vite build",
-    "build:server": "tsc -p tsconfig.server.json && chmod +x dist/server/cli.js",
+    "build:server": "tsc -p tsconfig.server.json && node -e \"if(process.platform!=='win32')require('fs').chmodSync('dist/server/cli.js',0o755)\"",
     "build": "npm run build:web && npm run build:server",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
