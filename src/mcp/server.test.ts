@@ -89,7 +89,11 @@ describe("MCP stdio server", () => {
     }
 
     const initRes = await waitFor(1)
-    expect((initRes?.result as { protocolVersion: string }).protocolVersion).toBe("2025-03-26")
+    const initResult = initRes?.result as { protocolVersion: string; instructions?: string }
+    expect(initResult.protocolVersion).toBe("2025-03-26")
+    expect(initResult.instructions).toContain("claim_next_task")
+    expect(initResult.instructions).toContain("release_task_claim")
+    expect(initResult.instructions).toContain("qa")
 
     const listToolsRes = await waitFor(2)
     expect((listToolsRes?.result as { tools: unknown[] }).tools).toHaveLength(16)

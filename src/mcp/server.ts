@@ -44,6 +44,22 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2024-11-05", "2025-03-26", "2025-0
 const DEFAULT_PROTOCOL_VERSION = "2025-03-26"
 const SERVER_VERSION = "0.1.0"
 
+export const MCP_DEFAULT_INSTRUCTIONS = [
+  "Default Multi-Agent Workflow (Plan -> Execute in Parallel -> QA):",
+  "1. Column contract:",
+  "   - backlog: planned cards with clear prompt, manualTodos checklist, target files, and blockedBy dependencies.",
+  "   - in-progress: active work with a TTL claim (claim_next_task) running in an isolated git worktree.",
+  "   - qa: verified work (tests/build passing) awaiting human review and merge; never skip straight to done on critical tasks.",
+  "   - done: merged to main; moving a card to done automatically unblocks dependent cards.",
+  "2. Standard 5-step execution loop for any harness:",
+  "   (a) Call claim_next_task to acquire the next unblocked card without colliding with other agents.",
+  "   (b) Call move_task to in-progress and report_task_status(status: 'running', harness, model).",
+  "   (c) Execute in an isolated git worktree (makeWorktree: true when running 2+ agents concurrently) and run quality gates (typecheck, tests, build).",
+  "   (d) Update manualTodos via update_task, commit on the card branch, move_task to qa, and report_task_status(status: 'idle').",
+  "   (e) Call release_task_claim.",
+  "3. Concurrency & safety: never delete git branches or legacy task.directory folders, chain overlapping hot files via blockedBy, and keep kanban-board.json v1-compatible.",
+].join("\n")
+
 type JsonRpcRequest = {
   jsonrpc: "2.0"
   id?: string | number | null
@@ -944,6 +960,7 @@ export class KanbanMcpHandler {
           protocolVersion,
           capabilities: { tools: {} },
           serverInfo: { name: "kanban-agent", version: SERVER_VERSION },
+          instructions: MCP_DEFAULT_INSTRUCTIONS,
         },
       }
     }

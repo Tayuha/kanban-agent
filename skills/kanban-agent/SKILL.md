@@ -70,7 +70,28 @@ kanban-agent report --status <running|idle|none> [--task <id>] [--cwd "$PWD"] [-
 kanban-agent brand <get|set|clear> --project <id> [--name <text>] [--subtitle <text>] [--client <text>] [--logo <url>] [--primary <#rrggbb>] [--secondary <#rrggbb>] [--footer <text>]
 ```
 
-## 4. Safety Rules
+## 4. Standard Multi-Agent Workflow (Plan → Execute in Parallel → QA)
+
+Follow this default harness-agnostic contract whenever working on a Kanban Agent board (especially when multiple harnesses run concurrently):
+
+| Column | Owner | Golden rule |
+|---|---|---|
+| `backlog` | Planner / User | Only add cards with a clear `prompt`, `manualTodos` checklist, target files, and `blockedBy` dependencies. |
+| `in-progress` | Any harness | Acquire a TTL lock via `claim_next_task` and work inside an isolated git worktree. |
+| `qa` | Agent delivers → Human reviews | Run quality gates (`typecheck`, `test`, `build`), commit on the card branch, and move to `qa` — never skip straight to `done` on critical tasks. |
+| `done` | After merge to `main` | Moving to `done` automatically unblocks dependent cards (`blockedBy`) for the next wave. |
+
+### 5-step execution loop (via MCP)
+
+1. **Claim without collisions:** call `claim_next_task` to lock the next eligible unblocked card.
+2. **Signal start:** call `move_task` → `in-progress` and `report_task_status(status: "running", harness, model)`.
+3. **Execute isolated:** work in the card's git worktree (`makeWorktree: true` whenever 2+ agents run simultaneously) and run verification gates.
+4. **Deliver to QA:** mark `manualTodos` completed via `update_task`, commit on the card branch, call `move_task` → `qa`, and call `report_task_status(status: "idle")`.
+5. **Release lock:** call `release_task_claim`.
+
+*Concurrency tip:* chain cards that edit overlapping hot files (e.g. `types.ts`, `i18n.ts`, `style.css`) using `blockedBy` so parallel agents never collide.
+
+## 5. Safety Rules
 
 - **Never delete git branches** or legacy `task.directory` folders.
 - **Keep `kanban-board.json` v1-compatible** with `opencode-kanban-desktop` board snapshots.

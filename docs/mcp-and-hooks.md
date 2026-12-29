@@ -87,6 +87,16 @@ claude mcp add kanban-agent -- kanban-agent mcp
 
 When `kanban-agent serve` is running, the MCP server authenticates using `~/.config/kanban-agent/server.json` so browser views update immediately via SSE. When `serve` is stopped, board tools fall back to reading and writing `kanban-board.json` directly.
 
+### Built-in Multi-Agent Workflow (`initialize.instructions`)
+
+On MCP `initialize`, `kanban-agent mcp` automatically returns a default `instructions` contract so any connected harness (OpenCode, Claude Code, Codex, Gemini CLI, Cursor, Antigravity) follows the same **Plan → Execute in Parallel → QA** loop:
+
+1. `claim_next_task` (acquire next unblocked card with TTL lock)
+2. `move_task` → `in-progress` + `report_task_status(status: "running")`
+3. Work in an isolated git worktree and run verification gates
+4. `update_task` (`manualTodos`) + commit on card branch + `move_task` → `qa` + `report_task_status(status: "idle")`
+5. `release_task_claim` (human reviews/merges and moves to `done`, unblocking `blockedBy` dependents)
+
 ## 2. CLI Reporting (`kanban-agent report`)
 
 Ideal for lifecycle hooks (e.g. Claude Code hooks, Codex notify scripts, shell wrappers):
