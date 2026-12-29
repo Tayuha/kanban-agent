@@ -36,6 +36,7 @@ export const MAX_BOARD_AUTOMATIONS = 50
 export const MAX_TASK_TEMPLATES = 50
 export const MAX_SAVED_FILTERS = 20
 export const MAX_MEETING_SNAPSHOTS = 20
+export const MAX_TAG_DEFAULT_TODOS = 30
 
 export const COLORS = [
   "#5b8def",
@@ -2190,6 +2191,24 @@ export function normalizeTagRole(value: unknown): TagRole | undefined {
   return value === "primary" ? "primary" : undefined
 }
 
+/** Normalizes a tag's optional default checklist: trimmed, de-duplicated, capped at 30 items. */
+export function normalizeTagDefaultTodos(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const items: string[] = []
+  const seen = new Set<string>()
+  for (const raw of value) {
+    if (typeof raw !== "string") continue
+    const content = raw.trim()
+    if (!content) continue
+    const key = content.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    items.push(content)
+    if (items.length >= MAX_TAG_DEFAULT_TODOS) break
+  }
+  return items.length > 0 ? items : undefined
+}
+
 export function tagRole(tag: Pick<Tag, "role">): TagRole {
   return tag.role === "primary" ? "primary" : "auxiliary"
 }
@@ -2289,7 +2308,13 @@ export function updateTag(
   board: Board,
   projectID: string,
   tagID: string,
-  patch: { name?: string; color?: string; clientVisible?: boolean; role?: TagRole },
+  patch: {
+    name?: string
+    color?: string
+    clientVisible?: boolean
+    role?: TagRole
+    defaultTodos?: readonly string[] | null
+  },
 ): Board {
   const current = tagsOf(board, projectID)
   if (!current.some((tag) => tag.id === tagID)) return board
@@ -2301,13 +2326,20 @@ export function updateTag(
       const clientVisible =
         patch.clientVisible === undefined ? tag.clientVisible : patch.clientVisible === false ? false : undefined
       const role = patch.role === undefined ? tag.role : normalizeTagRole(patch.role)
-      const { clientVisible: _oldVis, role: _oldRole, ...rest } = tag
+      const defaultTodos =
+        patch.defaultTodos === undefined
+          ? tag.defaultTodos
+          : patch.defaultTodos === null
+            ? undefined
+            : normalizeTagDefaultTodos(patch.defaultTodos)
+      const { clientVisible: _oldVis, role: _oldRole, defaultTodos: _oldDefaultTodos, ...rest } = tag
       return {
         ...rest,
         name: patch.name?.trim() || tag.name,
         color: patch.color ? safeColor(patch.color, tag.color) : tag.color,
         ...(role === "primary" ? { role: "primary" } : {}),
         ...(clientVisible === false ? { clientVisible: false } : {}),
+        ...(defaultTodos && defaultTodos.length > 0 ? { defaultTodos } : {}),
       }
     }),
   )
@@ -2437,12 +2469,14 @@ function normalizeTagList(input: unknown): Tag[] {
   for (const raw of rawList) {
     if (!raw || typeof raw.id !== "string" || !raw.id || seen.has(raw.id)) continue
     seen.add(raw.id)
+    const defaultTodos = normalizeTagDefaultTodos(raw.defaultTodos)
     tags.push({
       id: raw.id,
       name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : "Tag",
       color: safeColor(raw.color, COLORS[tags.length % COLORS.length]!),
       ...(raw.role === "primary" ? { role: "primary" } : {}),
       ...(raw.clientVisible === false ? { clientVisible: false } : {}),
+      ...(defaultTodos ? { defaultTodos } : {}),
     })
   }
   return tags

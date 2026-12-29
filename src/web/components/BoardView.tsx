@@ -48,6 +48,12 @@ type BoardViewProps = {
   quickFilters?: TaskFilterOptions
   groupBy?: BoardGroupBy
   selectedIDs?: readonly string[]
+  editingTitleID?: string
+  editingTitle?: string
+  onTitleInput?(value: string): void
+  onStartTitleEdit?(task: Task): void
+  onCommitTitleEdit?(task: Task): void
+  onCancelTitleEdit?(): void
   onToggleSelectBulk?(taskID: string): void
   onToggleTag(tagID: string, options?: { multi?: boolean }): void
   onSelect(taskID: string | undefined): void
@@ -599,7 +605,7 @@ export function BoardView(props: BoardViewProps) {
         class="kb-card"
         style={{ "--kb-accent": colorOf(task) }}
         title={compact() ? (isSimple() || !task.branch ? task.title : `${task.title}\n${task.branch}`) : undefined}
-        draggable={true}
+        draggable={props.editingTitleID === task.id ? false : true}
         data-task-id={task.id}
         data-selected={props.selectedID === task.id ? "true" : undefined}
         data-bulk-selected={isBulkSelected(task.id) ? "true" : undefined}
@@ -665,7 +671,52 @@ export function BoardView(props: BoardViewProps) {
               onChange={() => props.onToggleSelectBulk?.(task.id)}
             />
           </Show>
-          <span class="kb-card-title">{task.title}</span>
+          <Show
+            when={props.editingTitleID === task.id}
+            fallback={
+              <span
+                class="kb-card-title"
+                title={app.t("card.renameHint")}
+                onDblClick={(event) => {
+                  event.stopPropagation()
+                  props.onStartTitleEdit?.(task)
+                }}
+              >
+                {task.title}
+              </span>
+            }
+          >
+            <input
+              class="kb-card-title kb-card-title-input"
+              type="text"
+              data-inline-title={task.id}
+              aria-label={app.t("card.renameLabel")}
+              draggable={false}
+              value={props.editingTitle ?? ""}
+              ref={(el) =>
+                queueMicrotask(() => {
+                  if (document.activeElement !== el) {
+                    el.focus()
+                    el.select()
+                  }
+                })
+              }
+              onClick={(event) => event.stopPropagation()}
+              onDblClick={(event) => event.stopPropagation()}
+              onInput={(event) => props.onTitleInput?.(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                event.stopPropagation()
+                if (event.key === "Enter") {
+                  event.preventDefault()
+                  props.onCommitTitleEdit?.(task)
+                } else if (event.key === "Escape") {
+                  event.preventDefault()
+                  props.onCancelTitleEdit?.()
+                }
+              }}
+              onBlur={() => props.onCommitTitleEdit?.(task)}
+            />
+          </Show>
           <span
             class="kb-card-menu"
             draggable={false}

@@ -1,6 +1,7 @@
 import { For, Index, Show, createEffect, createSignal, on, onCleanup } from "solid-js"
 import {
   DEFAULT_CATEGORIES,
+  MAX_TAG_DEFAULT_TODOS,
   MAX_TASK_LINKS,
   VALID_APPROVAL_STATUSES,
   addAutomation,
@@ -15,6 +16,7 @@ import {
   hasBranch,
   mergeChecklistItems,
   moveCategory,
+  normalizeTagDefaultTodos,
   normalizeTaskLinks,
   rejectTaskForFixes,
   stageChecklistTemplate,
@@ -34,6 +36,7 @@ import type {
   BoardAutomationRule,
   BoardPreset,
   ReasoningEffort,
+  Tag,
   Task,
   TaskLink,
   TodoItem,
@@ -154,6 +157,12 @@ export function TaskDialog(props: {
   const project = () => app.projects().find((row) => row.id === projectID())
   const currentBranch = () => branch().trim() || suggested
   const templates = () => boardFor(projectID()).taskTemplates ?? []
+  const selectedTagChecklistTemplates = (): Tag[] => {
+    const selected = new Set(tagIDs())
+    return tagsOf(boardFor(projectID()), projectID()).filter(
+      (tag) => tag.role === "primary" && selected.has(tag.id) && (tag.defaultTodos?.length ?? 0) > 0,
+    )
+  }
 
   const applyTemplate = (templateID: string) => {
     setSelectedTemplateID(templateID)
@@ -205,6 +214,21 @@ export function TaskDialog(props: {
       app.toast("success", app.t("checklist.templateLoaded", { count: res.added }))
     } else {
       app.toast("default", app.t("checklist.templateNoNew"))
+    }
+  }
+
+  const applyTagChecklist = (tag: Tag) => {
+    const template: TodoItem[] = (tag.defaultTodos ?? []).map((content) => ({
+      content,
+      status: "pending" as const,
+      completed: false,
+    }))
+    const res = mergeChecklistItems(manualTodos(), template)
+    if (res.added > 0) {
+      setManualTodos(res.items)
+      app.toast("success", app.t("checklist.tagApplied", { count: res.added, tag: tag.name }))
+    } else {
+      app.toast("default", app.t("checklist.tagNoNew", { tag: tag.name }))
     }
   }
 
@@ -399,6 +423,7 @@ export function TaskDialog(props: {
         externalUrl: externalUrl().trim(),
         categoryID: categoryID(),
         tagIDs: tagIDs(),
+        manualTodos: manualTodos(),
       })
       if (linksChanged(finalLinks, props.task!.links)) {
         await app.saveBoard(
@@ -772,6 +797,25 @@ export function TaskDialog(props: {
                     <Button variant="ghost" size="small" icon="tags" onClick={() => props.onOpenTags(projectID())}>
                       {app.t("tags.manage")}
                     </Button>
+                  </div>
+                </Show>
+                <Show when={selectedTagChecklistTemplates().length > 0}>
+                  <div class="kb-tag-checklist-actions">
+                    <For each={selectedTagChecklistTemplates()}>
+                      {(tag) => (
+                        <Button
+                          variant="ghost"
+                          size="small"
+                          icon="plus"
+                          data-action="apply-tag-checklist"
+                          data-tag-id={tag.id}
+                          title={tag.name}
+                          onClick={() => applyTagChecklist(tag)}
+                        >
+                          {app.t("checklist.applyTag", { count: tag.defaultTodos?.length ?? 0 })}
+                        </Button>
+                      )}
+                    </For>
                   </div>
                 </Show>
               </div>
@@ -1563,6 +1607,58 @@ export function TagsDialog(props: { projectID: string; projectName?: string; onC
   const board = () => app.board(props.projectID)
   const tags = () => tagsOf(board(), props.projectID)
   const save = (next: ReturnType<typeof addTag>) => void app.saveBoard(props.projectID, next)
+  const [expandedTagIDs, setExpandedTagIDs] = createSignal<string[]>([])
+  const [draftTodos, setDraftTodos] = createSignal<Record<string, string>>({})
+
+  const isChecklistOpen = (tagID: string) => expandedTagIDs().includes(tagID)
+  const checklistDraft = (tag: Tag) => draftTodos()[tag.id] ?? (tag.defaultTodos ?? []).join("\n")
+
+  const commitDefaultTodos = (tag: Tag) => {
+    const raw = draftTodos()[tag.id]
+    if (raw === undefined) return
+    setDraftTodos((prev) => {
+      const next = { ...prev }
+      delete next[tag.id]
+      return next
+    })
+    const normalized = normalizeTagDefaultTodos(raw.split(/\r?\n/)) ?? []
+    const current = tag.defaultTodos ?? []
+    if (normalized.length === current.length && normalized.every((item, i) => item === current[i])) return
+    save(updateTag(board(), props.projectID, tag.id, { defaultTodos: normalized }))
+  }
+
+  const commitAllDefaultTodos = () => {
+    const drafts = draftTodos()
+    if (Object.keys(drafts).length === 0) return
+    let nextBoard = board()
+    let changed = false
+    for (const tag of tags()) {
+      const raw = drafts[tag.id]
+      if (raw === undefined) continue
+      const normalized = normalizeTagDefaultTodos(raw.split(/\r?\n/)) ?? []
+      const current = tag.defaultTodos ?? []
+      if (normalized.length === current.length && normalized.every((item, i) => item === current[i])) continue
+      nextBoard = updateTag(nextBoard, props.projectID, tag.id, { defaultTodos: normalized })
+      changed = true
+    }
+    setDraftTodos({})
+    if (changed) save(nextBoard)
+  }
+
+  const closeDialog = () => {
+    commitAllDefaultTodos()
+    props.onClose()
+  }
+
+  const toggleChecklist = (tag: Tag) => {
+    if (isChecklistOpen(tag.id)) {
+      commitDefaultTodos(tag)
+      setExpandedTagIDs((ids) => ids.filter((id) => id !== tag.id))
+      return
+    }
+    setDraftTodos((prev) => ({ ...prev, [tag.id]: (tag.defaultTodos ?? []).join("\n") }))
+    setExpandedTagIDs((ids) => [...ids, tag.id])
+  }
 
   const remove = async (id: string, name: string) => {
     const used = board().tasks.filter((task) => task.projectID === props.projectID && task.tagIDs?.includes(id)).length
@@ -1584,9 +1680,9 @@ export function TagsDialog(props: { projectID: string; projectName?: string; onC
           : app.t("tags.description")
       }
       size="large"
-      onClose={props.onClose}
+      onClose={closeDialog}
       footer={
-        <Button variant="contrast" onClick={props.onClose}>
+        <Button variant="contrast" onClick={closeDialog}>
           {app.t("action.close")}
         </Button>
       }
@@ -1596,71 +1692,114 @@ export function TagsDialog(props: { projectID: string; projectName?: string; onC
           <span class="kb-field-hint">{app.t("tags.empty")}</span>
         </Show>
         <Index each={tags()}>
-          {(tag, index) => (
-            <div class="kb-column-row">
-              <input
-                class="kb-color"
-                type="color"
-                aria-label={`${app.t("tags.color")} ${index + 1}`}
-                value={tag().color}
-                onChange={(event) =>
-                  save(updateTag(board(), props.projectID, tag().id, { color: event.currentTarget.value }))
-                }
-              />
-              <input
-                type="text"
-                aria-label={`${app.t("tags.name")} ${index + 1}`}
-                value={tag().name}
-                onInput={(event) =>
-                  save(updateTag(board(), props.projectID, tag().id, { name: event.currentTarget.value }))
-                }
-              />
-              <button
-                type="button"
-                class="kb-tag-role-btn"
-                data-tag-role={tag().role === "primary" ? "primary" : "auxiliary"}
-                title={app.t("tags.role.toggle")}
-                aria-label={`${app.t("tags.role.toggle")}: ${tag().name}`}
-                aria-pressed={tag().role === "primary"}
-                onClick={() =>
-                  save(
-                    updateTag(board(), props.projectID, tag().id, {
-                      role: tag().role === "primary" ? "auxiliary" : "primary",
-                    }),
-                  )
-                }
-              >
-                {app.t(tag().role === "primary" ? "tags.role.primary" : "tags.role.auxiliary")}
-              </button>
-              <button
-                type="button"
-                class="kb-tag-vis-btn"
-                data-tag-visible={tag().clientVisible === false ? "false" : "true"}
-                title={app.t(tag().clientVisible === false ? "tags.clientHidden" : "tags.clientVisible")}
-                aria-label={app.t(tag().clientVisible === false ? "tags.clientHidden" : "tags.clientVisible")}
-                onClick={() =>
-                  save(
-                    updateTag(board(), props.projectID, tag().id, {
-                      clientVisible: tag().clientVisible === false,
-                    }),
-                  )
-                }
-              >
-                {app.t(tag().clientVisible === false ? "summary.tags.ignore" : "summary.tags.show")}
-              </button>
-              <span class="kb-col-count">
-                {board().tasks.filter((task) => task.projectID === props.projectID && task.tagIDs?.includes(tag().id)).length}
-              </span>
-              <button
-                type="button"
-                class="kb-icon-button"
-                aria-label={`${app.t("tags.delete.title")} ${tag().name}`}
-                onClick={() => void remove(tag().id, tag().name)}
-              >
-                ×
-              </button>
-            </div>
-          )}
+          {(tag, index) => {
+            const expanded = () => isChecklistOpen(tag().id)
+            const defaultCount = () => tag().defaultTodos?.length ?? 0
+            return (
+              <div class="kb-tag-row-wrap" data-tag-id={tag().id} data-checklist-open={expanded() ? "true" : undefined}>
+                <div class="kb-column-row">
+                  <input
+                    class="kb-color"
+                    type="color"
+                    aria-label={`${app.t("tags.color")} ${index + 1}`}
+                    value={tag().color}
+                    onChange={(event) =>
+                      save(updateTag(board(), props.projectID, tag().id, { color: event.currentTarget.value }))
+                    }
+                  />
+                  <input
+                    type="text"
+                    aria-label={`${app.t("tags.name")} ${index + 1}`}
+                    value={tag().name}
+                    onInput={(event) =>
+                      save(updateTag(board(), props.projectID, tag().id, { name: event.currentTarget.value }))
+                    }
+                  />
+                  <button
+                    type="button"
+                    class="kb-tag-role-btn"
+                    data-tag-role={tag().role === "primary" ? "primary" : "auxiliary"}
+                    title={app.t("tags.role.toggle")}
+                    aria-label={`${app.t("tags.role.toggle")}: ${tag().name}`}
+                    aria-pressed={tag().role === "primary"}
+                    onClick={() =>
+                      save(
+                        updateTag(board(), props.projectID, tag().id, {
+                          role: tag().role === "primary" ? "auxiliary" : "primary",
+                        }),
+                      )
+                    }
+                  >
+                    {app.t(tag().role === "primary" ? "tags.role.primary" : "tags.role.auxiliary")}
+                  </button>
+                  <button
+                    type="button"
+                    class="kb-tag-vis-btn"
+                    data-tag-visible={tag().clientVisible === false ? "false" : "true"}
+                    title={app.t(tag().clientVisible === false ? "tags.clientHidden" : "tags.clientVisible")}
+                    aria-label={app.t(tag().clientVisible === false ? "tags.clientHidden" : "tags.clientVisible")}
+                    onClick={() =>
+                      save(
+                        updateTag(board(), props.projectID, tag().id, {
+                          clientVisible: tag().clientVisible === false,
+                        }),
+                      )
+                    }
+                  >
+                    {app.t(tag().clientVisible === false ? "summary.tags.ignore" : "summary.tags.show")}
+                  </button>
+                  <button
+                    type="button"
+                    class="kb-tag-checklist-btn"
+                    data-action="toggle-tag-checklist"
+                    data-tag-id={tag().id}
+                    aria-expanded={expanded()}
+                    aria-label={`${app.t("tags.checklist.toggle")}: ${tag().name}`}
+                    title={app.t("tags.checklist.toggle")}
+                    onClick={() => toggleChecklist(tag())}
+                  >
+                    {app.t("tags.checklist.button")}
+                    <Show when={defaultCount() > 0}>
+                      <span class="kb-col-count">{defaultCount()}</span>
+                    </Show>
+                  </button>
+                  <span class="kb-col-count">
+                    {board().tasks.filter((task) => task.projectID === props.projectID && task.tagIDs?.includes(tag().id)).length}
+                  </span>
+                  <button
+                    type="button"
+                    class="kb-icon-button"
+                    aria-label={`${app.t("tags.delete.title")} ${tag().name}`}
+                    onClick={() => void remove(tag().id, tag().name)}
+                  >
+                    ×
+                  </button>
+                </div>
+                <Show when={expanded()}>
+                  <div class="kb-tag-default-todos">
+                    <label class="kb-field-label" for={`tag-default-todos-${tag().id}`}>
+                      {app.t("tags.checklist.label")}
+                    </label>
+                    <textarea
+                      id={`tag-default-todos-${tag().id}`}
+                      class="kb-textarea"
+                      data-field="tag-default-todos"
+                      rows={3}
+                      placeholder={app.t("tags.checklist.placeholder")}
+                      value={checklistDraft(tag())}
+                      onInput={(event) =>
+                        setDraftTodos((prev) => ({ ...prev, [tag().id]: event.currentTarget.value }))
+                      }
+                      onBlur={() => commitDefaultTodos(tag())}
+                    />
+                    <span class="kb-field-hint">
+                      {app.t("tags.checklist.hint", { max: MAX_TAG_DEFAULT_TODOS })}
+                    </span>
+                  </div>
+                </Show>
+              </div>
+            )
+          }}
         </Index>
         <div>
           <Button variant="neutral" size="small" icon="plus" onClick={() => save(addTag(board(), props.projectID, "New tag"))}>
