@@ -1,3 +1,4 @@
+import type { ImportMode, RemapImportedBoardResult } from "../shared/boards.ts"
 import type {
   Board,
   BoardPreset,
@@ -17,6 +18,33 @@ import type {
   VcsSummary,
   WorktreeMode,
 } from "../shared/types.ts"
+
+export type SyncPushResult = {
+  ok: true
+  projectID: string
+  syncDir: string
+  fileName: string
+  path: string
+  bytes: number
+  tasks: number
+  updatedAt: number
+}
+
+export type SyncPullResult = {
+  ok: true
+  projectID: string
+  mode: ImportMode
+  syncDir: string
+  fileName: string
+  sourcePath: string
+  path: string
+  backupPath: string
+  board: Board
+  remappedFrom: RemapImportedBoardResult["remappedFrom"]
+  stats: RemapImportedBoardResult["stats"]
+  updatedAt: number
+  etag: string
+}
 
 export type BranchList = {
   isRepo: boolean
@@ -232,6 +260,21 @@ export const api = {
     requestJson<{ path: string }>(`/api/projects/${encodeURIComponent(projectID)}/board/backup`, {
       method: "POST",
       body: JSON.stringify({ board }),
+    }),
+
+  syncPush: (projectID: string, syncDir?: string) =>
+    requestJson<SyncPushResult>(`/api/projects/${encodeURIComponent(projectID)}/sync/push`, {
+      method: "POST",
+      body: JSON.stringify(syncDir?.trim() ? { syncDir: syncDir.trim() } : {}),
+    }),
+
+  syncPull: (projectID: string, mode: ImportMode = "merge", syncDir?: string) =>
+    requestJson<SyncPullResult>(`/api/projects/${encodeURIComponent(projectID)}/sync/pull`, {
+      method: "POST",
+      body: JSON.stringify({
+        mode,
+        ...(syncDir?.trim() ? { syncDir: syncDir.trim() } : {}),
+      }),
     }),
 
   reloadBoard: (projectID: string, currentBoard: Board, backup = true) =>

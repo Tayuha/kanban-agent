@@ -378,6 +378,8 @@ export type Prefs = {
   /** Reusable brand identities saved across projects (capped at 20). */
   brandPresets?: readonly BrandPreset[]
   worktreeBaseDir?: string
+  /** Optional local folder mirrored by a cloud drive (Drive, OneDrive, Dropbox, Syncthing). */
+  syncDir?: string
   lastProjectID?: string
   lastBoardKey?: string
 }

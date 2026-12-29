@@ -335,6 +335,278 @@ describe("HTTP + SSE server", () => {
     expect(fetched.defaultModel).toBe("gemini-helium-high")
   })
 
+  it("clears syncDir via PUT /api/prefs with an empty string or null", async () => {
+    const configDir = await makeTempDir("ka-cfg-")
+    const dataDir = await makeTempDir("ka-data-")
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
+    servers.push(server)
+    const authHeaders = {
+      Authorization: `Bearer ${server.token}`,
+      "Content-Type": "application/json",
+    }
+
+    const setRes = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ syncDir: "/tmp/kanban-sync" }),
+    })
+    expect(setRes.status).toBe(200)
+    expect(((await setRes.json()) as { syncDir?: string }).syncDir).toBe("/tmp/kanban-sync")
+
+    const clearEmptyRes = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ syncDir: "" }),
+    })
+    expect(clearEmptyRes.status).toBe(200)
+    const clearedEmpty = (await clearEmptyRes.json()) as { syncDir?: string }
+    expect("syncDir" in clearedEmpty).toBe(false)
+    const fetchedAfterEmpty = (await (
+      await fetch(`${server.url}/api/prefs`, { headers: authHeaders })
+    ).json()) as { syncDir?: string }
+    expect("syncDir" in fetchedAfterEmpty).toBe(false)
+
+    await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ syncDir: "/tmp/kanban-sync" }),
+    })
+    const clearNullRes = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ syncDir: null }),
+    })
+    expect(clearNullRes.status).toBe(200)
+    const clearedNull = (await clearNullRes.json()) as { syncDir?: string }
+    expect("syncDir" in clearedNull).toBe(false)
+  })
+
+  it("pushes and pulls cloud-folder sync snapshots with remap, backup, and prefs validation", async () => {
+    const configDir = await makeTempDir("ka-cfg-")
+    const dataDir = await makeTempDir("ka-data-")
+    const repo = await makeTempDir("ka-sync-repo-")
+    const syncDir = await makeTempDir("ka-sync-cloud-")
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
+    servers.push(server)
+    const authHeaders = {
+      Authorization: `Bearer ${server.token}`,
+      "Content-Type": "application/json",
+    }
+
+    const addRes = await fetch(`${server.url}/api/projects`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: repo, name: "Casa Sync" }),
+    })
+    expect(addRes.status).toBe(201)
+    const { project } = (await addRes.json()) as { project: { id: string; root: string; name: string } }
+    const remoteRoot = /^[a-zA-Z]:[\\/]/.test(project.root) ? "/home/dev/casa" : "C:\\Users\\dev\\casa"
+
+    // Prefs persists and trims syncDir; clearing it with null removes the field.
+    const prefsRes = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ syncDir: `  ${syncDir}  ` }),
+    })
+    expect(prefsRes.status).toBe(200)
+    const savedPrefs = (await prefsRes.json()) as { syncDir?: string }
+    expect(savedPrefs.syncDir).toBe(syncDir)
+
+    const getBoardRes = await fetch(`${server.url}/api/projects/${project.id}/board`, {
+      headers: authHeaders,
+    })
+    const loaded = (await getBoardRes.json()) as {
+      board: ReturnType<typeof defaultBoard>
+      etag: string
+    }
+    const localBoard = createTask(loaded.board, {
+      id: "task_local_1",
+      title: "Local task",
+      branch: "feat/local",
+      projectID: project.id,
+      projectRoot: project.root,
+      projectName: project.name,
+      categoryID: "todo",
+      now: 10,
+    })
+    const putRes = await fetch(`${server.url}/api/projects/${project.id}/board`, {
+      method: "PUT",
+      headers: { ...authHeaders, "If-Match": loaded.etag },
+      body: JSON.stringify({ board: localBoard }),
+    })
+    expect(putRes.status).toBe(200)
+
+    // Push writes <syncDir>/<slug>-board.json atomically.
+    const pushRes = await fetch(`${server.url}/api/projects/${project.id}/sync/push`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({}),
+    })
+    expect(pushRes.status).toBe(200)
+    const pushed = (await pushRes.json()) as {
+      path: string
+      fileName: string
+      tasks: number
+      syncDir: string
+    }
+    expect(pushed.fileName).toBe("casa-sync-board.json")
+    expect(pushed.path).toBe(join(syncDir, "casa-sync-board.json"))
+    expect(pushed.syncDir).toBe(syncDir)
+    expect(pushed.tasks).toBe(1)
+    expect(existsSync(pushed.path)).toBe(true)
+    const pushedBoard = JSON.parse(await readFile(pushed.path, "utf8")) as ReturnType<
+      typeof defaultBoard
+    >
+    expect(pushedBoard.tasks.map((task) => task.id)).toEqual(["task_local_1"])
+
+    // Simulate another OS writing a Linux-rooted snapshot into the cloud folder.
+    const remoteBoard = createTask(
+      {
+        ...pushedBoard,
+        tasks: pushedBoard.tasks.map((task) => ({
+          ...task,
+          title: "Local task updated remotely",
+          projectID: "proj_linux",
+          projectRoot: remoteRoot,
+          projectName: "Casa Sync",
+          updatedAt: 200,
+        })),
+      },
+      {
+        id: "task_linux_2",
+        title: "Remote task",
+        branch: "feat/remote",
+        projectID: "proj_linux",
+        projectRoot: remoteRoot,
+        projectName: "Casa Sync",
+        categoryID: "todo",
+        now: 100,
+      },
+    )
+    await writeFile(pushed.path, JSON.stringify(remoteBoard, null, 2) + "\n", "utf8")
+
+    // Pull in merge mode remaps project IDs/paths and backs up the local board first.
+    const mergeRes = await fetch(`${server.url}/api/projects/${project.id}/sync/pull`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ mode: "merge" }),
+    })
+    expect(mergeRes.status).toBe(200)
+    const merged = (await mergeRes.json()) as {
+      board: ReturnType<typeof defaultBoard>
+      stats: { addedTasks: number; updatedTasks: number; totalTasks: number }
+      backupPath: string
+      path: string
+      remappedFrom: { crossOs: boolean; crossProject: boolean; projectRoot: string }
+      etag: string
+    }
+    expect(merged.stats.addedTasks).toBe(1)
+    expect(merged.stats.updatedTasks).toBe(1)
+    expect(merged.stats.totalTasks).toBe(2)
+    expect(merged.remappedFrom.crossProject).toBe(true)
+    expect(merged.remappedFrom.crossOs).toBe(true)
+    expect(merged.remappedFrom.projectRoot).toBe(remoteRoot)
+    expect(merged.board.tasks).toHaveLength(2)
+    expect(merged.board.tasks.every((task) => task.projectID === project.id)).toBe(true)
+    expect(merged.board.tasks.every((task) => task.projectRoot === project.root)).toBe(true)
+    expect(merged.board.tasks.find((task) => task.id === "task_local_1")?.title).toBe(
+      "Local task updated remotely",
+    )
+    expect(merged.backupPath).toBe(join(project.root, "kanban-board.backup.json"))
+    expect(existsSync(merged.backupPath)).toBe(true)
+    const backupBoard = JSON.parse(await readFile(merged.backupPath, "utf8")) as ReturnType<
+      typeof defaultBoard
+    >
+    expect(backupBoard.tasks.map((task) => task.id)).toEqual(["task_local_1"])
+    expect(backupBoard.tasks[0]?.title).toBe("Local task")
+
+    // The new state is persisted and exposed through the usual board endpoint.
+    const afterMergeRes = await fetch(`${server.url}/api/projects/${project.id}/board`, {
+      headers: authHeaders,
+    })
+    const afterMerge = (await afterMergeRes.json()) as {
+      board: ReturnType<typeof defaultBoard>
+      etag: string
+    }
+    expect(afterMerge.board.tasks.map((task) => task.id).sort()).toEqual([
+      "task_linux_2",
+      "task_local_1",
+    ])
+    expect(afterMerge.etag).toBe(merged.etag)
+
+    // Pull in replace mode swaps the board and still keeps local backup + remap.
+    const replaceRemote = createTask(
+      { ...pushedBoard, tasks: [] },
+      {
+        id: "task_replace",
+        title: "Replacement task",
+        branch: "feat/replace",
+        projectID: "proj_other",
+        projectRoot: remoteRoot,
+        projectName: "Casa Sync",
+        categoryID: "todo",
+        now: 300,
+      },
+    )
+    await writeFile(pushed.path, JSON.stringify(replaceRemote, null, 2) + "\n", "utf8")
+    const replaceRes = await fetch(`${server.url}/api/projects/${project.id}/sync/pull`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ mode: "replace" }),
+    })
+    expect(replaceRes.status).toBe(200)
+    const replaced = (await replaceRes.json()) as {
+      board: ReturnType<typeof defaultBoard>
+      stats: { totalTasks: number }
+      etag: string
+    }
+    expect(replaced.stats.totalTasks).toBe(1)
+    expect(replaced.board.tasks.map((task) => task.id)).toEqual(["task_replace"])
+    expect(replaced.board.tasks[0]?.projectID).toBe(project.id)
+    expect(replaced.board.tasks[0]?.projectRoot).toBe(project.root)
+
+    // Validation and error paths.
+    const badMode = await fetch(`${server.url}/api/projects/${project.id}/sync/pull`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ mode: "overwrite" }),
+    })
+    expect(badMode.status).toBe(400)
+
+    await rm(pushed.path, { force: true })
+    const missingFile = await fetch(`${server.url}/api/projects/${project.id}/sync/pull`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ mode: "merge" }),
+    })
+    expect(missingFile.status).toBe(404)
+
+    const relativeSync = await fetch(`${server.url}/api/projects/${project.id}/sync/push`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ syncDir: "relative/path" }),
+    })
+    expect(relativeSync.status).toBe(400)
+
+    const clearPrefsRes = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ syncDir: null }),
+    })
+    expect(clearPrefsRes.status).toBe(200)
+    const clearedPrefs = (await clearPrefsRes.json()) as { syncDir?: string }
+    expect("syncDir" in clearedPrefs).toBe(false)
+
+    const notConfigured = await fetch(`${server.url}/api/projects/${project.id}/sync/push`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({}),
+    })
+    expect(notConfigured.status).toBe(400)
+    const notConfiguredBody = (await notConfigured.json()) as { code?: string }
+    expect(notConfiguredBody.code).toBe("sync_not_configured")
+  })
+
   it("initializes engineering preset on POST /api/projects without overwriting existing boards", async () => {
     const configDir = await makeTempDir("ka-cfg-")
     const dataDir = await makeTempDir("ka-data-")
