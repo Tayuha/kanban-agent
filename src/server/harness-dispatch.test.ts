@@ -9,6 +9,7 @@ import { createTask, defaultBoard } from "../shared/board.ts"
 import type { ExecutionProfile, Task, TaskLogEvent, TaskRunStateEvent } from "../shared/types.ts"
 import {
   discoverHarnessAgents,
+  discoverOpenCodeDynamic,
   dispatchTaskToHarness,
   HARNESS_DISPATCH_ALLOWLIST,
   HeadlessProcessRegistry,
@@ -182,6 +183,13 @@ describe("discoverHarnessAgents", () => {
     expect(opencode.profiles.map((p) => p.id)).toEqual(["p-opencode"])
     expect(opencode.models.map((m) => m.model)).toContain("anthropic/claude-sonnet-4")
     expect(opencode.models.map((m) => m.model)).toContain("deepseek/deepseek-chat")
+    expect(opencode.models.find((m) => m.model === "anthropic/claude-sonnet-4")?.supportedEfforts).toEqual([
+      "low",
+      "medium",
+      "high",
+      "max",
+    ])
+    expect(opencode.models.find((m) => m.model === "deepseek/deepseek-chat")?.supportedEfforts).toBeUndefined()
     expect(opencode.agents.map((a) => a.agent)).toContain("reviewer")
     expect(opencode.agents.map((a) => a.agent)).toContain("architect")
 
@@ -197,6 +205,13 @@ describe("discoverHarnessAgents", () => {
     expect(codex.detected).toBe(true)
     expect(codex.profiles.map((p) => p.id)).toEqual(["p-codex"])
     expect(codex.models.map((m) => m.model)).toEqual(expect.arrayContaining(["o3", "o4-mini", "gpt-5"]))
+    expect(codex.models.find((m) => m.model === "o3")?.supportedEfforts).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+    ])
+    expect(codex.profiles[0]?.supportedEfforts).toEqual(["low", "medium", "high", "xhigh"])
     expect(codex.agents.map((a) => a.agent)).toEqual(expect.arrayContaining(["fast", "deep-work"]))
 
     const gemini = byId.get("gemini")!
@@ -205,7 +220,217 @@ describe("discoverHarnessAgents", () => {
 
     const antigravity = byId.get("antigravity")!
     expect(antigravity.capabilities.headless).toBe(false)
+    expect(antigravity.capabilities.supportsModel).toBe(true)
     expect(antigravity.profiles.map((p) => p.id)).toEqual(["p-agy"])
+    expect(antigravity.models.find((m) => m.model === "gemini-helium-high")?.supportedEfforts).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+    ])
+    expect(antigravity.models.find((m) => m.model === "gemini-carbon-high")?.supportedEfforts).toEqual([
+      "low",
+      "medium",
+      "high",
+    ])
+    expect(antigravity.models.find((m) => m.model === "claude-opus-5-5")?.supportedEfforts).toEqual([
+      "low",
+      "medium",
+      "high",
+    ])
+  })
+
+  it("maps Antigravity model families and OpenCode config variants to supported effort levels", async () => {
+    const homeDir = await makeTempDir("ka-disp-effort-")
+    const xdgConfig = join(homeDir, ".config")
+    const opencodeDir = join(xdgConfig, "opencode")
+    await mkdir(opencodeDir, { recursive: true })
+    await writeFile(
+      join(opencodeDir, "opencode.json"),
+      JSON.stringify({
+        provider: {
+          custom: {
+            models: {
+              "variant-model": { variants: { low: {}, high: {}, max: {} } },
+              "no-variants": { name: "Plain chat" },
+            },
+          },
+        },
+      }),
+      "utf8",
+    )
+
+    const list = await discoverHarnessAgents({
+      homeDir,
+      env: { PATH: "", XDG_CONFIG_HOME: xdgConfig },
+      platform: "linux",
+      profiles: [
+        { id: "p-hel", name: "Helium", harness: "antigravity", model: "gemini-helium-high" },
+        { id: "p-carbon", name: "Carbon", harness: "antigravity", model: "Claude Opus 5.5" },
+        { id: "p-op", name: "OpenCode", harness: "opencode", model: "custom/variant-model", effort: "high" },
+      ],
+    })
+    const byId = new Map(list.map((h) => [h.id, h]))
+
+    const opencode = byId.get("opencode")!
+    expect(opencode.models.find((m) => m.model === "custom/variant-model")?.supportedEfforts).toEqual([
+      "low",
+      "high",
+      "max",
+    ])
+    expect(opencode.models.find((m) => m.model === "custom/no-variants")?.supportedEfforts).toBeUndefined()
+    expect(opencode.profiles[0]?.supportedEfforts).toEqual(["low", "high", "max"])
+    expect(opencode.profiles[0]?.effort).toBe("high")
+
+    const antigravity = byId.get("antigravity")!
+    expect(antigravity.profiles.find((p) => p.id === "p-hel")?.supportedEfforts).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+    ])
+    expect(antigravity.profiles.find((p) => p.id === "p-carbon")?.supportedEfforts).toEqual([
+      "low",
+      "medium",
+      "high",
+    ])
+  })
+
+  it("runs dynamic OpenCode discovery with execFile parsing and merges config entries", async () => {
+    const homeDir = await makeTempDir("ka-disp-opencode-")
+    const xdgConfig = join(homeDir, ".config")
+    const opencodeDir = join(xdgConfig, "opencode")
+    await mkdir(opencodeDir, { recursive: true })
+    await writeFile(
+      join(opencodeDir, "opencode.json"),
+      JSON.stringify({
+        agent: { planner: { description: "Plans work" } },
+        provider: { custom: { models: { "my-model": { variants: { low: {}, medium: {} } } } } },
+      }),
+      "utf8",
+    )
+
+    const seenArgs: string[][] = []
+    const discovery = await discoverOpenCodeDynamic({
+      homeDir,
+      env: { PATH: "", XDG_CONFIG_HOME: xdgConfig },
+      platform: "linux",
+      commandRunner: async (args) => {
+        seenArgs.push([...args])
+        if (args[0] === "models") {
+          return [
+            "anthropic/claude-sonnet-4",
+            "openai/gpt-5#xhigh",
+            "custom/my-model",
+          ].join("\n")
+        }
+        if (args[0] === "debug" && args[1] === "agents") {
+          return JSON.stringify([
+            { id: "build", description: "Default agent" },
+            { id: "reviewer", description: "Reviews code" },
+          ])
+        }
+        return ""
+      },
+    })
+
+    expect(seenArgs).toEqual([["models"], ["debug", "agents"]])
+    expect(typeof discovery.updatedAt).toBe("number")
+    expect(discovery.models.find((m) => m.id === "anthropic/claude-sonnet-4")?.supportedEfforts).toEqual([
+      "low",
+      "medium",
+      "high",
+      "max",
+    ])
+    expect(discovery.models.find((m) => m.id === "openai/gpt-5")?.supportedEfforts).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+    ])
+    expect(discovery.models.find((m) => m.id === "custom/my-model")?.supportedEfforts).toEqual([
+      "low",
+      "medium",
+    ])
+    expect(discovery.agents.map((a) => a.id)).toEqual(expect.arrayContaining(["planner", "build", "reviewer"]))
+    expect(discovery.agents.find((a) => a.id === "reviewer")?.description).toBe("Reviews code")
+  })
+
+  it("only parses explicit effort fields and #variant tokens from OpenCode CLI output", async () => {
+    const homeDir = await makeTempDir("ka-disp-effort-text-")
+    const discovery = await discoverOpenCodeDynamic({
+      homeDir,
+      env: { PATH: "", XDG_CONFIG_HOME: join(homeDir, ".config") },
+      platform: "linux",
+      commandRunner: async (args) => {
+        if (args[0] === "models") {
+          return [
+            "meta/plain-model Fast model with low latency and max tokens",
+            "custom/field-model (variants: low, high)",
+            "custom/prose-field-model effort: low latency",
+            "custom/flag-model --effort medium",
+            "custom/hash-model #xhigh",
+          ].join("\n")
+        }
+        return "[]"
+      },
+    })
+
+    expect(discovery.models.find((m) => m.id === "meta/plain-model")?.supportedEfforts).toBeUndefined()
+    expect(discovery.models.find((m) => m.id === "custom/field-model")?.supportedEfforts).toEqual(["low", "high"])
+    expect(discovery.models.find((m) => m.id === "custom/prose-field-model")?.supportedEfforts).toBeUndefined()
+    expect(discovery.models.find((m) => m.id === "custom/flag-model")?.supportedEfforts).toEqual(["medium"])
+    expect(discovery.models.find((m) => m.id === "custom/hash-model")?.supportedEfforts).toEqual(["xhigh"])
+  })
+
+  it("runs dynamic OpenCode discovery with an explicit opencodeBinary instead of cliPath", async () => {
+    const homeDir = await makeTempDir("ka-disp-bin-home-")
+    const binDir = await makeTempDir("ka-disp-bin-disc-")
+    const env: NodeJS.ProcessEnv = { PATH: "", XDG_CONFIG_HOME: join(homeDir, ".config") }
+    let opencodeBinary: string
+    if (process.platform === "win32") {
+      const pkgDir = join(binDir, "node_modules", "opencode-fake")
+      await mkdir(pkgDir, { recursive: true })
+      await writeFile(
+        join(pkgDir, "cli.js"),
+        [
+          "const args = process.argv.slice(2)",
+          'if (args[0] === "models") console.log("custom/binary-model #high")',
+          'else if (args[0] === "debug" && args[1] === "agents") console.log(JSON.stringify([{ id: "binary-agent" }]))',
+        ].join("\n"),
+        "utf8",
+      )
+      opencodeBinary = join(binDir, "opencode.cmd")
+      await writeFile(
+        opencodeBinary,
+        `@ECHO off\r\n"%_prog%" "%dp0%\\node_modules\\opencode-fake\\cli.js" %*\r\n`,
+        "utf8",
+      )
+    } else {
+      opencodeBinary = join(binDir, "opencode")
+      await writeFile(
+        opencodeBinary,
+        [
+          "#!/bin/sh",
+          'if [ "$1" = "models" ]; then echo "custom/binary-model #high"; exit 0; fi',
+          'if [ "$1" = "debug" ] && [ "$2" = "agents" ]; then echo \'[{"id":"binary-agent"}]\'; exit 0; fi',
+          "exit 0",
+        ].join("\n"),
+        { mode: 0o755 },
+      )
+    }
+
+    const discovery = await discoverOpenCodeDynamic({
+      homeDir,
+      env,
+      platform: process.platform,
+      opencodeBinary,
+      // Must not be used as the OpenCode binary (it points at the kanban-agent CLI).
+      cliPath: join(binDir, "kanban-agent"),
+    })
+
+    expect(discovery.models.find((m) => m.id === "custom/binary-model")?.supportedEfforts).toEqual(["high"])
+    expect(discovery.agents.find((a) => a.id === "binary-agent")).toBeDefined()
   })
 
   it("handles corrupt config files gracefully", async () => {
@@ -375,6 +600,164 @@ describe("dispatchTaskToHarness", () => {
       env: { PATH: "" },
     })
     expect(cursor.args).toEqual(["--", resolve(projectRoot)])
+  })
+
+  it("formats per-provider effort arguments and rejects invalid or unsupported efforts", async () => {
+    const projectRoot = await makeTempDir("ka-disp-effort-args-")
+    const task = makeTask(projectRoot, { prompt: "Reason carefully" })
+
+    const opencode = await dispatchTaskToHarness({
+      harnessId: "opencode",
+      task,
+      projectRoot,
+      mode: "headless",
+      model: "anthropic/claude-sonnet-4",
+      effort: "high",
+      dryRun: true,
+      env: { PATH: "" },
+    })
+    expect(opencode.effort).toBe("high")
+    expect(opencode.args.slice(0, 5)).toEqual([
+      "run",
+      "--thinking",
+      "--model",
+      "anthropic/claude-sonnet-4#high",
+      "--",
+    ])
+
+    const taskWithEffort = makeTask(projectRoot, {
+      prompt: "Use task effort",
+      model: "anthropic/claude-sonnet-4",
+      effort: "medium",
+    })
+    const opencodeFromTask = await dispatchTaskToHarness({
+      harnessId: "opencode",
+      task: taskWithEffort,
+      projectRoot,
+      mode: "headless",
+      model: "anthropic/claude-sonnet-4",
+      dryRun: true,
+      env: { PATH: "" },
+    })
+    expect(opencodeFromTask.args[3]).toBe("anthropic/claude-sonnet-4#medium")
+
+    const codex = await dispatchTaskToHarness({
+      harnessId: "codex",
+      task,
+      projectRoot,
+      mode: "headless",
+      model: "o3",
+      effort: "high",
+      dryRun: true,
+      env: { PATH: "" },
+    })
+    expect(codex.effort).toBe("high")
+    expect(codex.args.slice(0, 6)).toEqual([
+      "exec",
+      "--model",
+      "o3",
+      "-c",
+      "model_reasoning_effort=high",
+      "--",
+    ])
+
+    const antigravityHelium = await dispatchTaskToHarness({
+      harnessId: "antigravity",
+      task,
+      projectRoot,
+      mode: "terminal",
+      model: "gemini-helium-high",
+      effort: "xhigh",
+      dryRun: true,
+      env: { PATH: "" },
+    })
+    expect(antigravityHelium.effort).toBe("xhigh")
+
+    await expect(
+      dispatchTaskToHarness({
+        harnessId: "opencode",
+        task,
+        projectRoot,
+        model: "anthropic/claude-sonnet-4",
+        effort: "ultra",
+        dryRun: true,
+        env: { PATH: "" },
+      }),
+    ).rejects.toMatchObject({ name: "DispatchError", code: "invalid_argument" })
+
+    await expect(
+      dispatchTaskToHarness({
+        harnessId: "opencode",
+        task,
+        projectRoot,
+        model: "anthropic/claude-sonnet-4",
+        effort: "xhigh",
+        dryRun: true,
+        env: { PATH: "" },
+      }),
+    ).rejects.toMatchObject({ name: "DispatchError", code: "invalid_argument" })
+
+    await expect(
+      dispatchTaskToHarness({
+        harnessId: "opencode",
+        task,
+        projectRoot,
+        model: "deepseek/deepseek-chat",
+        effort: "high",
+        dryRun: true,
+        env: { PATH: "" },
+      }),
+    ).rejects.toMatchObject({ name: "DispatchError", code: "invalid_argument" })
+
+    await expect(
+      dispatchTaskToHarness({
+        harnessId: "opencode",
+        task,
+        projectRoot,
+        model: "custom/no-variants",
+        effort: "high",
+        dryRun: true,
+        env: { PATH: "" },
+      }),
+    ).rejects.toMatchObject({ name: "DispatchError", code: "invalid_argument" })
+
+    await expect(
+      dispatchTaskToHarness({
+        harnessId: "antigravity",
+        task,
+        projectRoot,
+        mode: "terminal",
+        model: "unknown-model",
+        effort: "low",
+        dryRun: true,
+        env: { PATH: "" },
+      }),
+    ).rejects.toMatchObject({ name: "DispatchError", code: "invalid_argument" })
+
+    await expect(
+      dispatchTaskToHarness({
+        harnessId: "codex",
+        task,
+        projectRoot,
+        model: "o3",
+        effort: "max",
+        dryRun: true,
+        env: { PATH: "" },
+      }),
+    ).rejects.toMatchObject({ name: "DispatchError", code: "invalid_argument" })
+
+    await expect(
+      dispatchTaskToHarness({
+        harnessId: "antigravity",
+        task,
+        projectRoot,
+        mode: "terminal",
+        model: "Claude Opus 5.5",
+        effort: "max",
+        dryRun: true,
+        env: { PATH: "" },
+      }),
+    ).rejects.toMatchObject({ name: "DispatchError", code: "invalid_argument" })
   })
 
   it("invokes spawnFn with shell:false and emits running -> idle lifecycle callbacks in headless mode", async () => {
@@ -820,5 +1203,48 @@ describe("HTTP dispatch routes", () => {
     expect(okBody.args.slice(0, 4)).toEqual(["-p", "--model", "sonnet", "--"])
     expect(okBody.args[4]).toContain("Say hi")
     expect(okBody.args[4]).toContain("[Kanban Agent MCP Lifecycle:")
+
+    // Effort is forwarded to provider-specific arguments and invalid values are rejected.
+    const effortRes = await fetch(
+      `${server.url}/api/projects/${encodeURIComponent(project.id)}/tasks/task-dispatch-1/dispatch`,
+      {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          harnessId: "codex",
+          mode: "headless",
+          model: "o3",
+          effort: "high",
+          dryRun: true,
+        }),
+      },
+    )
+    expect(effortRes.status).toBe(200)
+    const effortBody = (await effortRes.json()) as { effort?: string; args: string[] }
+    expect(effortBody.effort).toBe("high")
+    expect(effortBody.args.slice(0, 6)).toEqual([
+      "exec",
+      "--model",
+      "o3",
+      "-c",
+      "model_reasoning_effort=high",
+      "--",
+    ])
+
+    const badEffortRes = await fetch(
+      `${server.url}/api/projects/${encodeURIComponent(project.id)}/tasks/task-dispatch-1/dispatch`,
+      {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          harnessId: "codex",
+          mode: "headless",
+          model: "o3",
+          effort: "ultra",
+          dryRun: true,
+        }),
+      },
+    )
+    expect(badEffortRes.status).toBe(400)
   })
 })

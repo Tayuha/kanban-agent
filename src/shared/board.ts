@@ -1,3 +1,4 @@
+import { normalizeReasoningEffort } from "./effort.ts"
 import { safeExternalUrl } from "./handoff.ts"
 import type {
   ApprovalStatus,
@@ -12,6 +13,7 @@ import type {
   Locale,
   MeetingSnapshot,
   Prefs,
+  ReasoningEffort,
   RegisteredProject,
   SavedFilterPreset,
   Tag,
@@ -1556,6 +1558,7 @@ export type CreateTaskInput = {
   sessionID?: string
   harness?: string
   model?: string
+  effort?: ReasoningEffort
   prompt?: string
   externalUrl?: string
   links?: readonly TaskLink[]
@@ -1590,6 +1593,7 @@ export function createTask(board: Board, input: CreateTaskInput): Board {
   const blockedBy = sanitizeBlockedBy(board, input.projectID, id, input.blockedBy, false)
   const links = normalizeTaskLinks(input.links)
   const activity = [makeActivityEvent("created", now, { to: category.id })]
+  const effort = normalizeReasoningEffort(input.effort)
   const task: Task = {
     id,
     title: title || branch,
@@ -1608,6 +1612,7 @@ export function createTask(board: Board, input: CreateTaskInput): Board {
     sessionID: input.sessionID,
     harness: input.harness?.trim() || undefined,
     model: input.model?.trim() || undefined,
+    ...(effort ? { effort } : {}),
     prompt: input.prompt?.trim() || undefined,
     externalUrl: input.externalUrl?.trim() || undefined,
     ...(links ? { links } : {}),
@@ -1651,6 +1656,7 @@ export type UpdateTaskPatch = {
   directory?: string
   harness?: string
   model?: string
+  effort?: ReasoningEffort | ""
   prompt?: string
   externalUrl?: string
   links?: readonly TaskLink[]
@@ -1695,7 +1701,9 @@ export function updateTask(board: Board, taskID: string, patch: UpdateTaskPatch,
         patch.approvalStatus !== undefined && nextApprovalStatus !== item.approvalStatus
       const nextLinks =
         patch.links === undefined ? item.links : normalizeTaskLinks(patch.links)
-      const { links: _oldLinks, ...rest } = item
+      const nextEffort =
+        patch.effort === undefined ? item.effort : normalizeReasoningEffort(patch.effort)
+      const { links: _oldLinks, effort: _oldEffort, ...rest } = item
       const activity = approvalChanged
         ? pushActivity(
             item.activity,
@@ -1712,6 +1720,7 @@ export function updateTask(board: Board, taskID: string, patch: UpdateTaskPatch,
         directory: patch.directory === undefined ? item.directory : patch.directory.trim() || undefined,
         harness: patch.harness === undefined ? item.harness : patch.harness.trim() || undefined,
         model: patch.model === undefined ? item.model : patch.model.trim() || undefined,
+        ...(nextEffort ? { effort: nextEffort } : {}),
         prompt: patch.prompt === undefined ? item.prompt : patch.prompt.trim() || undefined,
         externalUrl: patch.externalUrl === undefined ? item.externalUrl : patch.externalUrl.trim() || undefined,
         ...(nextLinks ? { links: nextLinks } : {}),
@@ -2370,6 +2379,10 @@ export function normalizeBoard(input: Partial<Board> | undefined): Board {
       sessionID: typeof raw.sessionID === "string" ? raw.sessionID : undefined,
       harness: typeof raw.harness === "string" && raw.harness.trim() ? raw.harness.trim() : undefined,
       model: typeof raw.model === "string" && raw.model.trim() ? raw.model.trim() : undefined,
+      ...(() => {
+        const effort = normalizeReasoningEffort(raw.effort)
+        return effort ? { effort } : {}
+      })(),
       prompt: typeof raw.prompt === "string" && raw.prompt.trim() ? raw.prompt.trim() : undefined,
       externalUrl: typeof raw.externalUrl === "string" && raw.externalUrl.trim() ? raw.externalUrl.trim() : undefined,
       ...(() => {

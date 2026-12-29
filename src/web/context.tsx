@@ -40,7 +40,9 @@ import type {
   KanbanMode,
   LiveSnapshot,
   Locale,
+  OpenCodeDiscovery,
   Prefs,
+  ReasoningEffort,
   RegisteredProject,
   Task,
   TaskClaim,
@@ -77,6 +79,7 @@ export type CreateTaskInputArgs = {
   prompt?: string
   harness?: string
   model?: string
+  effort?: ReasoningEffort
   externalUrl?: string
   revision?: string
   dueDate?: string
@@ -184,6 +187,7 @@ type AppContextValue = {
       directory?: string
       harness?: string
       model?: string
+      effort?: ReasoningEffort | ""
       prompt?: string
       externalUrl?: string
       revision?: string
@@ -209,6 +213,7 @@ type AppContextValue = {
   claimFor(projectID: string, taskID: string): TaskClaim | undefined
   releaseClaim(projectID: string, taskID: string): Promise<void>
   fetchHarnesses(projectID?: string): Promise<HarnessInfo[]>
+  discoverOpenCode(projectID?: string): Promise<OpenCodeDiscovery>
   dispatchTask(task: Task, payload: DispatchTaskPayload): Promise<DispatchResult | undefined>
   taskLogs(projectID: string, taskID: string): TaskLogsSnapshot | undefined
   refreshTaskLogs(projectID: string, taskID: string): Promise<void>
@@ -480,8 +485,13 @@ export function AppProvider(props: { children: JSX.Element }) {
   ): Promise<DispatchResult | undefined> => {
     try {
       const result = await api.dispatchTask(task.projectID, task.id, payload)
-      const label = payload.model
-        ? `${result.harnessName} · ${payload.model}`
+      const modelLabel = payload.model
+        ? payload.effort
+          ? `${payload.model}#${payload.effort}`
+          : payload.model
+        : undefined
+      const label = modelLabel
+        ? `${result.harnessName} · ${modelLabel}`
         : payload.agent
           ? `${result.harnessName} · ${payload.agent}`
           : result.harnessName
@@ -507,6 +517,12 @@ export function AppProvider(props: { children: JSX.Element }) {
     }
   }
 
+  const discoverOpenCode = async (projectID?: string): Promise<OpenCodeDiscovery> => {
+    const result = await api.discoverOpenCode(projectID)
+    setPrefs((prev) => ({ ...prev, discoveredOpenCode: result }))
+    return result
+  }
+
   const setActiveProjectID = (id: string) => {
     setActiveProjectIDRaw(id)
     setSelectedTaskID(undefined)
@@ -518,9 +534,13 @@ export function AppProvider(props: { children: JSX.Element }) {
 
   const updatePrefs = async (patch: Partial<Prefs>) => {
     const optimistic = { ...prefs(), ...patch }
+    const payload: Record<string, unknown> = { ...optimistic }
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) payload[key] = null
+    }
     setPrefs(optimistic)
     try {
-      const saved = await api.updatePrefs(optimistic)
+      const saved = await api.updatePrefs(payload as Partial<Prefs>)
       setPrefs(saved)
     } catch (error) {
       toast("error", t("toast.error"), errorMessage(error))
@@ -792,6 +812,7 @@ export function AppProvider(props: { children: JSX.Element }) {
       directory: input.directory,
       harness: input.harness,
       model: input.model,
+      effort: input.effort,
       prompt: input.prompt,
       externalUrl: input.externalUrl,
       revision: input.revision,
@@ -832,6 +853,7 @@ export function AppProvider(props: { children: JSX.Element }) {
       directory?: string
       harness?: string
       model?: string
+      effort?: ReasoningEffort | ""
       prompt?: string
       externalUrl?: string
       revision?: string
@@ -1171,6 +1193,7 @@ export function AppProvider(props: { children: JSX.Element }) {
     claimFor,
     releaseClaim,
     fetchHarnesses,
+    discoverOpenCode,
     dispatchTask,
     taskLogs,
     refreshTaskLogs,

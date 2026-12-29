@@ -4,17 +4,21 @@ import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import { DEFAULT_COMMAND_TEMPLATE, DEFAULT_PREFS, normalizeBoardGroupBy, normalizeKanbanMode } from "../shared/board.ts"
+import { normalizeReasoningEffort, normalizeReasoningEfforts } from "../shared/effort.ts"
 import { baseName } from "../shared/projects.ts"
 import { normalizePath } from "../shared/status.ts"
 import type {
   Alignment,
   BoardView,
   Density,
+  DiscoveredOpenCodeAgent,
+  DiscoveredOpenCodeModel,
   ExecutionProfile,
   HandoffAction,
   HandoffEditor,
   KanbanMode,
   LocalePref,
+  OpenCodeDiscovery,
   Prefs,
   RegisteredProject,
   ThemeMode,
@@ -62,6 +66,8 @@ const VALID_WORKTREE_MODES = new Set<WorktreeMode>(["branch", "detached"])
 const VALID_EDITORS = new Set<HandoffEditor>(["vscode", "cursor", "zed", "custom"])
 const VALID_HANDOFF_ACTIONS = new Set<HandoffAction>(["editor", "copy-command", "copy-prompt", "url"])
 const MAX_EXECUTION_PROFILES = 30
+export const MAX_DISCOVERED_OPENCODE_MODELS = 500
+export const MAX_DISCOVERED_OPENCODE_AGENTS = 500
 
 function sanitizeExecutionProfiles(raw: unknown): ExecutionProfile[] | undefined {
   if (!Array.isArray(raw)) return undefined
@@ -76,6 +82,7 @@ function sanitizeExecutionProfiles(raw: unknown): ExecutionProfile[] | undefined
     if (!id || !name || !harness || seen.has(id)) continue
     seen.add(id)
     const model = typeof rec.model === "string" && rec.model.trim() ? rec.model.trim() : undefined
+    const effort = normalizeReasoningEffort(rec.effort)
     const commandTemplate =
       typeof rec.commandTemplate === "string" && rec.commandTemplate.trim()
         ? rec.commandTemplate.trim()
@@ -89,12 +96,54 @@ function sanitizeExecutionProfiles(raw: unknown): ExecutionProfile[] | undefined
       name,
       harness,
       ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
       ...(commandTemplate ? { commandTemplate } : {}),
       ...(editor ? { editor } : {}),
     })
     if (profiles.length >= MAX_EXECUTION_PROFILES) break
   }
   return profiles.length > 0 ? profiles : undefined
+}
+
+function sanitizeOpenCodeDiscovery(raw: unknown): OpenCodeDiscovery | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined
+  const rec = raw as Record<string, unknown>
+  if (typeof rec.updatedAt !== "number" || !Number.isFinite(rec.updatedAt) || rec.updatedAt <= 0) {
+    return undefined
+  }
+  const rawModels = Array.isArray(rec.models) ? rec.models : []
+  const rawAgents = Array.isArray(rec.agents) ? rec.agents : []
+
+  const models: DiscoveredOpenCodeModel[] = []
+  const seenModels = new Set<string>()
+  for (const item of rawModels) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue
+    const modelRec = item as Record<string, unknown>
+    const id = typeof modelRec.id === "string" ? modelRec.id.trim().slice(0, 160) : ""
+    if (!id || seenModels.has(id)) continue
+    seenModels.add(id)
+    const supportedEfforts = normalizeReasoningEfforts(modelRec.supportedEfforts)
+    models.push({ id, ...(supportedEfforts ? { supportedEfforts } : {}) })
+    if (models.length >= MAX_DISCOVERED_OPENCODE_MODELS) break
+  }
+
+  const agents: DiscoveredOpenCodeAgent[] = []
+  const seenAgents = new Set<string>()
+  for (const item of rawAgents) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue
+    const agentRec = item as Record<string, unknown>
+    const id = typeof agentRec.id === "string" ? agentRec.id.trim().slice(0, 120) : ""
+    if (!id || id.startsWith("-") || seenAgents.has(id)) continue
+    seenAgents.add(id)
+    const description =
+      typeof agentRec.description === "string" && agentRec.description.trim()
+        ? agentRec.description.trim().slice(0, 500)
+        : undefined
+    agents.push({ id, ...(description ? { description } : {}) })
+    if (agents.length >= MAX_DISCOVERED_OPENCODE_AGENTS) break
+  }
+
+  return { updatedAt: rec.updatedAt, models, agents }
 }
 
 export function sanitizePrefs(raw: unknown, base: Prefs = DEFAULT_PREFS): Prefs {
@@ -137,6 +186,12 @@ export function sanitizePrefs(raw: unknown, base: Prefs = DEFAULT_PREFS): Prefs 
       : base.defaultWorktreeMode
   const defaultHarness = typeof input.defaultHarness === "string" ? input.defaultHarness.trim() : base.defaultHarness
   const defaultModel = typeof input.defaultModel === "string" ? input.defaultModel.trim() : base.defaultModel
+  const defaultEffort =
+    input.defaultEffort === null || input.defaultEffort === ""
+      ? undefined
+      : input.defaultEffort === undefined
+        ? base.defaultEffort
+        : normalizeReasoningEffort(input.defaultEffort) ?? base.defaultEffort
   const handoffEditor =
     typeof input.handoffEditor === "string" && VALID_EDITORS.has(input.handoffEditor as HandoffEditor)
       ? (input.handoffEditor as HandoffEditor)
@@ -181,6 +236,12 @@ export function sanitizePrefs(raw: unknown, base: Prefs = DEFAULT_PREFS): Prefs 
         : base.executionProfiles
           ? sanitizeExecutionProfiles(base.executionProfiles)
           : undefined
+  const discoveredOpenCode =
+    input.discoveredOpenCode === null
+      ? undefined
+      : input.discoveredOpenCode === undefined
+        ? base.discoveredOpenCode
+        : sanitizeOpenCodeDiscovery(input.discoveredOpenCode)
 
   return {
     view,
@@ -198,11 +259,13 @@ export function sanitizePrefs(raw: unknown, base: Prefs = DEFAULT_PREFS): Prefs 
     defaultWorktreeMode,
     defaultHarness,
     defaultModel,
+    ...(defaultEffort ? { defaultEffort } : {}),
     handoffEditor,
     ...(handoffCustomUri ? { handoffCustomUri } : {}),
     handoffCommandTemplate,
     defaultHandoffAction,
     ...(executionProfiles ? { executionProfiles } : {}),
+    ...(discoveredOpenCode ? { discoveredOpenCode } : {}),
     ...(worktreeBaseDir ? { worktreeBaseDir } : {}),
     ...(lastProjectID ? { lastProjectID } : {}),
     ...(lastBoardKey ? { lastBoardKey } : {}),

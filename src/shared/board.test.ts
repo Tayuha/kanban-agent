@@ -409,6 +409,38 @@ describe("task updates", () => {
     })
     expect(legacy.tasks[0]!.model).toBeUndefined()
   })
+
+  it("persists, validates, clears, and normalizes optional reasoning effort", () => {
+    const created = createTask(defaultBoard(), input({ effort: "high" }))
+    const id = created.tasks[0]!.id
+    expect(created.tasks[0]!.effort).toBe("high")
+
+    const updated = updateTask(created, id, { effort: "xhigh" }, 2000)
+    expect(updated.tasks[0]!.effort).toBe("xhigh")
+
+    const cleared = updateTask(updated, id, { effort: "" }, 3000)
+    expect(cleared.tasks[0]!.effort).toBeUndefined()
+    expect("effort" in cleared.tasks[0]!).toBe(false)
+
+    const normalized = normalizeBoard({
+      ...created,
+      tasks: [{ ...created.tasks[0]!, effort: "  max  " as never }],
+    })
+    expect(normalized.tasks[0]!.effort).toBe("max")
+
+    const invalid = normalizeBoard({
+      ...created,
+      tasks: [{ ...created.tasks[0]!, effort: "ultra" as never }],
+    })
+    expect(invalid.tasks[0]!.effort).toBeUndefined()
+    expect("effort" in invalid.tasks[0]!).toBe(false)
+
+    const legacy = normalizeBoard({
+      ...created,
+      tasks: [{ ...created.tasks[0]!, effort: undefined }],
+    })
+    expect(legacy.tasks[0]!.effort).toBeUndefined()
+  })
 })
 
 describe("archive and delete", () => {

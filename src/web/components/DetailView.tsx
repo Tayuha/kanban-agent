@@ -648,6 +648,10 @@ export function DetailView(props: DetailViewProps) {
                 <dt>{app.t("detail.model")}</dt>
                 <dd class="kb-mono" data-detail="model">{modelLabel()}</dd>
               </Show>
+              <Show when={task().effort}>
+                <dt>{app.t("detail.effort")}</dt>
+                <dd class="kb-mono" data-detail="effort">{task().effort}</dd>
+              </Show>
               <dt>{app.t("detail.cost")}</dt>
               <dd>{formatCost(live()?.cost)}</dd>
             </Show>

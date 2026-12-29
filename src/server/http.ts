@@ -38,9 +38,12 @@ import { createWorktree, getVcsChanges, GitError, isGitRepo, listBranches, remov
 import {
   DispatchError,
   discoverHarnessAgents,
+  discoverOpenCodeDynamic,
   dispatchTaskToHarness,
   HeadlessProcessRegistry,
+  type DiscoverOpenCodeOptions,
   type DispatchMode,
+  type OpenCodeDiscoveryResult,
 } from "./harness-dispatch.ts"
 import { LiveAggregator } from "./live.ts"
 import { ProjectRegistry } from "./registry.ts"
@@ -73,6 +76,10 @@ const MIME_TYPES: Record<string, string> = {
   ".map": "application/json; charset=utf-8",
 }
 
+export type OpenCodeDiscoverer = (
+  options: DiscoverOpenCodeOptions,
+) => Promise<OpenCodeDiscoveryResult>
+
 export type ServerOptions = {
   host?: string
   port?: number
@@ -84,6 +91,8 @@ export type ServerOptions = {
   ttlMs?: number
   isPidAlive?: (pid: number) => boolean
   pidPollIntervalMs?: number
+  /** Optional discoverer override for tests (defaults to live `opencode` CLI discovery). */
+  discoverOpenCode?: OpenCodeDiscoverer
 }
 
 export type KanbanServer = {
@@ -412,9 +421,33 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
       const prefs = registry.getPrefs()
       const harnesses = await discoverHarnessAgents({
         profiles: prefs.executionProfiles,
+        discoveredOpenCode: prefs.discoveredOpenCode,
         projectRoot,
       })
       sendJson(res, 200, { harnesses })
+      return
+    }
+
+    if (method === "POST" && path === "/api/harnesses/opencode/discover") {
+      const body = await readJsonBody<{ projectId?: unknown }>(req)
+      let projectRoot: string | undefined
+      if (typeof body.projectId === "string" && body.projectId.trim()) {
+        const project = registry.getProject(body.projectId.trim())
+        if (!project) {
+          sendJson(res, 404, { error: "Project is not registered." })
+          return
+        }
+        projectRoot = project.root
+      }
+      const discoverOpenCode = options.discoverOpenCode ?? discoverOpenCodeDynamic
+      const discovery = await discoverOpenCode(projectRoot ? { projectRoot } : {})
+      const prefs = await registry.updatePrefs({ discoveredOpenCode: discovery })
+      broadcast("prefs.changed", prefs)
+      sendJson(res, 200, {
+        models: discovery.models,
+        agents: discovery.agents,
+        updatedAt: discovery.updatedAt,
+      })
       return
     }
 
@@ -884,6 +917,7 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
           harnessId?: unknown
           mode?: unknown
           model?: unknown
+          effort?: unknown
           agent?: unknown
           profileId?: unknown
           prompt?: unknown
@@ -916,6 +950,10 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
           sendJson(res, 400, { error: "model must be a string." })
           return
         }
+        if (body.effort !== undefined && typeof body.effort !== "string") {
+          sendJson(res, 400, { error: "effort must be a string." })
+          return
+        }
         if (body.agent !== undefined && typeof body.agent !== "string") {
           sendJson(res, 400, { error: "agent must be a string." })
           return
@@ -939,10 +977,12 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
           mode,
           kanbanMode,
           model: typeof body.model === "string" ? body.model : undefined,
+          effort: typeof body.effort === "string" ? body.effort : undefined,
           agent: typeof body.agent === "string" ? body.agent : undefined,
           profileId: typeof body.profileId === "string" ? body.profileId : undefined,
           prompt: typeof body.prompt === "string" ? body.prompt : undefined,
           profiles: prefs.executionProfiles,
+          discoveredOpenCode: prefs.discoveredOpenCode,
           locale,
           dryRun: Boolean(body.dryRun),
           registry: taskProcesses,

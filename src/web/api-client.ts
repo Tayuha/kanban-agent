@@ -3,8 +3,10 @@ import type {
   BoardPreset,
   KanbanMode,
   LiveSnapshot,
+  OpenCodeDiscovery,
   OverviewSnapshot,
   Prefs,
+  ReasoningEffort,
   RegisteredProject,
   TaskClaim,
   TaskLastRun,
@@ -31,6 +33,8 @@ export type HarnessAgentOption = {
   source: "profile" | "local" | "preset"
   agent?: string
   model?: string
+  effort?: ReasoningEffort
+  supportedEfforts?: readonly ReasoningEffort[]
   profileId?: string
   description?: string
 }
@@ -59,6 +63,7 @@ export type DispatchTaskPayload = {
   harnessId: string
   mode?: DispatchMode
   model?: string
+  effort?: ReasoningEffort
   agent?: string
   profileId?: string
   prompt?: string
@@ -77,6 +82,7 @@ export type DispatchResult = {
   dryRun: boolean
   pid?: number
   model?: string
+  effort?: ReasoningEffort
   agent?: string
   profileId?: string
   warning?: string
@@ -255,6 +261,12 @@ export const api = {
         ? `/api/harnesses?projectId=${encodeURIComponent(projectID)}`
         : "/api/harnesses",
     ),
+
+  discoverOpenCode: (projectID?: string) =>
+    requestJson<OpenCodeDiscovery>("/api/harnesses/opencode/discover", {
+      method: "POST",
+      body: JSON.stringify(projectID ? { projectId: projectID } : {}),
+    }),
 
   dispatchTask: (projectID: string, taskId: string, payload: DispatchTaskPayload) =>
     requestJson<DispatchResult>(

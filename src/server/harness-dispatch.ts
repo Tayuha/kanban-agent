@@ -4,12 +4,21 @@ import { homedir } from "node:os"
 import { dirname, isAbsolute, join, resolve } from "node:path"
 import { taskDirectory } from "../shared/board.ts"
 import { renderTaskBriefMarkdown } from "../shared/brief.ts"
+import {
+  CODEX_SUPPORTED_EFFORTS,
+  inferOpenCodeSupportedEfforts,
+  normalizeReasoningEffort,
+  normalizeReasoningEfforts,
+  supportedEffortsForModel,
+} from "../shared/effort.ts"
 import { isHarnessId, VALID_HARNESS_IDS, type HarnessId } from "../shared/mcp-config.ts"
 import type {
   Board,
   ExecutionProfile,
   KanbanMode,
   Locale,
+  OpenCodeDiscovery,
+  ReasoningEffort,
   Task,
   TaskLastRun,
   TaskLogEvent,
@@ -34,6 +43,8 @@ export type HarnessAgentOption = {
   source: "profile" | "local" | "preset"
   agent?: string
   model?: string
+  effort?: ReasoningEffort
+  supportedEfforts?: readonly ReasoningEffort[]
   profileId?: string
   description?: string
 }
@@ -64,8 +75,29 @@ export type DiscoverHarnessOptions = {
   platform?: NodeJS.Platform
   projectRoot?: string
   profiles?: readonly ExecutionProfile[]
+  discoveredOpenCode?: OpenCodeDiscovery
   cliPath?: string
   nodeExecPath?: string
+}
+
+export type DiscoverOpenCodeOptions = {
+  homeDir?: string
+  env?: NodeJS.ProcessEnv
+  platform?: NodeJS.Platform
+  projectRoot?: string
+  cliPath?: string
+  /** Explicit path to the OpenCode CLI binary (overrides PATH detection). */
+  opencodeBinary?: string
+  nodeExecPath?: string
+  timeoutMs?: number
+  /** Test hook replacing the `opencode` CLI invocation (never shell). */
+  commandRunner?: (args: readonly string[]) => Promise<string>
+}
+
+export type OpenCodeDiscoveryResult = {
+  updatedAt: number
+  models: { id: string; supportedEfforts?: ReasoningEffort[] }[]
+  agents: { id: string; description?: string }[]
 }
 
 export type SpawnCommand = {
@@ -97,6 +129,7 @@ export type DispatchTaskOptions = {
   mode?: DispatchMode
   kanbanMode?: KanbanMode
   model?: string
+  effort?: string
   agent?: string
   profileId?: string
   prompt?: string
@@ -110,6 +143,7 @@ export type DispatchTaskOptions = {
   nodeExecPath?: string
   spawnFn?: SpawnLike
   registry?: HeadlessProcessRegistry
+  discoveredOpenCode?: OpenCodeDiscovery
   onLiveStatus?: (
     status: "running" | "idle",
     meta?: { harness: string; model?: string; pid?: number; code?: number | null },
@@ -126,6 +160,7 @@ export type DispatchResult = {
   dryRun: boolean
   pid?: number
   model?: string
+  effort?: ReasoningEffort
   agent?: string
   profileId?: string
   warning?: string
@@ -159,7 +194,7 @@ const HARNESS_CAPABILITIES: Record<HarnessId, HarnessCapabilities> = {
   codex: { terminal: true, headless: true, supportsAgent: false, supportsModel: true },
   gemini: { terminal: true, headless: true, supportsAgent: false, supportsModel: true },
   cursor: { terminal: true, headless: false, supportsAgent: false, supportsModel: false },
-  antigravity: { terminal: true, headless: false, supportsAgent: false, supportsModel: false },
+  antigravity: { terminal: true, headless: false, supportsAgent: false, supportsModel: true },
 }
 
 const HARNESS_BINARIES: Record<HarnessId, readonly string[]> = {
@@ -346,12 +381,54 @@ function dedupeOptions(options: readonly HarnessAgentOption[]): HarnessAgentOpti
   return result
 }
 
+function openCodeEffortsFromConfigModel(modelId: string, modelVal: unknown): ReasoningEffort[] | undefined {
+  if (isPlainObject(modelVal)) {
+    const direct =
+      normalizeReasoningEfforts(modelVal.supportedEfforts) ??
+      normalizeReasoningEfforts(modelVal.reasoningEfforts) ??
+      normalizeReasoningEfforts(modelVal.efforts)
+    if (direct) return direct
+    if (isPlainObject(modelVal.variants)) {
+      const fromVariants = normalizeReasoningEfforts(Object.keys(modelVal.variants))
+      if (fromVariants) return fromVariants
+    }
+  }
+  return inferOpenCodeSupportedEfforts(modelId)
+}
+
 function discoverOpenCode(
   configPath: string,
   projectRoot?: string,
+  discovered?: OpenCodeDiscovery,
 ): { agents: HarnessAgentOption[]; models: HarnessAgentOption[] } {
   const agents: HarnessAgentOption[] = []
-  const models: HarnessAgentOption[] = []
+  const modelsById = new Map<string, HarnessAgentOption>()
+
+  const addModel = (input: {
+    id: string
+    label: string
+    source: "profile" | "local" | "preset"
+    description?: string
+    supportedEfforts?: ReasoningEffort[]
+  }): void => {
+    const id = input.id.trim()
+    if (!id) return
+    const existing = modelsById.get(id)
+    const supported =
+      normalizeReasoningEfforts(input.supportedEfforts) ??
+      existing?.supportedEfforts ??
+      inferOpenCodeSupportedEfforts(id)
+    const description = input.description ?? existing?.description
+    modelsById.set(id, {
+      id,
+      label: existing?.label ?? input.label,
+      kind: "model",
+      source: existing?.source ?? input.source,
+      model: id,
+      ...(description ? { description } : {}),
+      ...(supported && supported.length > 0 ? { supportedEfforts: supported } : {}),
+    })
+  }
 
   const configs: Record<string, unknown>[] = []
   const globalCfg = readJsonFileSafe(configPath)
@@ -364,13 +441,12 @@ function discoverOpenCode(
   for (const cfg of configs) {
     if (typeof cfg.model === "string" && cfg.model.trim()) {
       const modelId = cfg.model.trim()
-      models.push({
+      addModel({
         id: modelId,
         label: modelId,
-        kind: "model",
         source: "local",
-        model: modelId,
         description: "default",
+        supportedEfforts: inferOpenCodeSupportedEfforts(modelId),
       })
     }
 
@@ -383,12 +459,11 @@ function discoverOpenCode(
             isPlainObject(modelVal) && typeof modelVal.name === "string" && modelVal.name.trim()
               ? modelVal.name.trim()
               : fullId
-          models.push({
+          addModel({
             id: fullId,
             label: displayName === fullId ? fullId : `${displayName} (${fullId})`,
-            kind: "model",
             source: "local",
-            model: fullId,
+            supportedEfforts: openCodeEffortsFromConfigModel(fullId, modelVal),
           })
         }
       }
@@ -405,6 +480,9 @@ function discoverOpenCode(
           isPlainObject(agentVal) && typeof agentVal.model === "string" && agentVal.model.trim()
             ? agentVal.model.trim()
             : undefined
+        const supportedEfforts = agentModel
+          ? supportedEffortsForModel("opencode", agentModel, { discoveredOpenCode: discovered })
+          : undefined
         agents.push({
           id: agentName,
           label: agentName,
@@ -412,6 +490,7 @@ function discoverOpenCode(
           source: "local",
           agent: agentName,
           ...(agentModel ? { model: agentModel } : {}),
+          ...(supportedEfforts ? { supportedEfforts } : {}),
           ...(description ? { description } : {}),
         })
       }
@@ -426,9 +505,34 @@ function discoverOpenCode(
     agents.push(...scanMarkdownAgents(join(projectRoot, ".opencode", "agents")))
   }
 
+  if (discovered) {
+    for (const item of discovered.models ?? []) {
+      const id = typeof item.id === "string" ? item.id.trim() : ""
+      if (!id) continue
+      addModel({
+        id,
+        label: id,
+        source: "local",
+        supportedEfforts: normalizeReasoningEfforts(item.supportedEfforts),
+      })
+    }
+    for (const item of discovered.agents ?? []) {
+      const id = typeof item.id === "string" ? item.id.trim() : ""
+      if (!id || id.startsWith("-")) continue
+      agents.push({
+        id,
+        label: id,
+        kind: "agent",
+        source: "local",
+        agent: id,
+        ...(item.description?.trim() ? { description: item.description.trim() } : {}),
+      })
+    }
+  }
+
   return {
     agents: dedupeOptions(agents),
-    models: dedupeOptions(models),
+    models: [...modelsById.values()],
   }
 }
 
@@ -521,6 +625,7 @@ function discoverCodex(
         kind: "model",
         source: "local",
         model: val,
+        supportedEfforts: [...CODEX_SUPPORTED_EFFORTS],
         description: "default",
       })
     } else if (currentSection.startsWith("profiles.") && key === "model") {
@@ -531,6 +636,7 @@ function discoverCodex(
   }
 
   for (const [profileName, modelVal] of profileModels.entries()) {
+    const supportedEfforts = modelVal ? [...CODEX_SUPPORTED_EFFORTS] : undefined
     agents.push({
       id: profileName,
       label: profileName,
@@ -538,6 +644,7 @@ function discoverCodex(
       source: "local",
       agent: profileName,
       ...(modelVal ? { model: modelVal, description: modelVal } : {}),
+      ...(supportedEfforts ? { supportedEfforts } : {}),
     })
     if (modelVal) {
       models.push({
@@ -546,6 +653,7 @@ function discoverCodex(
         kind: "model",
         source: "local",
         model: modelVal,
+        supportedEfforts: [...CODEX_SUPPORTED_EFFORTS],
       })
     }
   }
@@ -593,6 +701,406 @@ function discoverGemini(
   return { agents: [], models: dedupeOptions(models) }
 }
 
+const ANTIGRAVITY_MODEL_PRESETS: readonly { id: string; label: string }[] = [
+  { id: "gemini-helium-high", label: "Gemini Helium" },
+  { id: "gemini-neon-high", label: "Gemini Neon" },
+  { id: "gemini-hydrogen-high", label: "Gemini Hydrogen" },
+  { id: "gemini-carbon-high", label: "Gemini Carbon" },
+  { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
+  { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5" },
+]
+
+function discoverAntigravity(): { agents: HarnessAgentOption[]; models: HarnessAgentOption[] } {
+  const models: HarnessAgentOption[] = ANTIGRAVITY_MODEL_PRESETS.map((preset) => {
+    const supportedEfforts = supportedEffortsForModel("antigravity", preset.id)
+    return {
+      id: preset.id,
+      label: preset.label,
+      kind: "model" as const,
+      source: "preset" as const,
+      model: preset.id,
+      ...(supportedEfforts ? { supportedEfforts } : {}),
+    }
+  })
+  return { agents: [], models }
+}
+
+function stripAnsi(text: string): string {
+  return text.replace(/\u001b\[[0-9;]*m/g, "")
+}
+
+function parseEffortListText(text: string): ReasoningEffort[] | undefined {
+  const found: ReasoningEffort[] = []
+
+  // Explicit #variant tokens, e.g. "#high" or "#low,#medium".
+  for (const match of text.matchAll(/(?:^|[\s,;|(\[])#(low|medium|high|xhigh|max)\b/gi)) {
+    const effort = normalizeReasoningEffort(match[1])
+    if (effort) found.push(effort)
+  }
+
+  // Explicit variant/effort fields, e.g. "variants: low, high" or "effort=[medium]".
+  // Every token in the field value must be a valid effort so prose like
+  // "variants: low latency" is not misread as an effort list.
+  const fieldPattern =
+    /\b(?:supportedEfforts?|reasoningEfforts?|efforts?|variants?)\b["']?\s*(?::|=)\s*(?:\[([^\]]*)\]|"([^"]*)"|'([^']*)'|([^\n\r;|]*))/gi
+  for (const match of text.matchAll(fieldPattern)) {
+    const raw = (match[1] ?? match[2] ?? match[3] ?? match[4] ?? "").replace(/\([^)]*\)/g, " ")
+    const tokens = raw
+      .split(/[\s,/]+/)
+      .map((part) => part.replace(/^["'[\]()]+|["'[\]().]+$/g, ""))
+      .filter(Boolean)
+    if (tokens.length === 0) continue
+    const parsed: ReasoningEffort[] = []
+    let valid = true
+    for (const token of tokens) {
+      const effort = normalizeReasoningEffort(token)
+      if (!effort) {
+        valid = false
+        break
+      }
+      parsed.push(effort)
+    }
+    if (valid) found.push(...parsed)
+  }
+
+  // CLI-style flags, e.g. "--variant high" or "--effort=medium".
+  for (const match of text.matchAll(/--(?:variant|effort)(?:=|\s+)(low|medium|high|xhigh|max)\b/gi)) {
+    const effort = normalizeReasoningEffort(match[1])
+    if (effort) found.push(effort)
+  }
+
+  return normalizeReasoningEfforts(found)
+}
+
+function parseOpenCodeModelsOutput(raw: string): { id: string; supportedEfforts?: ReasoningEffort[] }[] {
+  const cleaned = stripAnsi(raw).trim()
+  if (!cleaned) return []
+  const collected = new Map<string, ReasoningEffort[]>()
+
+  const addModel = (rawId: string, explicit?: ReasoningEffort[]): void => {
+    const id = rawId.trim().replace(/^["']|["']$/g, "")
+    if (!id || id.startsWith("-") || !id.includes("/")) return
+    const hash = id.indexOf("#")
+    const baseId = hash >= 0 ? id.slice(0, hash) : id
+    const hashEffort = hash >= 0 ? normalizeReasoningEffort(id.slice(hash + 1)) : undefined
+    if (!baseId || baseId.startsWith("-") || !baseId.includes("/")) return
+    const current = collected.get(baseId) ?? []
+    const incoming = explicit ?? inferOpenCodeSupportedEfforts(baseId)
+    const merged = normalizeReasoningEfforts([
+      ...current,
+      ...(hashEffort ? [hashEffort] : []),
+      ...(incoming ?? []),
+    ])
+    collected.set(baseId, merged ?? [])
+  }
+
+  const addFromJson = (value: unknown): boolean => {
+    if (Array.isArray(value)) {
+      let recognized = false
+      for (const item of value) {
+        if (typeof item === "string") {
+          addModel(item)
+          recognized = true
+        } else if (isPlainObject(item)) {
+          const id =
+            typeof item.id === "string"
+              ? item.id
+              : typeof item.model === "string"
+                ? item.model
+                : typeof item.name === "string"
+                  ? item.name
+                  : undefined
+          if (!id) continue
+          const explicit =
+            normalizeReasoningEfforts(item.supportedEfforts) ??
+            normalizeReasoningEfforts(item.efforts) ??
+            (Array.isArray(item.variants)
+              ? normalizeReasoningEfforts(item.variants)
+              : isPlainObject(item.variants)
+                ? normalizeReasoningEfforts(Object.keys(item.variants))
+                : undefined)
+          addModel(id, explicit)
+          recognized = true
+        }
+      }
+      return recognized
+    }
+    if (isPlainObject(value)) {
+      if (Array.isArray(value.models)) return addFromJson(value.models)
+      if (Array.isArray(value.agents)) return false
+      let recognized = false
+      for (const [key, entry] of Object.entries(value)) {
+        if (typeof entry === "string") {
+          addModel(entry)
+          recognized = true
+        } else if (isPlainObject(entry) || Array.isArray(entry)) {
+          addModel(key, normalizeReasoningEfforts(entry))
+          recognized = true
+        }
+      }
+      return recognized
+    }
+    return false
+  }
+
+  let parsedJson = false
+  try {
+    const value: unknown = JSON.parse(cleaned)
+    if (addFromJson(value)) parsedJson = true
+  } catch {
+    // Not a single JSON document; parse line by line below.
+  }
+  if (parsedJson) {
+    return [...collected.entries()].map(([id, efforts]) => ({
+      id,
+      ...(efforts.length > 0 ? { supportedEfforts: efforts } : {}),
+    }))
+  }
+
+  for (const rawLine of cleaned.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith("#") || line.startsWith("//")) continue
+    if (line.startsWith("{") && line.endsWith("}")) {
+      try {
+        const value: unknown = JSON.parse(line)
+        if (addFromJson(value)) continue
+      } catch {
+        // Fall through to token parsing.
+      }
+    }
+    const token = line.split(/\s+/).find((part) => {
+      const candidate = part.replace(/^["'[\]*,-]+|["'\],:;]+$/g, "")
+      return candidate.includes("/") && !candidate.startsWith("-")
+    })
+    if (!token) continue
+    const id = token.replace(/^["'[\]*,-]+|["'\],:;]+$/g, "")
+    const rest = line.slice(line.indexOf(token) + token.length)
+    const explicit = parseEffortListText(rest)
+    addModel(id, explicit)
+  }
+
+  return [...collected.entries()].map(([id, efforts]) => ({
+    id,
+    ...(efforts.length > 0 ? { supportedEfforts: efforts } : {}),
+  }))
+}
+
+function parseOpenCodeAgentsOutput(raw: string): { id: string; description?: string }[] {
+  const cleaned = stripAnsi(raw).trim()
+  if (!cleaned) return []
+  const agents: { id: string; description?: string }[] = []
+  const seen = new Set<string>()
+  const add = (idRaw: string, descriptionRaw?: string): void => {
+    const id = idRaw.trim().replace(/^["']|["']$/g, "")
+    if (!id || id.startsWith("-") || /\s/.test(id) || seen.has(id)) return
+    seen.add(id)
+    const description = descriptionRaw?.trim().replace(/^[-–—:]\s*/, "")
+    agents.push({ id, ...(description ? { description: description.slice(0, 500) } : {}) })
+  }
+
+  const addFromJson = (value: unknown): boolean => {
+    if (Array.isArray(value)) {
+      let recognized = false
+      for (const item of value) {
+        if (typeof item === "string") {
+          add(item)
+          recognized = true
+        } else if (isPlainObject(item)) {
+          const id =
+            typeof item.id === "string"
+              ? item.id
+              : typeof item.name === "string"
+                ? item.name
+                : typeof item.agent === "string"
+                  ? item.agent
+                  : undefined
+          if (!id) continue
+          add(id, typeof item.description === "string" ? item.description : undefined)
+          recognized = true
+        }
+      }
+      return recognized
+    }
+    if (isPlainObject(value)) {
+      if (Array.isArray(value.agents)) return addFromJson(value.agents)
+      let recognized = false
+      for (const [key, entry] of Object.entries(value)) {
+        if (key === "name" || key === "description" || key === "version") continue
+        if (isPlainObject(entry)) {
+          add(key, typeof entry.description === "string" ? entry.description : undefined)
+          recognized = true
+        }
+      }
+      return recognized
+    }
+    return false
+  }
+
+  try {
+    const value: unknown = JSON.parse(cleaned)
+    if (addFromJson(value)) return agents
+  } catch {
+    // Not JSON; parse lines below.
+  }
+
+  for (const rawLine of cleaned.split(/\r?\n/)) {
+    const line = rawLine.trim().replace(/^[-*•]\s*/, "")
+    if (!line || line.startsWith("#") || line.startsWith("//")) continue
+    if (/^(agents?|available agents?)\s*:?$/i.test(line)) continue
+    if (line.startsWith("{") && line.endsWith("}")) {
+      try {
+        const value: unknown = JSON.parse(line)
+        if (addFromJson(value)) continue
+      } catch {
+        // Fall through.
+      }
+    }
+    const match = /^([A-Za-z0-9_.-]+)(?:\s*(?:[:—–-]|\t|\s{2,})\s*(.*))?$/.exec(line)
+    if (!match) continue
+    const id = match[1]!
+    if (/^(name|id|description)$/i.test(id)) continue
+    add(id, match[2])
+  }
+  return agents
+}
+
+async function runOpenCodeCli(
+  binaryPath: string,
+  args: readonly string[],
+  options: {
+    cwd?: string
+    env: NodeJS.ProcessEnv
+    platform: NodeJS.Platform
+    nodeExecPath: string
+    timeoutMs: number
+  },
+): Promise<string> {
+  let file = binaryPath
+  let prefixArgs: string[] = []
+  if (options.platform === "win32" && /\.(cmd|bat)$/i.test(binaryPath)) {
+    const shim = resolveWindowsShimWithoutShell(binaryPath, options.nodeExecPath)
+    if (!shim) throw new Error("Cannot execute Windows OpenCode shim without a shell.")
+    file = shim.file
+    prefixArgs = shim.prefixArgs
+  }
+  return await new Promise<string>((resolvePromise, rejectPromise) => {
+    execFile(
+      file,
+      [...prefixArgs, ...args],
+      {
+        ...(options.cwd ? { cwd: options.cwd } : {}),
+        env: options.env,
+        timeout: options.timeoutMs,
+        maxBuffer: 1024 * 1024,
+        windowsHide: true,
+        shell: false,
+        encoding: "utf8",
+      },
+      (error, stdout) => {
+        if (error) rejectPromise(error)
+        else resolvePromise(typeof stdout === "string" ? stdout : String(stdout))
+      },
+    )
+  })
+}
+
+/**
+ * Runs on-demand OpenCode discovery with `execFile` (never a shell) and merges
+ * the CLI's real provider/model list and agents with `opencode.json` entries.
+ */
+export async function discoverOpenCodeDynamic(
+  options: DiscoverOpenCodeOptions = {},
+): Promise<OpenCodeDiscoveryResult> {
+  const homeDir = resolve(options.homeDir ?? homedir())
+  const env = options.env ?? process.env
+  const platform = options.platform ?? process.platform
+  const projectRoot = options.projectRoot ? resolve(options.projectRoot) : undefined
+  const timeoutMs =
+    typeof options.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? options.timeoutMs
+      : 5000
+
+  const detections = await detectHarnesses({
+    homeDir,
+    env,
+    platform,
+    cliPath: options.cliPath,
+    nodeExecPath: options.nodeExecPath,
+  })
+  const detection = detections.find((item) => item.id === "opencode")
+  const configPath = detection?.configPath ?? join(homeDir, ".config", "opencode", "opencode.json")
+  const binaryPath =
+    options.opencodeBinary ??
+    detection?.binaryPath ??
+    findBinaryInPath("opencode", { env, platform })
+  const nodeExecPath = options.nodeExecPath ?? process.execPath
+
+  const run =
+    options.commandRunner ??
+    (async (args: readonly string[]): Promise<string> => {
+      if (!binaryPath) throw new Error("OpenCode CLI was not found on PATH.")
+      return await runOpenCodeCli(binaryPath, args, {
+        ...(projectRoot ? { cwd: projectRoot } : {}),
+        env,
+        platform,
+        nodeExecPath,
+        timeoutMs,
+      })
+    })
+
+  let cliModels: { id: string; supportedEfforts?: ReasoningEffort[] }[] = []
+  let cliAgents: { id: string; description?: string }[] = []
+  try {
+    cliModels = parseOpenCodeModelsOutput(await run(["models"]))
+  } catch {
+    cliModels = []
+  }
+  try {
+    cliAgents = parseOpenCodeAgentsOutput(await run(["debug", "agents"]))
+  } catch {
+    cliAgents = []
+  }
+
+  const base = discoverOpenCode(configPath, projectRoot)
+  const modelMap = new Map<string, { id: string; supportedEfforts?: ReasoningEffort[] }>()
+  for (const model of base.models) {
+    if (!model.model) continue
+    const supported = normalizeReasoningEfforts(model.supportedEfforts)
+    modelMap.set(model.model, { id: model.model, ...(supported ? { supportedEfforts: supported } : {}) })
+  }
+  for (const model of cliModels) {
+    const existing = modelMap.get(model.id)
+    const explicit = normalizeReasoningEfforts(model.supportedEfforts)
+    const supported =
+      explicit ??
+      normalizeReasoningEfforts(existing?.supportedEfforts) ??
+      inferOpenCodeSupportedEfforts(model.id)
+    modelMap.set(model.id, { id: model.id, ...(supported ? { supportedEfforts: supported } : {}) })
+  }
+
+  const agentMap = new Map<string, { id: string; description?: string }>()
+  for (const agent of base.agents) {
+    if (!agent.agent) continue
+    agentMap.set(agent.agent, {
+      id: agent.agent,
+      ...(agent.description ? { description: agent.description } : {}),
+    })
+  }
+  for (const agent of cliAgents) {
+    const existing = agentMap.get(agent.id)
+    agentMap.set(agent.id, {
+      id: agent.id,
+      ...(agent.description ?? existing?.description ? { description: agent.description ?? existing?.description } : {}),
+    })
+  }
+
+  return {
+    updatedAt: Date.now(),
+    models: [...modelMap.values()],
+    agents: [...agentMap.values()],
+  }
+}
+
 /**
  * Discovers installed harnesses via `detectHarnesses` and enriches each one with:
  * 1. Saved `ExecutionProfile[]` presets (top of each harness)
@@ -624,6 +1132,10 @@ export async function discoverHarnessAgents(
     const profiles: HarnessAgentOption[] = []
     for (const profile of savedProfiles) {
       if (normalizeHarnessAlias(profile.harness) !== id) continue
+      const profileEffort = normalizeReasoningEffort(profile.effort)
+      const supportedEfforts = supportedEffortsForModel(id, profile.model, {
+        discoveredOpenCode: options.discoveredOpenCode,
+      })
       profiles.push({
         id: profile.id,
         label: profile.name,
@@ -631,6 +1143,8 @@ export async function discoverHarnessAgents(
         source: "profile",
         profileId: profile.id,
         ...(profile.model ? { model: profile.model, description: profile.model } : {}),
+        ...(profileEffort ? { effort: profileEffort } : {}),
+        ...(supportedEfforts ? { supportedEfforts } : {}),
       })
     }
 
@@ -639,13 +1153,23 @@ export async function discoverHarnessAgents(
       models: [],
     }
     if (id === "opencode") {
-      discovered = discoverOpenCode(detection.configPath, projectRoot)
+      discovered = discoverOpenCode(detection.configPath, projectRoot, options.discoveredOpenCode)
     } else if (id === "claude") {
       discovered = discoverClaude(homeDir, projectRoot)
     } else if (id === "codex") {
       discovered = discoverCodex(detection.configPath)
     } else if (id === "gemini") {
       discovered = discoverGemini(detection.configPath, projectRoot)
+    } else if (id === "antigravity") {
+      discovered = discoverAntigravity()
+    }
+
+    for (const profile of profiles) {
+      if (!profile.model) continue
+      const matched = [...discovered.models, ...discovered.agents].find((item) => item.model === profile.model)
+      if (matched?.supportedEfforts && matched.supportedEfforts.length > 0) {
+        profile.supportedEfforts = matched.supportedEfforts
+      }
     }
 
     results.push({
@@ -702,16 +1226,20 @@ function buildHarnessArgs(
   opts: {
     cwd: string
     model?: string
+    effort?: ReasoningEffort
     agent?: string
     prompt: string
   },
 ): string[] {
-  const { cwd, model, agent, prompt } = opts
+  const { cwd, model, effort, agent, prompt } = opts
   switch (harnessId) {
     case "opencode": {
       if (mode === "headless") {
         const args = ["run", "--thinking"]
-        if (model) args.push("--model", model)
+        if (model) {
+          const baseModel = model.split("#")[0] || model
+          args.push("--model", effort ? `${baseModel}#${effort}` : model)
+        }
         if (agent) args.push("--agent", agent)
         args.push("--", prompt)
         return args
@@ -739,11 +1267,13 @@ function buildHarnessArgs(
       if (mode === "headless") {
         const args = ["exec"]
         if (model) args.push("--model", model)
+        if (effort) args.push("-c", `model_reasoning_effort=${effort}`)
         args.push("--", prompt)
         return args
       }
       const args: string[] = []
       if (model) args.push("--model", model)
+      if (effort) args.push("-c", `model_reasoning_effort=${effort}`)
       if (prompt) args.push("--", prompt)
       return args
     }
@@ -1163,10 +1693,11 @@ export async function dispatchTaskToHarness(
   let model = options.model !== undefined && options.model.trim() ? validateSafeToken(options.model, "model") : undefined
   let agent = options.agent !== undefined && options.agent.trim() ? validateSafeToken(options.agent, "agent") : undefined
   let profileId: string | undefined
+  let profile: ExecutionProfile | undefined
 
   if (options.profileId !== undefined && options.profileId.trim()) {
     const requestedProfileId = validateSafeToken(options.profileId, "profileId")
-    const profile = (options.profiles ?? []).find((item) => item.id === requestedProfileId)
+    profile = (options.profiles ?? []).find((item) => item.id === requestedProfileId)
     if (!profile) {
       throw new DispatchError(`Execution profile "${requestedProfileId}" was not found.`, "invalid_argument", 400)
     }
@@ -1181,6 +1712,56 @@ export async function dispatchTaskToHarness(
     if (!model && profile.model?.trim()) {
       model = validateSafeToken(profile.model, "model")
     }
+  }
+
+  const rawEffort =
+    options.effort !== undefined
+      ? options.effort.trim()
+        ? options.effort
+        : undefined
+      : profile?.effort ?? options.task.effort
+  let effort: ReasoningEffort | undefined
+  if (rawEffort !== undefined) {
+    const normalized = normalizeReasoningEffort(rawEffort)
+    if (!normalized) {
+      throw new DispatchError(
+        `Invalid reasoning effort "${String(rawEffort)}". Allowed efforts: low, medium, high, xhigh, max.`,
+        "invalid_argument",
+        400,
+      )
+    }
+    const supported = supportedEffortsForModel(harnessId, model, {
+      discoveredOpenCode: options.discoveredOpenCode,
+    })
+    if (!supported || supported.length === 0) {
+      if (harnessId === "opencode" || harnessId === "antigravity") {
+        throw new DispatchError(
+          `Model "${model ?? harnessId}" does not support reasoning effort "${normalized}".`,
+          "invalid_argument",
+          400,
+        )
+      }
+      throw new DispatchError(
+        `Harness "${harnessId}" does not support reasoning effort.`,
+        "invalid_argument",
+        400,
+      )
+    }
+    if (!supported.includes(normalized)) {
+      throw new DispatchError(
+        `Model "${model ?? harnessId}" does not support reasoning effort "${normalized}". Supported: ${supported.join(", ")}.`,
+        "invalid_argument",
+        400,
+      )
+    }
+    effort = normalized
+  }
+  if (effort && harnessId === "codex" && !CODEX_SUPPORTED_EFFORTS.includes(effort)) {
+    throw new DispatchError(
+      `Codex CLI does not support reasoning effort "${effort}". Supported: ${CODEX_SUPPORTED_EFFORTS.join(", ")}.`,
+      "invalid_argument",
+      400,
+    )
   }
 
   const rawCwd = taskDirectory(options.task) || options.projectRoot
@@ -1245,6 +1826,7 @@ export async function dispatchTaskToHarness(
   const harnessArgs = buildHarnessArgs(harnessId, mode, {
     cwd,
     model: capabilities.supportsModel ? model : undefined,
+    effort: capabilities.supportsModel ? effort : undefined,
     agent: capabilities.supportsAgent ? agent : undefined,
     prompt,
   })
@@ -1271,6 +1853,7 @@ export async function dispatchTaskToHarness(
       cwd,
       dryRun: true,
       ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
       ...(agent ? { agent } : {}),
       ...(profileId ? { profileId } : {}),
       ...(warning ? { warning } : {}),
@@ -1350,6 +1933,7 @@ export async function dispatchTaskToHarness(
     dryRun: false,
     ...(typeof trackedPid === "number" ? { pid: trackedPid } : {}),
     ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
     ...(agent ? { agent } : {}),
     ...(profileId ? { profileId } : {}),
     ...(warning ? { warning } : {}),
