@@ -684,6 +684,19 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--kb-tag) 22%, transpa
 .kb-todo .kb-row-main { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; line-height: 1.35; }
 .kb-todo[data-done="true"] .kb-row-main { color: var(--kb-muted); text-decoration: line-through; }
 .kb-todo[data-active="true"] .kb-row-icon { color: var(--kb-info); }
+.kb-todo-promote {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--kb-border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--kb-muted);
+  font-size: 10.5px;
+  line-height: 1.4;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.kb-todo-promote:hover { color: var(--kb-fg); background: var(--kb-surface-strong); border-color: var(--kb-border-strong); }
 .kb-checklist-editor { display: flex; flex-direction: column; gap: 6px; }
 .kb-checklist-item {
   display: flex;

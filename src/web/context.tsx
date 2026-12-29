@@ -22,6 +22,7 @@ import {
   moveTaskBy,
   moveTaskToCategory,
   newID,
+  promoteTodoToTask as promoteTodoToTaskModel,
   restoreDeletedTask,
   restoreTask as restoreTaskModel,
   setBoardMode,
@@ -194,6 +195,7 @@ type AppContextValue = {
       manualTodos?: readonly TodoItem[]
     },
   ): Promise<void>
+  promoteTodo(task: Task, todoIndex: number): Promise<Task | undefined>
   moveTask(task: Task, direction: "left" | "right" | "up" | "down"): Promise<void>
   archiveTask(task: Task): Promise<void>
   restoreTask(task: Task): Promise<void>
@@ -862,6 +864,16 @@ export function AppProvider(props: { children: JSX.Element }) {
     void refreshLive(task.projectID)
   }
 
+  const promoteTodo = async (task: Task, todoIndex: number): Promise<Task | undefined> => {
+    const result = promoteTodoToTaskModel(board(task.projectID), task.id, todoIndex)
+    if (!result) return undefined
+    const ok = await saveBoard(task.projectID, result.board)
+    if (!ok) return undefined
+    void refreshLive(task.projectID)
+    toast("success", t("toast.todoPromoted"), result.task.title)
+    return result.task
+  }
+
   const moveTask = async (task: Task, direction: "left" | "right" | "up" | "down") => {
     const current = board(task.projectID)
     let next =
@@ -1156,6 +1168,7 @@ export function AppProvider(props: { children: JSX.Element }) {
     refreshLive,
     createTask,
     updateTask,
+    promoteTodo,
     moveTask,
     archiveTask,
     restoreTask,

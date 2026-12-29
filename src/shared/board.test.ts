@@ -64,6 +64,7 @@ import {
   presetCategories,
   presetTags,
   projectTaskCounts,
+  promoteTodoToTask,
   restoreTask,
   restoreDeletedTask,
   sameBoard,
@@ -1474,6 +1475,116 @@ describe("v1.2 dependencies, assignee, approval, WIP limits, and stage age", () 
     expect(cyclic.tasks.find((t) => t.id === "x")!.blockedBy).toEqual(["y"])
     expect(cyclic.tasks.find((t) => t.id === "y")!.blockedBy).toBeUndefined()
     expect(wouldCreateCycle(cyclic, "y", "x")).toBe(true)
+  })
+})
+
+describe("promoteTodoToTask", () => {
+  it("creates a card from a checklist item, inherits metadata/tags, removes it, and links it as a blocker", () => {
+    let board = addTag(defaultBoard(), PROJECT, "Design")
+    const tagID = tagsOf(board, PROJECT)[0]!.id
+    board = createTask(
+      board,
+      input({
+        id: "parent",
+        categoryID: "in-progress",
+        tagIDs: [tagID],
+        now: 10,
+        manualTodos: [
+          { content: "Draft API", status: "pending", completed: false },
+          { content: "Write tests", status: "pending", completed: false },
+        ],
+      }),
+    )
+
+    const result = promoteTodoToTask(board, "parent", 0, { newTaskID: "child" })
+    expect(result).toBeDefined()
+    const { board: next, task, linked } = result!
+    expect(linked).toBe(true)
+    expect(task).toMatchObject({
+      id: "child",
+      title: "Draft API",
+      projectID: PROJECT,
+      projectRoot: ROOT,
+      projectName: "repo",
+      categoryID: "todo",
+      branch: "",
+    })
+    expect(task.tagIDs).toEqual([tagID])
+    expect(task.blockedBy).toBeUndefined()
+
+    const parent = next.tasks.find((item) => item.id === "parent")!
+    expect(parent.manualTodos).toEqual([
+      { content: "Write tests", status: "pending", completed: false },
+    ])
+    expect(parent.blockedBy).toEqual(["child"])
+    expect(blockingTasks(next, parent).map((item) => item.id)).toEqual(["child"])
+    expect(wouldCreateCycle(next, "parent", "child")).toBe(false)
+
+    // The source board stays immutable.
+    expect(board.tasks.find((item) => item.id === "parent")!.manualTodos).toHaveLength(2)
+    expect(board.tasks.find((item) => item.id === "parent")!.blockedBy).toBeUndefined()
+  })
+
+  it("honors categoryID, skips linking when linkAsBlocker is false, and preserves existing blockers", () => {
+    let board = boardWith([
+      input({ id: "other", branch: "other", now: 1 }),
+      input({
+        id: "parent",
+        branch: "parent",
+        blockedBy: ["other"],
+        now: 2,
+        manualTodos: [{ content: "Only item", status: "pending", completed: false }],
+      }),
+    ])
+
+    const custom = promoteTodoToTask(board, "parent", 0, {
+      newTaskID: "child_done",
+      categoryID: "done",
+    })!
+    expect(custom.task.categoryID).toBe("done")
+    expect(custom.board.tasks.find((item) => item.id === "parent")!.blockedBy).toEqual(["other", "child_done"])
+    // Promoting the only item clears the parent's checklist field.
+    expect(custom.board.tasks.find((item) => item.id === "parent")!.manualTodos).toBeUndefined()
+
+    board = updateTask(board, "parent", {
+      manualTodos: [{ content: "Unlinked item", status: "pending", completed: false }],
+    })
+    const unlinked = promoteTodoToTask(board, "parent", 0, {
+      newTaskID: "child_free",
+      linkAsBlocker: false,
+    })!
+    expect(unlinked.linked).toBe(false)
+    expect(unlinked.board.tasks.find((item) => item.id === "parent")!.blockedBy).toEqual(["other"])
+    expect(unlinked.task.title).toBe("Unlinked item")
+
+    const unknownCategory = promoteTodoToTask(board, "parent", 0, {
+      newTaskID: "child_fallback",
+      categoryID: "missing-column",
+    })!
+    expect(unknownCategory.task.categoryID).toBe("todo")
+  })
+
+  it("rejects missing parents, out-of-range items, blank content, archived parents, and colliding IDs", () => {
+    const board = createTask(
+      defaultBoard(),
+      input({
+        id: "parent",
+        manualTodos: [{ content: "Existing task", status: "pending", completed: false }],
+      }),
+    )
+    expect(promoteTodoToTask(board, "missing", 0)).toBeUndefined()
+    expect(promoteTodoToTask(board, "parent", -1)).toBeUndefined()
+    expect(promoteTodoToTask(board, "parent", 1)).toBeUndefined()
+    expect(promoteTodoToTask(board, "parent", 0, { newTaskID: "parent" })).toBeUndefined()
+
+    const blank = updateTask(board, "parent", {
+      manualTodos: [{ content: "   ", status: "pending", completed: false }],
+    })
+    // Normalization drops blank items, so the task has no promotable checklist.
+    expect(promoteTodoToTask(blank, "parent", 0)).toBeUndefined()
+
+    const archived = archiveTask(board, "parent")
+    expect(promoteTodoToTask(archived, "parent", 0)).toBeUndefined()
   })
 })
 
