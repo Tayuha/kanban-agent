@@ -870,7 +870,7 @@ export function AppProvider(props: { children: JSX.Element }) {
     const ok = await saveBoard(task.projectID, result.board)
     if (!ok) return undefined
     void refreshLive(task.projectID)
-    toast("success", t("toast.todoPromoted"), result.task.title)
+    toast("success", t("toast.todoPromoted", { title: result.task.title }))
     return result.task
   }
 

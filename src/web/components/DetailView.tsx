@@ -323,7 +323,7 @@ export function DetailView(props: DetailViewProps) {
                   <span class="kb-row-main" title={item.content}>
                     {item.content}
                   </span>
-                  <Show when={!item.completed}>
+                  <Show when={!(item.completed || item.status === "completed")}>
                     <button
                       type="button"
                       class="kb-todo-promote"
