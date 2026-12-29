@@ -334,6 +334,52 @@ describe("HTTP + SSE server", () => {
     expect(fetched.defaultModel).toBe("gemini-helium-high")
   })
 
+  it("clears syncDir via PUT /api/prefs with an empty string or null", async () => {
+    const configDir = await makeTempDir("ka-cfg-")
+    const dataDir = await makeTempDir("ka-data-")
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
+    servers.push(server)
+    const authHeaders = {
+      Authorization: `Bearer ${server.token}`,
+      "Content-Type": "application/json",
+    }
+
+    const setRes = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ syncDir: "/tmp/kanban-sync" }),
+    })
+    expect(setRes.status).toBe(200)
+    expect(((await setRes.json()) as { syncDir?: string }).syncDir).toBe("/tmp/kanban-sync")
+
+    const clearEmptyRes = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ syncDir: "" }),
+    })
+    expect(clearEmptyRes.status).toBe(200)
+    const clearedEmpty = (await clearEmptyRes.json()) as { syncDir?: string }
+    expect("syncDir" in clearedEmpty).toBe(false)
+    const fetchedAfterEmpty = (await (
+      await fetch(`${server.url}/api/prefs`, { headers: authHeaders })
+    ).json()) as { syncDir?: string }
+    expect("syncDir" in fetchedAfterEmpty).toBe(false)
+
+    await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ syncDir: "/tmp/kanban-sync" }),
+    })
+    const clearNullRes = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ syncDir: null }),
+    })
+    expect(clearNullRes.status).toBe(200)
+    const clearedNull = (await clearNullRes.json()) as { syncDir?: string }
+    expect("syncDir" in clearedNull).toBe(false)
+  })
+
   it("pushes and pulls cloud-folder sync snapshots with remap, backup, and prefs validation", async () => {
     const configDir = await makeTempDir("ka-cfg-")
     const dataDir = await makeTempDir("ka-data-")

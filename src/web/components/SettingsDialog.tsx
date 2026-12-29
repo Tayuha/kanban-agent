@@ -403,7 +403,7 @@ export function SettingsDialog(props: { onClose(): void }) {
               data-field="sync-dir"
               value={prefs().syncDir ?? ""}
               placeholder={app.t("settings.syncDir.placeholder")}
-              onInput={(syncDir) => void app.updatePrefs({ syncDir: syncDir || undefined })}
+              onInput={(syncDir) => void app.updatePrefs({ syncDir })}
             />
           </SettingsRow>
           <SettingsRow title={app.t("sync.mode.label")}>

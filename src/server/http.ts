@@ -240,18 +240,20 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
   watcher.sync(registry.listProjects())
 
   const projectWriteChains = new Map<string, Promise<void>>()
-  const enqueueProjectWrite = (projectID: string, work: () => Promise<void>): Promise<void> => {
+  const enqueueProjectWrite = <T>(projectID: string, work: () => Promise<T>): Promise<T> => {
     const prev = projectWriteChains.get(projectID) ?? Promise.resolve()
-    const next = prev.then(work, work).catch((error) => {
-      console.error(`[kanban-agent] background board update failed for ${projectID}:`, error)
-    })
-    projectWriteChains.set(projectID, next)
-    void next.finally(() => {
-      if (projectWriteChains.get(projectID) === next) {
+    const result = prev.then(work, work)
+    const queued = result.then(
+      () => undefined,
+      () => undefined,
+    )
+    projectWriteChains.set(projectID, queued)
+    void queued.finally(() => {
+      if (projectWriteChains.get(projectID) === queued) {
         projectWriteChains.delete(projectID)
       }
     })
-    return next
+    return result
   }
 
   const live = new LiveAggregator({
@@ -291,6 +293,8 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
           source: "automation",
           ...(autoResult.appliedRuleIDs.length > 0 ? { appliedRuleIDs: autoResult.appliedRuleIDs } : {}),
         })
+      }).catch((error) => {
+        console.error(`[kanban-agent] background board update failed for ${event.projectID}:`, error)
       })
     },
   })
@@ -628,17 +632,20 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
           typeof body.syncDir === "string" && body.syncDir.trim()
             ? body.syncDir.trim()
             : prefs.syncDir
-        const result = await pullBoardFromSync(project, syncDir, mode)
-        const json = JSON.stringify(result.board, null, 2) + "\n"
-        const etag = boardEtag(result.board)
-        watcher.markWritten(project.id, json, etag)
-        broadcast("board.changed", {
-          projectID: project.id,
-          etag,
-          board: result.board,
-          source: "sync",
+        const result = await enqueueProjectWrite(project.id, async () => {
+          const pulled = await pullBoardFromSync(project, syncDir, mode)
+          const json = JSON.stringify(pulled.board, null, 2) + "\n"
+          const etag = boardEtag(pulled.board)
+          watcher.markWritten(project.id, json, etag)
+          broadcast("board.changed", {
+            projectID: project.id,
+            etag,
+            board: pulled.board,
+            source: "sync",
+          })
+          return { ...pulled, etag }
         })
-        sendJson(res, 200, { ...result, etag }, { ETag: `"${etag}"` })
+        sendJson(res, 200, result, { ETag: `"${result.etag}"` })
         return
       }
 
