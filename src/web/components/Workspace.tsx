@@ -61,6 +61,8 @@ export function Workspace() {
   const [tourBannerDismissed, setTourBannerDismissed] = createSignal(false)
   const [showPalette, setShowPalette] = createSignal(false)
   const [drawerOpen, setDrawerOpen] = createSignal(false)
+  const [inlineTitleTaskID, setInlineTitleTaskID] = createSignal<string | undefined>()
+  const [inlineTitleValue, setInlineTitleValue] = createSignal("")
   const [wide, setWide] = createSignal(
     typeof window !== "undefined" ? window.innerWidth >= 1024 : true,
   )
@@ -123,6 +125,8 @@ export function Workspace() {
       setActivePresetID("")
       setSelectedTaskIDs([])
       setDrawerOpen(false)
+      setInlineTitleTaskID(undefined)
+      setInlineTitleValue("")
     }),
   )
 
@@ -161,6 +165,25 @@ export function Workspace() {
     const id = app.selectedTaskID()
     if (!id) return undefined
     return board().tasks.find((item) => item.id === id && item.projectID === projectID())
+  }
+
+  const startInlineTitleEdit = (task: Task) => {
+    if (!task || task.projectID !== projectID()) return
+    setInlineTitleTaskID(task.id)
+    setInlineTitleValue(task.title)
+  }
+
+  const cancelInlineTitleEdit = () => {
+    setInlineTitleTaskID(undefined)
+    setInlineTitleValue("")
+  }
+
+  const commitInlineTitleEdit = (task: Task) => {
+    if (inlineTitleTaskID() !== task.id) return
+    const nextTitle = inlineTitleValue().trim()
+    cancelInlineTitleEdit()
+    if (!nextTitle || nextTitle === task.title) return
+    void app.updateTask(task, { title: nextTitle })
   }
 
   const setView = (next: ViewMode) => {
@@ -550,6 +573,15 @@ export function Workspace() {
           event.preventDefault()
           if (task) void app.archiveTask(task)
           else app.toast("default", app.t("toast.noTask"))
+          return
+        case "F2":
+          event.preventDefault()
+          if (task) {
+            if (view() !== "board") setView("board")
+            startInlineTitleEdit(task)
+          } else {
+            app.toast("default", app.t("toast.noTask"))
+          }
           return
         case "v":
         case "V":
@@ -1083,6 +1115,12 @@ export function Workspace() {
                     quickFilters={quickFilters()}
                     groupBy={groupBy()}
                     selectedIDs={selectedTaskIDs()}
+                    editingTitleID={inlineTitleTaskID()}
+                    editingTitle={inlineTitleValue()}
+                    onTitleInput={setInlineTitleValue}
+                    onStartTitleEdit={startInlineTitleEdit}
+                    onCommitTitleEdit={commitInlineTitleEdit}
+                    onCancelTitleEdit={cancelInlineTitleEdit}
                     onToggleSelectBulk={toggleSelectBulk}
                     onToggleTag={toggleTag}
                     onSelect={(id) => {

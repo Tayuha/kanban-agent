@@ -769,6 +769,35 @@ describe("tags", () => {
     expect(created.tasks[0]!.tagIDs).toBeUndefined()
   })
 
+  it("supports optional defaultTodos on tags (normalized, capped at 30, v1-compatible)", () => {
+    let board = addTag(defaultBoard(), PROJECT, "Docs", "#5b8def", "primary")
+    const id = tagsOf(board, PROJECT)[0]!.id
+    board = updateTag(board, PROJECT, id, {
+      defaultTodos: [" Collect site docs ", "", "collect site docs", "Validate scope", 123 as unknown as string],
+    })
+    expect(tagsOf(board, PROJECT)[0]!.defaultTodos).toEqual(["Collect site docs", "Validate scope"])
+
+    const many = Array.from({ length: 40 }, (_, i) => `Step ${i + 1}`)
+    board = updateTag(board, PROJECT, id, { defaultTodos: many })
+    expect(tagsOf(board, PROJECT)[0]!.defaultTodos).toHaveLength(30)
+    expect(tagsOf(board, PROJECT)[0]!.defaultTodos![29]).toBe("Step 30")
+
+    board = updateTag(board, PROJECT, id, { defaultTodos: [] })
+    expect(tagsOf(board, PROJECT)[0]!.defaultTodos).toBeUndefined()
+    expect("defaultTodos" in tagsOf(board, PROJECT)[0]!).toBe(false)
+
+    const normalized = normalizeBoard({
+      tags: [
+        { id: "a", name: "A", color: "#5b8def", defaultTodos: [" One ", "one", "Two"] },
+        { id: "b", name: "B", color: "#c47f2c" },
+      ],
+      categories: [{ id: "todo", name: "Todo", color: "#111111", position: 0 }],
+      tasks: [],
+    })
+    expect(normalized.tags![0]!.defaultTodos).toEqual(["One", "Two"])
+    expect("defaultTodos" in normalized.tags![1]!).toBe(false)
+  })
+
   it("normalizes tags and drops orphaned task tags", () => {
     const board = normalizeBoard({
       tags: [
