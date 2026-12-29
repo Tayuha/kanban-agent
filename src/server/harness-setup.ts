@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, statSync } from "node:fs"
+import { existsSync, lstatSync, readdirSync, statSync } from "node:fs"
 import { copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, dirname, isAbsolute, join, resolve } from "node:path"
@@ -238,7 +238,14 @@ export function findBinaryInPath(
           const info = statSync(candidate)
           if (info.isFile()) return candidate
         } catch {
-          // continue searching
+          // Windows Store App Execution Aliases (e.g. WindowsApps\wt.exe) throw EACCES on statSync;
+          // lstatSync succeeds on these reparse points.
+          try {
+            const linfo = lstatSync(candidate)
+            if (linfo.isFile() || linfo.isSymbolicLink()) return candidate
+          } catch {
+            // continue searching
+          }
         }
       }
     } else {

@@ -681,7 +681,7 @@ function buildHarnessArgs(
   const { cwd, model, agent, prompt } = opts
   switch (harnessId) {
     case "opencode": {
-      if (mode === "headless") {
+      if (mode === "headless" || model || agent) {
         const args = ["run"]
         if (model) args.push("--model", model)
         if (agent) args.push("--agent", agent)
@@ -689,8 +689,7 @@ function buildHarnessArgs(
         return args
       }
       const args: string[] = []
-      if (model) args.push("--model", model)
-      if (agent) args.push("--agent", agent)
+      if (prompt) args.push("--prompt", prompt)
       args.push("--", cwd)
       return args
     }
@@ -782,6 +781,15 @@ function wrapTerminalCommand(
       return {
         file: wt,
         args: ["-d", cwd, "--", binary, ...harnessArgs],
+      }
+    }
+    const conhost =
+      findBinaryInPath("conhost.exe", { env, platform }) ?? findBinaryInPath("conhost", { env, platform })
+    if (conhost) {
+      return {
+        file: conhost,
+        args: [binary, ...harnessArgs],
+        warning: "Windows Terminal (wt.exe) not found; opened via conhost.exe.",
       }
     }
     return {
