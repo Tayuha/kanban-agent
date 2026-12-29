@@ -1429,6 +1429,29 @@ export function TagsDialog(props: { projectID: string; projectName?: string; onC
     save(updateTag(board(), props.projectID, tag.id, { defaultTodos: normalized }))
   }
 
+  const commitAllDefaultTodos = () => {
+    const drafts = draftTodos()
+    if (Object.keys(drafts).length === 0) return
+    let nextBoard = board()
+    let changed = false
+    for (const tag of tags()) {
+      const raw = drafts[tag.id]
+      if (raw === undefined) continue
+      const normalized = normalizeTagDefaultTodos(raw.split(/\r?\n/)) ?? []
+      const current = tag.defaultTodos ?? []
+      if (normalized.length === current.length && normalized.every((item, i) => item === current[i])) continue
+      nextBoard = updateTag(nextBoard, props.projectID, tag.id, { defaultTodos: normalized })
+      changed = true
+    }
+    setDraftTodos({})
+    if (changed) save(nextBoard)
+  }
+
+  const closeDialog = () => {
+    commitAllDefaultTodos()
+    props.onClose()
+  }
+
   const toggleChecklist = (tag: Tag) => {
     if (isChecklistOpen(tag.id)) {
       commitDefaultTodos(tag)
@@ -1459,9 +1482,9 @@ export function TagsDialog(props: { projectID: string; projectName?: string; onC
           : app.t("tags.description")
       }
       size="large"
-      onClose={props.onClose}
+      onClose={closeDialog}
       footer={
-        <Button variant="contrast" onClick={props.onClose}>
+        <Button variant="contrast" onClick={closeDialog}>
           {app.t("action.close")}
         </Button>
       }

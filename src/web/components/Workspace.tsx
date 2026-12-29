@@ -167,6 +167,17 @@ export function Workspace() {
     return board().tasks.find((item) => item.id === id && item.projectID === projectID())
   }
 
+  const isTaskVisibleInBoard = (task: Task) =>
+    visibleTasks(
+      board(),
+      projectID(),
+      task.categoryID,
+      query(),
+      selectedTagIDs(),
+      undefined,
+      quickFilters(),
+    ).some((item) => item.id === task.id)
+
   const startInlineTitleEdit = (task: Task) => {
     if (!task || task.projectID !== projectID()) return
     setInlineTitleTaskID(task.id)
@@ -576,11 +587,13 @@ export function Workspace() {
           return
         case "F2":
           event.preventDefault()
-          if (task) {
+          if (!task) {
+            app.toast("default", app.t("toast.noTask"))
+          } else if (!isTaskVisibleInBoard(task)) {
+            app.toast("default", app.t("toast.taskHidden"))
+          } else {
             if (view() !== "board") setView("board")
             startInlineTitleEdit(task)
-          } else {
-            app.toast("default", app.t("toast.noTask"))
           }
           return
         case "v":
