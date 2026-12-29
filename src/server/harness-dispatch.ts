@@ -663,23 +663,34 @@ export async function discoverHarnessAgents(
 }
 
 function buildPrompt(options: DispatchTaskOptions): string {
+  // Explicit prompt override from caller is preserved verbatim.
   if (options.prompt !== undefined && options.prompt.trim()) {
     return options.prompt.trim().slice(0, MAX_PROMPT_LENGTH)
   }
+
+  let base = ""
   if (options.task.prompt?.trim()) {
-    return options.task.prompt.trim().slice(0, MAX_PROMPT_LENGTH)
-  }
-  if (options.board) {
-    return renderTaskBriefMarkdown(options.board, options.task, {
+    base = options.task.prompt.trim()
+  } else if (options.board) {
+    base = renderTaskBriefMarkdown(options.board, options.task, {
       locale: options.locale ?? "en",
       mode: options.kanbanMode ?? "full",
-    })
-      .trim()
-      .slice(0, MAX_PROMPT_LENGTH)
+    }).trim()
+  } else {
+    const parts = [options.task.title]
+    if (options.task.notes?.trim()) parts.push(options.task.notes.trim())
+    base = parts.join("\n\n")
   }
-  const parts = [options.task.title]
-  if (options.task.notes?.trim()) parts.push(options.task.notes.trim())
-  return parts.join("\n\n").slice(0, MAX_PROMPT_LENGTH)
+
+  const branchNote = options.task.branch ? `, branch=${options.task.branch}` : ""
+  const lifecycle = [
+    "",
+    `[Kanban Agent MCP Lifecycle: projectId=${options.task.projectID}, taskId=${options.task.id}${branchNote}]`,
+    "1. At start: call move_task -> in-progress and report_task_status(status: 'running').",
+    "2. After verifying typecheck/tests/build: update manualTodos via update_task, commit on the task branch, call move_task -> qa, report_task_status(status: 'idle'), and release_task_claim.",
+  ].join("\n")
+
+  return `${base}${lifecycle}`.slice(0, MAX_PROMPT_LENGTH)
 }
 
 function buildHarnessArgs(
@@ -695,13 +706,14 @@ function buildHarnessArgs(
   const { cwd, model, agent, prompt } = opts
   switch (harnessId) {
     case "opencode": {
-      if (mode === "headless" || model || agent) {
-        const args = ["run"]
+      if (mode === "headless") {
+        const args = ["run", "--thinking"]
         if (model) args.push("--model", model)
         if (agent) args.push("--agent", agent)
         args.push("--", prompt)
         return args
       }
+      // Interactive terminal mode: open the full OpenCode TUI with the card prompt pre-loaded
       const args: string[] = []
       if (prompt) args.push("--prompt", prompt)
       args.push("--", cwd)
@@ -788,13 +800,15 @@ function wrapTerminalCommand(
   cwd: string,
   platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv,
+  tabTitle?: string,
 ): { file: string; args: string[]; warning?: string } {
   if (platform === "win32") {
     const wt = findBinaryInPath("wt.exe", { env, platform }) ?? findBinaryInPath("wt", { env, platform })
     if (wt) {
+      const cleanTitle = (tabTitle ?? "Kanban Agent").replace(/[\r\n\t]+/g, " ").trim().slice(0, 64)
       return {
         file: wt,
-        args: ["-d", cwd, "--", binary, ...harnessArgs],
+        args: ["--title", `Kanban · ${cleanTitle}`, "-d", cwd, "--", binary, ...harnessArgs],
       }
     }
     const conhost =
@@ -1230,7 +1244,7 @@ export async function dispatchTaskToHarness(
 
   const isGuiHarness = harnessId === "cursor" || harnessId === "antigravity"
   if (mode === "terminal" && !isGuiHarness) {
-    const wrapped = wrapTerminalCommand(resolvedFile, spawnArgs, cwd, platform, env)
+    const wrapped = wrapTerminalCommand(resolvedFile, spawnArgs, cwd, platform, env, options.task.title)
     spawnFile = wrapped.file
     spawnArgs = wrapped.args
     warning = wrapped.warning
@@ -1303,6 +1317,7 @@ export async function dispatchTaskToHarness(
     child.once("exit", (code) => finish(code))
     child.once("error", () => finish(null))
   } else {
+    options.onLiveStatus?.("running", meta)
     child.unref?.()
   }
 

@@ -316,7 +316,16 @@ describe("dispatchTaskToHarness", () => {
     })
     expect(opencode.dryRun).toBe(true)
     expect(opencode.mode).toBe("headless")
-    expect(opencode.args).toEqual(["run", "--model", "deepseek/deepseek-chat", "--agent", "build", "--", "Build feature X"])
+    expect(opencode.args).toEqual([
+      "run",
+      "--thinking",
+      "--model",
+      "deepseek/deepseek-chat",
+      "--agent",
+      "build",
+      "--",
+      "Build feature X",
+    ])
 
     const claude = await dispatchTaskToHarness({
       harnessId: "claude",
