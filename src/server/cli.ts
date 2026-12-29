@@ -36,6 +36,7 @@ import {
 import { startKanbanServer } from "./http.ts"
 import { ProjectRegistry, resolveConfigDir } from "./registry.ts"
 import { readServerInfo } from "./security.ts"
+import { pullBoardFromSync, pushBoardToSync } from "./sync.ts"
 import {
   installKanbanSkill,
   isSkillTarget,
@@ -151,6 +152,8 @@ Usage:
   kanban-agent tasks release --project <id> --task <id> [--owner <name>]
   kanban-agent summary --project <id> [--locale <en|pt-BR>] [--unique-primary-tag]
   kanban-agent brand <get|set|clear> --project <id> [--name <text>] [--subtitle <text>] [--client <text>] [--logo <url|data-uri>] [--primary <#rrggbb>] [--secondary <#rrggbb>] [--footer <text>]
+  kanban-agent sync push --project <id>
+  kanban-agent sync pull --project <id> [--mode merge|replace]
   kanban-agent skill print
   kanban-agent skill install [--target <project|claude|agents|path>] [--dir <path>] [--force]
 `)
@@ -500,6 +503,34 @@ async function cmdBrand(sub: string | undefined, flags: Map<string, string | tru
   )
 }
 
+async function cmdSync(sub: string | undefined, flags: Map<string, string | true>): Promise<void> {
+  const projectId = flagString(flags, "project")
+  if (!projectId) throw new Error("--project <id> is required.")
+  const registry = new ProjectRegistry()
+  await registry.load()
+  const project = registry.getProject(projectId)
+  if (!project) throw new Error(`Project not found: ${projectId}`)
+  const syncDir = registry.getPrefs().syncDir
+
+  if (sub === "push") {
+    const result = await pushBoardToSync(project, syncDir)
+    console.log(JSON.stringify(result, null, 2))
+    return
+  }
+  if (sub === "pull") {
+    const modeRaw = flagString(flags, "mode") ?? "merge"
+    if (modeRaw !== "merge" && modeRaw !== "replace") {
+      throw new Error("--mode must be 'merge' or 'replace'.")
+    }
+    const result = await pullBoardFromSync(project, syncDir, modeRaw)
+    console.log(JSON.stringify(result, null, 2))
+    return
+  }
+  throw new Error(
+    "Usage: kanban-agent sync <push|pull> --project <id> [--mode merge|replace]",
+  )
+}
+
 async function cmdSkill(sub: string | undefined, flags: Map<string, string | true>): Promise<void> {
   if (sub === "print") {
     process.stdout.write(renderKanbanSkill())
@@ -820,6 +851,9 @@ async function main(): Promise<void> {
       return
     case "brand":
       await cmdBrand(sub, flags)
+      return
+    case "sync":
+      await cmdSync(sub, flags)
       return
     case "skill":
       await cmdSkill(sub, flags)

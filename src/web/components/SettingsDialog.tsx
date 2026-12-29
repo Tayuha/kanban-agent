@@ -1,5 +1,6 @@
 import { For, Show, createSignal } from "solid-js"
 import { categories, newID } from "../../shared/board.ts"
+import type { ImportMode } from "../../shared/boards.ts"
 import type {
   Alignment,
   Density,
@@ -53,8 +54,33 @@ export function SettingsDialog(props: { onClose(): void }) {
   const [profileHarness, setProfileHarness] = createSignal("")
   const [profileModel, setProfileModel] = createSignal("")
   const [profileCommand, setProfileCommand] = createSignal("")
+  const [pullMode, setPullMode] = createSignal<ImportMode>("merge")
+  const [syncBusy, setSyncBusy] = createSignal<"push" | "pull" | undefined>()
 
   const profiles = () => prefs().executionProfiles ?? []
+  const syncConfigured = () => Boolean(prefs().syncDir?.trim())
+
+  const runSyncPush = async () => {
+    const projectID = app.activeProjectID()
+    if (!projectID || syncBusy()) return
+    setSyncBusy("push")
+    try {
+      await app.syncPush(projectID, prefs().syncDir)
+    } finally {
+      setSyncBusy(undefined)
+    }
+  }
+
+  const runSyncPull = async () => {
+    const projectID = app.activeProjectID()
+    if (!projectID || syncBusy()) return
+    setSyncBusy("pull")
+    try {
+      await app.syncPull(projectID, pullMode(), prefs().syncDir)
+    } finally {
+      setSyncBusy(undefined)
+    }
+  }
 
   const addProfile = async () => {
     const name = profileName().trim()
@@ -369,6 +395,59 @@ export function SettingsDialog(props: { onClose(): void }) {
           </div>
           </SettingsSection>
         </Show>
+
+        <SettingsSection title={app.t("settings.section.sync")}>
+          <SettingsRow title={app.t("settings.syncDir")} description={app.t("settings.syncDir.description")}>
+            <TextInput
+              label={app.t("settings.syncDir")}
+              data-field="sync-dir"
+              value={prefs().syncDir ?? ""}
+              placeholder={app.t("settings.syncDir.placeholder")}
+              onInput={(syncDir) => void app.updatePrefs({ syncDir: syncDir || undefined })}
+            />
+          </SettingsRow>
+          <SettingsRow title={app.t("sync.mode.label")}>
+            <Select<ImportMode>
+              label={app.t("sync.mode.label")}
+              data-field="sync-mode"
+              options={[
+                { value: "merge", label: app.t("sync.mode.merge") },
+                { value: "replace", label: app.t("sync.mode.replace") },
+              ]}
+              value={pullMode()}
+              onChange={setPullMode}
+            />
+          </SettingsRow>
+          <SettingsRow
+            title={app.t("settings.section.sync")}
+            description={syncConfigured() ? prefs().syncDir : app.t("sync.notConfigured")}
+          >
+            <div class="kb-field-row">
+              <Button
+                variant="neutral"
+                size="small"
+                icon="upload"
+                data-action="sync-push"
+                busy={syncBusy() === "push"}
+                disabled={!app.activeProjectID() || !syncConfigured() || Boolean(syncBusy())}
+                onClick={() => void runSyncPush()}
+              >
+                {app.t("sync.push")}
+              </Button>
+              <Button
+                variant="neutral"
+                size="small"
+                icon="download"
+                data-action="sync-pull"
+                busy={syncBusy() === "pull"}
+                disabled={!app.activeProjectID() || !syncConfigured() || Boolean(syncBusy())}
+                onClick={() => void runSyncPull()}
+              >
+                {app.t("sync.pull")}
+              </Button>
+            </div>
+          </SettingsRow>
+        </SettingsSection>
 
         <SettingsSection title={app.t("settings.section.notify")}>
           <SettingsRow title={app.t("settings.notify")} description={app.t("settings.notify.description")}>

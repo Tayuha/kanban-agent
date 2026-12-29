@@ -161,6 +161,12 @@ export function sanitizePrefs(raw: unknown, base: Prefs = DEFAULT_PREFS): Prefs 
       : typeof input.worktreeBaseDir === "string"
         ? input.worktreeBaseDir.trim()
         : base.worktreeBaseDir
+  const syncDir =
+    input.syncDir === null || input.syncDir === ""
+      ? undefined
+      : typeof input.syncDir === "string"
+        ? input.syncDir.trim() || undefined
+        : base.syncDir
   const lastProjectID =
     input.lastProjectID === null || input.lastProjectID === ""
       ? undefined
@@ -204,6 +210,7 @@ export function sanitizePrefs(raw: unknown, base: Prefs = DEFAULT_PREFS): Prefs 
     defaultHandoffAction,
     ...(executionProfiles ? { executionProfiles } : {}),
     ...(worktreeBaseDir ? { worktreeBaseDir } : {}),
+    ...(syncDir ? { syncDir } : {}),
     ...(lastProjectID ? { lastProjectID } : {}),
     ...(lastBoardKey ? { lastBoardKey } : {}),
   }

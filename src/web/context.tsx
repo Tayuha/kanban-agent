@@ -28,6 +28,7 @@ import {
   taskDirectory,
   updateTask as updateTaskModel,
 } from "../shared/board.ts"
+import type { ImportMode } from "../shared/boards.ts"
 import { renderTaskBriefMarkdown } from "../shared/brief.ts"
 import { editorUri, renderCommandTemplate, safeExternalUrl } from "../shared/handoff.ts"
 import { resolveLocale, t as translate } from "../shared/i18n.ts"
@@ -62,6 +63,8 @@ import {
   type DispatchResult,
   type DispatchTaskPayload,
   type HarnessInfo,
+  type SyncPullResult,
+  type SyncPushResult,
 } from "./api-client.ts"
 import { Button, Dialog, TextInput } from "./ui/primitives.tsx"
 import { ToastStack, type ToastAction, type ToastItem } from "./ui/ToastStack.tsx"
@@ -172,6 +175,12 @@ type AppContextValue = {
   saveBoard(projectID: string, next: Board, options?: { force?: boolean }): Promise<boolean>
   reloadBoard(projectID: string, confirmBackup?: boolean): Promise<void>
   backupBoard(projectID: string): Promise<void>
+  syncPush(projectID: string, syncDir?: string): Promise<SyncPushResult | undefined>
+  syncPull(
+    projectID: string,
+    mode?: ImportMode,
+    syncDir?: string,
+  ): Promise<SyncPullResult | undefined>
   refreshLive(projectID: string): Promise<void>
   createTask(input: CreateTaskInputArgs): Promise<Task>
   updateTask(
@@ -636,6 +645,41 @@ export function AppProvider(props: { children: JSX.Element }) {
       toast("success", t("toast.boardExported"), res.path)
     } catch (error) {
       toast("error", t("toast.error"), errorMessage(error))
+    }
+  }
+
+  const syncPush = async (projectID: string, syncDir?: string) => {
+    try {
+      const res = await api.syncPush(projectID, syncDir ?? prefs().syncDir)
+      toast("success", t("toast.syncPushed"), res.path)
+      return res
+    } catch (error) {
+      toast("error", t("toast.error"), errorMessage(error))
+      return undefined
+    }
+  }
+
+  const syncPull = async (projectID: string, mode: ImportMode = "merge", syncDir?: string) => {
+    if (mode === "replace" && board(projectID).tasks.length > 0) {
+      const ok = await confirm({
+        title: t("sync.pull.confirm.title"),
+        description: t("sync.pull.confirm.description", { count: board(projectID).tasks.length }),
+        confirmLabel: t("sync.pull.replace"),
+        danger: true,
+      })
+      if (!ok) return undefined
+    }
+    try {
+      const res = await api.syncPull(projectID, mode, syncDir ?? prefs().syncDir)
+      setBoards((prev) => ({ ...prev, [projectID]: res.board }))
+      setEtags((prev) => ({ ...prev, [projectID]: res.etag }))
+      if (conflictProjectID() === projectID) setConflictProjectID(undefined)
+      toast("success", t("toast.syncPulled"), res.backupPath)
+      void refreshLive(projectID)
+      return res
+    } catch (error) {
+      toast("error", t("toast.error"), errorMessage(error))
+      return undefined
     }
   }
 
@@ -1153,6 +1197,8 @@ export function AppProvider(props: { children: JSX.Element }) {
     saveBoard,
     reloadBoard,
     backupBoard,
+    syncPush,
+    syncPull,
     refreshLive,
     createTask,
     updateTask,

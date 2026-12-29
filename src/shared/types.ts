@@ -346,6 +346,8 @@ export type Prefs = {
   defaultHandoffAction: HandoffAction
   executionProfiles?: readonly ExecutionProfile[]
   worktreeBaseDir?: string
+  /** Optional local folder mirrored by a cloud drive (Drive, OneDrive, Dropbox, Syncthing). */
+  syncDir?: string
   lastProjectID?: string
   lastBoardKey?: string
 }

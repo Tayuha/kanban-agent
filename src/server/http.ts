@@ -54,6 +54,7 @@ import {
   TOKEN_COOKIE_NAME,
   writeServerInfo,
 } from "./security.ts"
+import { pullBoardFromSync, pushBoardToSync, SyncError } from "./sync.ts"
 import { BoardWatcher, boardEtag } from "./watcher.ts"
 
 const VERSION = "0.1.0"
@@ -603,6 +604,44 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
         return
       }
 
+      if (method === "POST" && sub === "/sync/push") {
+        const body = await readJsonBody<{ syncDir?: unknown }>(req)
+        const prefs = registry.getPrefs()
+        const syncDir =
+          typeof body.syncDir === "string" && body.syncDir.trim()
+            ? body.syncDir.trim()
+            : prefs.syncDir
+        const result = await pushBoardToSync(project, syncDir)
+        sendJson(res, 200, result)
+        return
+      }
+
+      if (method === "POST" && sub === "/sync/pull") {
+        const body = await readJsonBody<{ mode?: unknown; syncDir?: unknown }>(req)
+        if (body.mode !== undefined && body.mode !== "merge" && body.mode !== "replace") {
+          sendJson(res, 400, { error: "mode must be 'merge' or 'replace'.", code: "invalid_mode" })
+          return
+        }
+        const mode = body.mode === "replace" ? "replace" : "merge"
+        const prefs = registry.getPrefs()
+        const syncDir =
+          typeof body.syncDir === "string" && body.syncDir.trim()
+            ? body.syncDir.trim()
+            : prefs.syncDir
+        const result = await pullBoardFromSync(project, syncDir, mode)
+        const json = JSON.stringify(result.board, null, 2) + "\n"
+        const etag = boardEtag(result.board)
+        watcher.markWritten(project.id, json, etag)
+        broadcast("board.changed", {
+          projectID: project.id,
+          etag,
+          board: result.board,
+          source: "sync",
+        })
+        sendJson(res, 200, { ...result, etag }, { ETag: `"${etag}"` })
+        return
+      }
+
       if (method === "PATCH" && sub === "") {
         const body = await readJsonBody<{ name?: unknown; kanbanMode?: unknown }>(req)
         const patch: { name?: string; kanbanMode?: KanbanMode } = {}
@@ -1117,6 +1156,10 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
               ? 400
               : 500
         sendJson(res, status, { error: error.message, code: error.code })
+        return
+      }
+      if (error instanceof SyncError) {
+        sendJson(res, error.status, { error: error.message, code: error.code })
         return
       }
       const status = (error as { status?: number }).status ?? 500

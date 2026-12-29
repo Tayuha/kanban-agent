@@ -33,6 +33,41 @@ export function ProjectManagerDialog(props: { onClose(): void }) {
   >()
   const [importBusy, setImportBusy] = createSignal(false)
   const [importError, setImportError] = createSignal<string | undefined>()
+  const [syncTargetID, setSyncTargetID] = createSignal<string | undefined>(
+    app.activeProjectID() ?? app.projects()[0]?.id,
+  )
+  const [syncMode, setSyncMode] = createSignal<ImportMode>("merge")
+  const [syncBusy, setSyncBusy] = createSignal<"push" | "pull" | undefined>()
+
+  const syncTarget = createMemo(
+    () =>
+      app.projects().find((project) => project.id === syncTargetID()) ??
+      app.activeProject() ??
+      app.projects()[0],
+  )
+  const syncConfigured = () => Boolean(app.prefs().syncDir?.trim())
+
+  const runSyncPush = async () => {
+    const target = syncTarget()
+    if (!target || syncBusy()) return
+    setSyncBusy("push")
+    try {
+      await app.syncPush(target.id, app.prefs().syncDir)
+    } finally {
+      setSyncBusy(undefined)
+    }
+  }
+
+  const runSyncPull = async () => {
+    const target = syncTarget()
+    if (!target || syncBusy()) return
+    setSyncBusy("pull")
+    try {
+      await app.syncPull(target.id, syncMode(), app.prefs().syncDir)
+    } finally {
+      setSyncBusy(undefined)
+    }
+  }
 
   const effectiveTarget = createMemo(() => {
     const chosen = importTargetID()
@@ -510,6 +545,73 @@ export function ProjectManagerDialog(props: { onClose(): void }) {
           <Show when={importError()}>
             <div class="kb-error" role="alert">
               {importError()}
+            </div>
+          </Show>
+        </div>
+
+        <hr class="kb-divider" />
+
+        <div class="kb-form" data-section="cloud-sync">
+          <div class="kb-archive-main">
+            <span class="kb-archive-title">{app.t("settings.section.sync")}</span>
+            <span class="kb-note">
+              {syncConfigured() ? app.t("settings.syncDir.description") : app.t("sync.notConfigured")}
+            </span>
+            <Show when={syncConfigured()}>
+              <span class="kb-archive-meta kb-mono">{app.prefs().syncDir}</span>
+            </Show>
+          </div>
+
+          <Show
+            when={app.projects().length > 0}
+            fallback={<span class="kb-note">{app.t("project.empty")}</span>}
+          >
+            <div class="kb-two-col">
+              <Field label={app.t("sync.target")}>
+                <Select<string>
+                  label={app.t("sync.target")}
+                  options={app.projects().map((project) => ({
+                    value: project.id,
+                    label: project.name,
+                  }))}
+                  value={syncTarget()?.id}
+                  onChange={setSyncTargetID}
+                />
+              </Field>
+              <Field label={app.t("sync.mode.label")}>
+                <Select<ImportMode>
+                  label={app.t("sync.mode.label")}
+                  options={[
+                    { value: "merge", label: app.t("sync.mode.merge") },
+                    { value: "replace", label: app.t("sync.mode.replace") },
+                  ]}
+                  value={syncMode()}
+                  onChange={setSyncMode}
+                />
+              </Field>
+            </div>
+
+            <div class="kb-field-row">
+              <Button
+                icon="upload"
+                size="small"
+                data-action="sync-push"
+                busy={syncBusy() === "push"}
+                disabled={!syncConfigured() || Boolean(syncBusy())}
+                onClick={() => void runSyncPush()}
+              >
+                {app.t("sync.push")}
+              </Button>
+              <Button
+                icon="download"
+                size="small"
+                data-action="sync-pull"
+                busy={syncBusy() === "pull"}
+                disabled={!syncConfigured() || Boolean(syncBusy())}
+                onClick={() => void runSyncPull()}
+              >
+                {app.t("sync.pull")}
+              </Button>
             </div>
           </Show>
         </div>
