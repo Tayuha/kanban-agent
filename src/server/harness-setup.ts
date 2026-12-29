@@ -230,9 +230,11 @@ export function findBinaryInPath(
           .filter(Boolean)
       : [""]
 
+  const winExts = /\.[a-z0-9]+$/i.test(binaryName) ? ["", ...pathext] : pathext
+
   for (const dir of dirs) {
     if (platform === "win32") {
-      for (const ext of ["", ...pathext]) {
+      for (const ext of winExts) {
         const candidate = join(dir, `${binaryName}${ext}`)
         try {
           const info = statSync(candidate)
