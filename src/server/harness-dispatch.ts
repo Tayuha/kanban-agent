@@ -793,6 +793,15 @@ function resolveWindowsShimWithoutShell(
   return undefined
 }
 
+function sanitizeWtArg(arg: string): string {
+  // Windows Terminal (wt.exe) re-parses command lines after `--`, splitting on newlines,
+  // unescaped semicolons (wt subcommand separator), and embedded double quotes.
+  return arg
+    .replace(/\r?\n+/g, " | ")
+    .replaceAll('"', "'")
+    .replaceAll(";", "\\;")
+}
+
 function wrapTerminalCommand(
   binary: string,
   harnessArgs: string[],
@@ -804,10 +813,10 @@ function wrapTerminalCommand(
   if (platform === "win32") {
     const wt = findBinaryInPath("wt.exe", { env, platform }) ?? findBinaryInPath("wt", { env, platform })
     if (wt) {
-      const cleanTitle = (tabTitle ?? "Kanban Agent").replace(/[\r\n\t]+/g, " ").trim().slice(0, 64)
+      const cleanTitle = (tabTitle ?? "Kanban Agent").replace(/[\r\n\t";]+/g, " ").trim().slice(0, 64)
       return {
         file: wt,
-        args: ["--title", `Kanban · ${cleanTitle}`, "-d", cwd, "--", binary, ...harnessArgs],
+        args: ["--title", `Kanban · ${cleanTitle}`, "-d", cwd, "--", binary, ...harnessArgs.map(sanitizeWtArg)],
       }
     }
     const conhost =
