@@ -591,6 +591,85 @@ describe("HTTP + SSE server", () => {
     expect(cleared.executionProfiles).toBeUndefined()
   })
 
+  it("persists and sanitizes brandPresets in PUT /api/prefs with a 20-preset cap", async () => {
+    const configDir = await makeTempDir("ka-cfg-")
+    const dataDir = await makeTempDir("ka-data-")
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
+    servers.push(server)
+    const authHeaders = {
+      Authorization: `Bearer ${server.token}`,
+      "Content-Type": "application/json",
+    }
+
+    const putRes = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({
+        brandPresets: [
+          {
+            id: "  brand_1  ",
+            label: "  Studio Alpha  ",
+            name: "  Studio Alpha  ",
+            subtitle: "  Architecture  ",
+            logoUrl: "data:image/png;base64,AAAA",
+            primaryColor: "#AABBCC",
+            secondaryColor: "#0F172A",
+            clientName: "  Client  ",
+            footerText: "  Footer  ",
+          },
+          { id: "brand_dup", label: "Dup 1", name: "Dup" },
+          { id: "brand_dup", label: "Dup 2", name: "Skipped duplicate" },
+          { id: "", label: "Missing id", name: "X" },
+          { label: "Missing id 2", name: "X" },
+          { id: "brand_bad_logo", label: "Bad Logo", name: "Bad", logoUrl: "javascript:alert(1)", primaryColor: "red" },
+          { id: "brand_empty", label: "Empty", logoUrl: "javascript:alert(1)" },
+        ],
+      }),
+    })
+    expect(putRes.status).toBe(200)
+    const updated = (await putRes.json()) as {
+      brandPresets?: Array<Record<string, unknown>>
+    }
+    expect(updated.brandPresets).toEqual([
+      {
+        id: "brand_1",
+        label: "Studio Alpha",
+        name: "Studio Alpha",
+        subtitle: "Architecture",
+        logoUrl: "data:image/png;base64,AAAA",
+        primaryColor: "#aabbcc",
+        secondaryColor: "#0f172a",
+        clientName: "Client",
+        footerText: "Footer",
+      },
+      { id: "brand_dup", label: "Dup 1", name: "Dup" },
+      { id: "brand_bad_logo", label: "Bad Logo", name: "Bad" },
+    ])
+
+    // Cap at 20 presets
+    const manyPresets = Array.from({ length: 25 }, (_, i) => ({
+      id: `brand_${i}`,
+      label: `Brand ${i}`,
+      name: `Company ${i}`,
+    }))
+    const capRes = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ brandPresets: manyPresets }),
+    })
+    const capped = (await capRes.json()) as { brandPresets?: unknown[] }
+    expect(capped.brandPresets).toHaveLength(20)
+
+    // Empty array clears brandPresets
+    const clearRes = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ brandPresets: [] }),
+    })
+    const cleared = (await clearRes.json()) as { brandPresets?: unknown[] }
+    expect(cleared.brandPresets).toBeUndefined()
+  })
+
   it("supports HTTP claim queue routes and broadcasts claims.updated over SSE", async () => {
     const configDir = await makeTempDir("ka-cfg-")
     const dataDir = await makeTempDir("ka-data-")

@@ -25,6 +25,8 @@ export type Tag = {
   role?: TagRole
   /** Optional flag to hide/ignore a tag in client-facing summaries (defaults to true). */
   clientVisible?: boolean
+  /** Optional default checklist suggested when a card selects this tag (capped at 30 items). */
+  defaultTodos?: readonly string[]
 }
 
 export type BrandProfile = {
@@ -35,6 +37,11 @@ export type BrandProfile = {
   secondaryColor?: string
   clientName?: string
   footerText?: string
+}
+
+export type BrandPreset = BrandProfile & {
+  id: string
+  label: string
 }
 
 export type WorktreeMode = "branch" | "detached"
@@ -332,6 +339,8 @@ export type Prefs = {
   handoffCommandTemplate: string
   defaultHandoffAction: HandoffAction
   executionProfiles?: readonly ExecutionProfile[]
+  /** Reusable brand identities saved across projects (capped at 20). */
+  brandPresets?: readonly BrandPreset[]
   worktreeBaseDir?: string
   lastProjectID?: string
   lastBoardKey?: string

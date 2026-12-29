@@ -3,12 +3,19 @@ import { existsSync } from "node:fs"
 import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
-import { DEFAULT_COMMAND_TEMPLATE, DEFAULT_PREFS, normalizeBoardGroupBy, normalizeKanbanMode } from "../shared/board.ts"
+import {
+  DEFAULT_COMMAND_TEMPLATE,
+  DEFAULT_PREFS,
+  normalizeBoardGroupBy,
+  normalizeBrandProfile,
+  normalizeKanbanMode,
+} from "../shared/board.ts"
 import { baseName } from "../shared/projects.ts"
 import { normalizePath } from "../shared/status.ts"
 import type {
   Alignment,
   BoardView,
+  BrandPreset,
   Density,
   ExecutionProfile,
   HandoffAction,
@@ -62,6 +69,26 @@ const VALID_WORKTREE_MODES = new Set<WorktreeMode>(["branch", "detached"])
 const VALID_EDITORS = new Set<HandoffEditor>(["vscode", "cursor", "zed", "custom"])
 const VALID_HANDOFF_ACTIONS = new Set<HandoffAction>(["editor", "copy-command", "copy-prompt", "url"])
 const MAX_EXECUTION_PROFILES = 30
+const MAX_BRAND_PRESETS = 20
+
+function sanitizeBrandPresets(raw: unknown): BrandPreset[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const presets: BrandPreset[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue
+    const rec = item as Record<string, unknown>
+    const id = typeof rec.id === "string" ? rec.id.trim() : ""
+    const label = typeof rec.label === "string" ? rec.label.trim().slice(0, 80) : ""
+    if (!id || !label || seen.has(id)) continue
+    const profile = normalizeBrandProfile(rec)
+    if (!profile) continue
+    seen.add(id)
+    presets.push({ ...profile, id, label })
+    if (presets.length >= MAX_BRAND_PRESETS) break
+  }
+  return presets.length > 0 ? presets : undefined
+}
 
 function sanitizeExecutionProfiles(raw: unknown): ExecutionProfile[] | undefined {
   if (!Array.isArray(raw)) return undefined
@@ -181,6 +208,14 @@ export function sanitizePrefs(raw: unknown, base: Prefs = DEFAULT_PREFS): Prefs 
         : base.executionProfiles
           ? sanitizeExecutionProfiles(base.executionProfiles)
           : undefined
+  const brandPresets =
+    input.brandPresets === null
+      ? undefined
+      : Array.isArray(input.brandPresets)
+        ? sanitizeBrandPresets(input.brandPresets)
+        : base.brandPresets
+          ? sanitizeBrandPresets(base.brandPresets)
+          : undefined
 
   return {
     view,
@@ -203,6 +238,7 @@ export function sanitizePrefs(raw: unknown, base: Prefs = DEFAULT_PREFS): Prefs 
     handoffCommandTemplate,
     defaultHandoffAction,
     ...(executionProfiles ? { executionProfiles } : {}),
+    ...(brandPresets ? { brandPresets } : {}),
     ...(worktreeBaseDir ? { worktreeBaseDir } : {}),
     ...(lastProjectID ? { lastProjectID } : {}),
     ...(lastBoardKey ? { lastBoardKey } : {}),

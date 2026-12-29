@@ -1787,6 +1787,52 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--kb-tag) 22%, transpa
 .kb-color-pair input[type="text"] {
   flex: 1 1 auto;
 }
+.kb-summary-brand-upload {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.kb-summary-brand-upload-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.kb-summary-brand-upload-row input[type="file"] {
+  font-size: 12px;
+}
+.kb-summary-brand-logo-preview {
+  max-height: 42px;
+  max-width: 120px;
+  object-fit: contain;
+  border: 1px solid var(--kb-border);
+  border-radius: 6px;
+  background: var(--kb-panel-bg);
+  padding: 2px 4px;
+}
+.kb-summary-brand-library {
+  padding-top: 10px;
+  border-top: 1px dashed var(--kb-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.kb-summary-brand-library-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--kb-fg-muted);
+}
+.kb-summary-brand-library-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.kb-summary-brand-library-row .kb-select,
+.kb-summary-brand-library-row .kb-input {
+  flex: 1 1 200px;
+  min-width: 0;
+}
 
 .kb-summary-tag-vis {
   display: flex;
