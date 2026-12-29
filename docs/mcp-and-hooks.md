@@ -6,6 +6,32 @@
 
 Any MCP-compatible harness can use the exact same zero-dependency stdio server (`kanban-agent mcp`).
 
+### Automated multi-harness installer (`setup`, `doctor`, `mcp-config`)
+
+Detect installed harnesses (`opencode`, `claude`, `cursor`, `codex`, `gemini`, `antigravity`), check whether `kanban-agent` is already configured (`installed` | `outdated` | `not_installed` | `not_detected`), and configure them safely with `.bak` backups and non-destructive merging:
+
+```bash
+# Preview what would be installed/updated without modifying files
+kanban-agent setup --dry-run
+
+# Configure all detected harnesses (idempotent; skips already installed entries)
+kanban-agent setup --all
+
+# Configure specific harnesses, refresh outdated entries, and install the skill
+kanban-agent setup --harness opencode,claude --force --with-skill
+
+# Use PATH command ("kanban-agent mcp") instead of absolute node + cli.js path
+kanban-agent setup --all --use-path
+
+# Diagnose Node.js version, CLI entrypoint, PATH binary, local server, and harnesses
+kanban-agent doctor [--json]
+
+# Print a ready-to-paste MCP config snippet for any harness
+kanban-agent mcp-config --harness <opencode|claude|cursor|codex|gemini|antigravity|generic> [--use-node-path]
+```
+
+By default, `setup` writes `[process.execPath, absCliPath, "mcp"]` so configs work reliably on Windows and GUI apps that do not inherit shell `PATH`. Existing MCP servers and unrelated keys are preserved, and existing files are copied to `<configPath>.bak` before atomic replacement.
+
 ### OpenCode (`opencode.json`)
 
 ```json

@@ -60,6 +60,10 @@ kanban-agent open [--project <dir>] [--mode simple|full] [--preset engineering]
 ### Via CLI
 
 \`\`\`bash
+kanban-agent setup [--all] [--harness <list>] [--dry-run] [--force] [--use-path] [--with-skill] [--json]
+kanban-agent doctor [--json]
+kanban-agent mcp-config --harness <name> [--use-node-path]
+
 kanban-agent projects list
 kanban-agent projects add <dir> [--name <name>] [--mode simple|full] [--preset default|engineering]
 kanban-agent projects remove <id>

@@ -65,7 +65,16 @@ Open the authenticated `http://127.0.0.1:4310/?token=...` URL printed by `serve`
 
 ## MCP server setup
 
-Add `kanban-agent` to any MCP-compatible coding agent:
+Use the idempotent multi-harness installer to detect installed coding agents (OpenCode, Claude Code, Cursor, Codex CLI, Gemini CLI, Antigravity), check whether `kanban-agent` is already configured, and merge MCP entries safely with `.bak` backups:
+
+```bash
+kanban-agent setup --dry-run     # preview status (installed | outdated | not_installed | not_detected)
+kanban-agent setup --all         # configure all detected harnesses without removing other MCPs
+kanban-agent doctor              # check Node >= 22, CLI build, PATH, local server, and harnesses
+kanban-agent mcp-config --harness opencode [--use-node-path]
+```
+
+Or add `kanban-agent` manually to any MCP-compatible coding agent:
 
 ```json
 {
@@ -87,6 +96,9 @@ See [`docs/mcp-and-hooks.md`](docs/mcp-and-hooks.md) for CLI hook examples and o
 ```bash
 kanban-agent serve [--port 4310] [--host 127.0.0.1] [--project <dir>] [--no-open]
 kanban-agent mcp
+kanban-agent setup [--all] [--harness <list>] [--dry-run] [--force] [--use-path] [--with-skill] [--json]
+kanban-agent doctor [--json]
+kanban-agent mcp-config --harness <name> [--use-node-path]
 kanban-agent report --status <running|idle|none> [--task <id>] [--cwd <dir>] [--harness <name>] [--cost <num>] [--todos-json <json>]
 kanban-agent projects list | add <dir> [--name <name>] | remove <id>
 kanban-agent tasks list --project <id> [--column <id>] [--query <text>]

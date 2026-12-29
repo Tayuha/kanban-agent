@@ -13,9 +13,23 @@ import {
   presetTags,
 } from "../shared/board.ts"
 import { resolveLocale } from "../shared/i18n.ts"
+import {
+  isHarnessId,
+  isMcpConfigTarget,
+  renderMcpConfigSnippet,
+  VALID_HARNESS_IDS,
+  VALID_MCP_CONFIG_TARGETS,
+  type HarnessId,
+} from "../shared/mcp-config.ts"
 import { buildClientSummary, renderClientSummaryMarkdown } from "../shared/summary.ts"
 import { BOARD_FILE, readBoardFile, scopeProjectBoard, writeBoardFile } from "./board-file.ts"
 import { isGitRepo } from "./git.ts"
+import {
+  resolveDefaultCliPath,
+  runDoctor,
+  setupHarnesses,
+  type HarnessSetupResult,
+} from "./harness-setup.ts"
 import { startKanbanServer } from "./http.ts"
 import { ProjectRegistry, resolveConfigDir } from "./registry.ts"
 import { readServerInfo } from "./security.ts"
@@ -118,6 +132,9 @@ Usage:
   kanban-agent open [--port 4310] [--host 127.0.0.1] [--project <dir>] [--mode <full|simple>] [--preset <default|architecture|engineering|multidisciplinary>] [--no-open]
   kanban-agent serve [--port 4310] [--host 127.0.0.1] [--project <dir>] [--mode <full|simple>] [--preset <default|architecture|engineering|multidisciplinary>] [--no-open]
   kanban-agent mcp
+  kanban-agent setup [--all] [--harness <list>] [--dry-run] [--force] [--use-path] [--with-skill] [--json]
+  kanban-agent doctor [--json]
+  kanban-agent mcp-config --harness <name> [--use-node-path]
   kanban-agent report --status <running|idle|none> [--task <id>] [--cwd <dir>] [--project <id>]
                       [--harness <name>] [--model <name>] [--session <id>] [--title <str>] [--cost <num>] [--todos-json <json>]
   kanban-agent projects list
@@ -503,6 +520,121 @@ async function cmdSkill(sub: string | undefined, flags: Map<string, string | tru
   )
 }
 
+function formatSetupResult(result: HarnessSetupResult): string {
+  const lines: string[] = []
+  const modeLabel = result.dryRun ? " (dry run)" : ""
+  lines.push(`kanban-agent setup${modeLabel}`)
+  lines.push(`MCP command: ${result.command.fullCommand.join(" ")}`)
+  lines.push("")
+  for (const item of result.results) {
+    lines.push(
+      `- ${item.name} (${item.id}): [${item.statusBefore}] -> ${item.action} — ${item.reason}`,
+    )
+    if (item.backupPath) {
+      lines.push(`  backup: ${item.backupPath}`)
+    }
+  }
+  if (result.skill) {
+    const status = result.skill.installed
+      ? "installed"
+      : result.skill.skipped
+        ? "skipped"
+        : "error"
+    const detail = result.skill.reason ?? result.skill.files?.join(", ") ?? ""
+    lines.push("")
+    lines.push(`Skill: ${status}${detail ? ` — ${detail}` : ""}`)
+  }
+  return lines.join("\n") + "\n"
+}
+
+async function cmdSetup(flags: Map<string, string | true>): Promise<void> {
+  const harnessRaw = flagString(flags, "harness")
+  let harnesses: HarnessId[] | undefined
+  if (harnessRaw !== undefined) {
+    const parts = harnessRaw
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean)
+    if (parts.length === 0) {
+      throw new Error(`--harness must specify one or more of: ${VALID_HARNESS_IDS.join(", ")}.`)
+    }
+    const validated: HarnessId[] = []
+    for (const part of parts) {
+      if (!isHarnessId(part)) {
+        throw new Error(
+          `Unknown harness "${part}". Must be one of: ${VALID_HARNESS_IDS.join(", ")}.`,
+        )
+      }
+      if (!validated.includes(part)) validated.push(part)
+    }
+    harnesses = validated
+  }
+
+  const result = await setupHarnesses({
+    all: flags.has("all"),
+    harnesses,
+    dryRun: flags.has("dry-run"),
+    force: flags.has("force"),
+    usePath: flags.has("use-path"),
+    withSkill: flags.has("with-skill"),
+  })
+
+  if (flags.has("json")) {
+    console.log(JSON.stringify(result, null, 2))
+  } else {
+    process.stdout.write(formatSetupResult(result))
+  }
+
+  if (result.results.some((item) => item.action === "error")) {
+    process.exitCode = 1
+  }
+}
+
+async function cmdDoctor(flags: Map<string, string | true>): Promise<void> {
+  const result = await runDoctor()
+  if (flags.has("json")) {
+    console.log(JSON.stringify(result, null, 2))
+  } else {
+    const lines: string[] = ["kanban-agent doctor", ""]
+    for (const check of result.checks) {
+      const icon = check.severity === "ok" ? "OK" : check.severity === "warn" ? "WARN" : "ERR"
+      lines.push(`[${icon}] ${check.name}: ${check.detail}`)
+    }
+    const notDetected = result.harnesses.filter((h) => h.status === "not_detected")
+    if (notDetected.length > 0) {
+      lines.push("")
+      lines.push(
+        `Not detected: ${notDetected.map((h) => h.name).join(", ")}`,
+      )
+    }
+    process.stdout.write(lines.join("\n") + "\n")
+  }
+  if (!result.ok) {
+    process.exitCode = 1
+  }
+}
+
+function cmdMcpConfig(flags: Map<string, string | true>): void {
+  const targetRaw = flagString(flags, "harness")
+  if (!targetRaw) {
+    throw new Error(
+      `--harness <name> is required. Must be one of: ${VALID_MCP_CONFIG_TARGETS.join(", ")}.`,
+    )
+  }
+  if (!isMcpConfigTarget(targetRaw)) {
+    throw new Error(
+      `Unknown harness "${targetRaw}". Must be one of: ${VALID_MCP_CONFIG_TARGETS.join(", ")}.`,
+    )
+  }
+  const useNodePath = flags.has("use-node-path")
+  const snippet = renderMcpConfigSnippet(targetRaw, {
+    useNodePath,
+    nodeExecPath: process.execPath,
+    cliPath: resolveDefaultCliPath(),
+  })
+  process.stdout.write(snippet)
+}
+
 async function main(): Promise<void> {
   const { positionals, flags } = parseArgs(process.argv.slice(2))
   const [command, sub, ...rest] = positionals
@@ -519,6 +651,15 @@ async function main(): Promise<void> {
       return
     case "mcp":
       await runMcpStdio()
+      return
+    case "setup":
+      await cmdSetup(flags)
+      return
+    case "doctor":
+      await cmdDoctor(flags)
+      return
+    case "mcp-config":
+      cmdMcpConfig(flags)
       return
     case "report":
       await cmdReport(flags)
