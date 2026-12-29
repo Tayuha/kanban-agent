@@ -110,7 +110,10 @@ export type DispatchTaskOptions = {
   nodeExecPath?: string
   spawnFn?: SpawnLike
   registry?: HeadlessProcessRegistry
-  onLiveStatus?: (status: "running" | "idle", meta?: { harness: string; model?: string; code?: number | null }) => void
+  onLiveStatus?: (
+    status: "running" | "idle",
+    meta?: { harness: string; model?: string; pid?: number; code?: number | null },
+  ) => void
 }
 
 export type DispatchResult = {
@@ -1275,7 +1278,6 @@ export async function dispatchTaskToHarness(
   }
 
   const spawnFn = options.spawnFn ?? defaultSpawnFn
-  const meta = { harness: harnessId, ...(model ? { model } : {}) }
 
   let child: ChildProcess
   try {
@@ -1297,6 +1299,15 @@ export async function dispatchTaskToHarness(
       "spawn_failed",
       500,
     )
+  }
+
+  // Terminal dispatches may launch through a short-lived wrapper (wt.exe/conhost on
+  // Windows); persisting its PID would make pollPidWatch() flip the task to idle.
+  const trackedPid = mode === "headless" ? child.pid : undefined
+  const meta = {
+    harness: harnessId,
+    ...(model ? { model } : {}),
+    ...(typeof trackedPid === "number" ? { pid: trackedPid } : {}),
   }
 
   if (mode === "headless") {
@@ -1337,7 +1348,7 @@ export async function dispatchTaskToHarness(
     args: spawnArgs,
     cwd,
     dryRun: false,
-    ...(typeof child.pid === "number" ? { pid: child.pid } : {}),
+    ...(typeof trackedPid === "number" ? { pid: trackedPid } : {}),
     ...(model ? { model } : {}),
     ...(agent ? { agent } : {}),
     ...(profileId ? { profileId } : {}),

@@ -432,8 +432,10 @@ export type AgentEventInput = {
   cwd?: string
   harness?: string
   model?: string
+  effort?: string
   sessionId?: string
   sessionTitle?: string
+  pid?: number
   cost?: number
   todos?: readonly unknown[]
   subagents?: readonly {

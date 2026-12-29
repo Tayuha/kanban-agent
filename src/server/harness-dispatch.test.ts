@@ -429,6 +429,62 @@ describe("dispatchTaskToHarness", () => {
     expect(events).toEqual(["running", "idle"])
   })
 
+  it("does not attach a launcher pid for terminal dispatches while headless dispatches track pid", async () => {
+    const binDir = await makeTempDir("ka-disp-pid-bin-")
+    const projectRoot = await makeTempDir("ka-disp-pid-proj-")
+    const task = makeTask(projectRoot, { prompt: "Check pid tracking" })
+
+    let env: NodeJS.ProcessEnv
+    if (process.platform === "win32") {
+      await writeFile(join(binDir, "cursor.exe"), "", "utf8")
+      await writeFile(join(binDir, "opencode.exe"), "", "utf8")
+      env = { PATH: binDir, PATHEXT: ".EXE" }
+    } else {
+      await writeFile(join(binDir, "cursor"), "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+      await writeFile(join(binDir, "opencode"), "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+      env = { PATH: binDir }
+    }
+
+    const terminalChild = createFakeChild(1111)
+    const headlessChild = createFakeChild(2222)
+    let terminalMeta: { harness: string; model?: string; pid?: number } | undefined
+    let headlessMeta: { harness: string; model?: string; pid?: number } | undefined
+    const spawnFn: SpawnLike = () => terminalChild
+
+    const terminalResult = await dispatchTaskToHarness({
+      harnessId: "cursor",
+      task,
+      projectRoot,
+      mode: "terminal",
+      env,
+      platform: process.platform,
+      spawnFn,
+      onLiveStatus: (_status, meta) => {
+        terminalMeta = meta
+      },
+    })
+
+    expect(terminalResult.pid).toBeUndefined()
+    expect(terminalMeta?.pid).toBeUndefined()
+    expect(terminalChild.unref).toHaveBeenCalled()
+
+    const headlessResult = await dispatchTaskToHarness({
+      harnessId: "opencode",
+      task,
+      projectRoot,
+      mode: "headless",
+      env,
+      platform: process.platform,
+      spawnFn: () => headlessChild,
+      onLiveStatus: (_status, meta) => {
+        headlessMeta = meta
+      },
+    })
+
+    expect(headlessResult.pid).toBe(2222)
+    expect(headlessMeta?.pid).toBe(2222)
+  })
+
   it("tracks headless stdout/stderr and run state through the registry", async () => {
     const binDir = await makeTempDir("ka-disp-reg-bin-")
     const projectRoot = await makeTempDir("ka-disp-reg-proj-")

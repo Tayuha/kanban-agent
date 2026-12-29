@@ -1,7 +1,7 @@
 import { execFile, type ChildProcess } from "node:child_process"
 import { EventEmitter } from "node:events"
 import { realpathSync } from "node:fs"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
 import { tmpdir } from "node:os"
 import { delimiter, join, resolve } from "node:path"
@@ -9,6 +9,7 @@ import { promisify } from "node:util"
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 import { addAutomation, createTask, defaultBoard, tagsOf } from "../shared/board.ts"
 import { startKanbanServer, type KanbanServer } from "./http.ts"
+import { LIVE_STATE_FILE, liveStatePath } from "./live.ts"
 
 const execFileAsync = promisify(execFile)
 const tempDirs: string[] = []
@@ -1341,5 +1342,237 @@ describe("HTTP + SSE server", () => {
     })
     expect(resClear.status).toBe(200)
     expect(((await resClear.json()) as { groupBy?: string }).groupBy).toBe("none")
+  })
+
+  it("persists running live state to disk and rehydrates it across server restart", async () => {
+    const configDir = await makeTempDir("ka-cfg-")
+    const dataDir = await makeTempDir("ka-data-")
+    const repo = await makeTempDir("ka-live-repo-")
+    await execFileAsync("git", ["init", "-b", "main"], { cwd: repo })
+    await execFileAsync("git", ["config", "user.email", "t@example.com"], { cwd: repo })
+    await execFileAsync("git", ["config", "user.name", "Test"], { cwd: repo })
+    await writeFile(join(repo, "README.md"), "hi\n", "utf8")
+    await execFileAsync("git", ["add", "README.md"], { cwd: repo })
+    await execFileAsync("git", ["commit", "-m", "init"], { cwd: repo })
+
+    const server1 = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
+    servers.push(server1)
+    const auth1 = { Authorization: `Bearer ${server1.token}`, "Content-Type": "application/json" }
+
+    const addRes = await fetch(`${server1.url}/api/projects`, {
+      method: "POST",
+      headers: auth1,
+      body: JSON.stringify({ path: repo }),
+    })
+    expect(addRes.status).toBe(201)
+    const { project } = (await addRes.json()) as { project: { id: string; root: string; name: string } }
+
+    const getRes = await fetch(`${server1.url}/api/projects/${project.id}/board`, { headers: auth1 })
+    const initial = (await getRes.json()) as { board: ReturnType<typeof defaultBoard>; etag: string }
+    const nextBoard = createTask(initial.board, {
+      id: "task_persist_1",
+      title: "Persist me",
+      branch: "feature/persist-1",
+      projectID: project.id,
+      projectRoot: project.root,
+      projectName: project.name,
+      categoryID: "todo",
+      now: 1,
+    })
+    const putRes = await fetch(`${server1.url}/api/projects/${project.id}/board`, {
+      method: "PUT",
+      headers: { ...auth1, "If-Match": initial.etag },
+      body: JSON.stringify({ board: nextBoard }),
+    })
+    expect(putRes.status).toBe(200)
+
+    const evtRes = await fetch(`${server1.url}/api/agent/events`, {
+      method: "POST",
+      headers: auth1,
+      body: JSON.stringify({
+        taskId: "task_persist_1",
+        status: "running",
+        harness: "opencode",
+        model: "deepseek-v4.1-flash",
+        sessionId: "ses_http_live",
+        sessionTitle: "HTTP live session",
+        ttlMs: 60_000,
+      }),
+    })
+    expect(evtRes.status).toBe(200)
+
+    const statePath = liveStatePath(dataDir)
+    const persisted = JSON.parse(await readFile(statePath, "utf8")) as {
+      entries: Array<Record<string, unknown>>
+    }
+    expect(persisted.entries).toHaveLength(1)
+    expect(persisted.entries[0]).toMatchObject({
+      taskID: "task_persist_1",
+      projectID: project.id,
+      status: "running",
+      harness: "opencode",
+      model: "deepseek-v4.1-flash",
+      sessionID: "ses_http_live",
+      sessionTitle: "HTTP live session",
+    })
+    expect(typeof persisted.entries[0]?.expiresAt).toBe("number")
+    expect(await readdir(dataDir)).toEqual([LIVE_STATE_FILE])
+    if (process.platform !== "win32") {
+      const info = await stat(statePath)
+      expect(info.mode & 0o777).toBe(0o600)
+    }
+
+    // Restart with the same dataDir/configDir: active state is rehydrated.
+    servers.splice(servers.indexOf(server1), 1)
+    await server1.close()
+    const server2 = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
+    servers.push(server2)
+    const auth2 = { Authorization: `Bearer ${server2.token}`, "Content-Type": "application/json" }
+    const liveRes = await fetch(`${server2.url}/api/live?projectId=${project.id}`, { headers: auth2 })
+    expect(liveRes.status).toBe(200)
+    const liveData = (await liveRes.json()) as {
+      tasks: Record<string, { status: string; harness?: string; model?: string; sessionID?: string; sessionTitle?: string }>
+    }
+    expect(liveData.tasks.task_persist_1).toMatchObject({
+      status: "running",
+      harness: "opencode",
+      model: "deepseek-v4.1-flash",
+      sessionID: "ses_http_live",
+      sessionTitle: "HTTP live session",
+    })
+
+    // Leaving running clears the persisted snapshot.
+    const idleRes = await fetch(`${server2.url}/api/agent/events`, {
+      method: "POST",
+      headers: auth2,
+      body: JSON.stringify({ taskId: "task_persist_1", status: "idle" }),
+    })
+    expect(idleRes.status).toBe(200)
+    const cleared = JSON.parse(await readFile(statePath, "utf8")) as { entries: unknown[] }
+    expect(cleared.entries).toEqual([])
+  })
+
+  it("checks persisted PIDs on startup and polls until exited processes become idle", async () => {
+    const configDir = await makeTempDir("ka-cfg-")
+    const dataDir = await makeTempDir("ka-data-")
+    const repo = await makeTempDir("ka-pid-repo-")
+    await execFileAsync("git", ["init", "-b", "main"], { cwd: repo })
+    await execFileAsync("git", ["config", "user.email", "t@example.com"], { cwd: repo })
+    await execFileAsync("git", ["config", "user.name", "Test"], { cwd: repo })
+    await writeFile(join(repo, "README.md"), "hi\n", "utf8")
+    await execFileAsync("git", ["add", "README.md"], { cwd: repo })
+    await execFileAsync("git", ["commit", "-m", "init"], { cwd: repo })
+
+    const bootstrap = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
+    servers.push(bootstrap)
+    const auth0 = { Authorization: `Bearer ${bootstrap.token}`, "Content-Type": "application/json" }
+    const addRes = await fetch(`${bootstrap.url}/api/projects`, {
+      method: "POST",
+      headers: auth0,
+      body: JSON.stringify({ path: repo }),
+    })
+    expect(addRes.status).toBe(201)
+    const { project } = (await addRes.json()) as { project: { id: string; root: string; name: string } }
+    const getRes = await fetch(`${bootstrap.url}/api/projects/${project.id}/board`, { headers: auth0 })
+    const initial = (await getRes.json()) as { board: ReturnType<typeof defaultBoard>; etag: string }
+    let nextBoard = createTask(initial.board, {
+      id: "task_pid_alive",
+      title: "Alive",
+      branch: "feature/alive",
+      projectID: project.id,
+      projectRoot: project.root,
+      projectName: project.name,
+      categoryID: "todo",
+      now: 1,
+    })
+    nextBoard = createTask(nextBoard, {
+      id: "task_pid_dead",
+      title: "Dead",
+      branch: "feature/dead",
+      projectID: project.id,
+      projectRoot: project.root,
+      projectName: project.name,
+      categoryID: "todo",
+      now: 1,
+    })
+    const putRes = await fetch(`${bootstrap.url}/api/projects/${project.id}/board`, {
+      method: "PUT",
+      headers: { ...auth0, "If-Match": initial.etag },
+      body: JSON.stringify({ board: nextBoard }),
+    })
+    expect(putRes.status).toBe(200)
+    servers.splice(servers.indexOf(bootstrap), 1)
+    await bootstrap.close()
+
+    const now = Date.now()
+    const statePath = liveStatePath(dataDir)
+    await writeFile(
+      statePath,
+      JSON.stringify({
+        version: 1,
+        entries: [
+          {
+            taskID: "task_pid_alive",
+            projectID: project.id,
+            status: "running",
+            harness: "opencode",
+            pid: 7001,
+            startedAt: now - 1000,
+            updatedAt: now - 1000,
+            expiresAt: now + 60_000,
+          },
+          {
+            taskID: "task_pid_dead",
+            projectID: project.id,
+            status: "running",
+            harness: "codex",
+            pid: 7002,
+            startedAt: now - 1000,
+            updatedAt: now - 1000,
+            expiresAt: now + 60_000,
+          },
+        ],
+      }),
+      "utf8",
+    )
+
+    let alive = true
+    const server = await startKanbanServer({
+      port: 0,
+      configDir,
+      dataDir,
+      writeRuntimeFile: false,
+      isPidAlive: (pid) => pid === 7001 && alive,
+      pidPollIntervalMs: 20,
+    })
+    servers.push(server)
+    const auth = { Authorization: `Bearer ${server.token}`, "Content-Type": "application/json" }
+
+    const readStatuses = async () => {
+      const res = await fetch(`${server.url}/api/live?projectId=${project.id}`, { headers: auth })
+      expect(res.status).toBe(200)
+      const data = (await res.json()) as { tasks: Record<string, { status: string }> }
+      return {
+        alive: data.tasks.task_pid_alive?.status,
+        dead: data.tasks.task_pid_dead?.status,
+      }
+    }
+
+    expect(await readStatuses()).toEqual({ alive: "running", dead: "idle" })
+    const afterBoot = JSON.parse(await readFile(statePath, "utf8")) as {
+      entries: Array<{ taskID: string }>
+    }
+    expect(afterBoot.entries.map((entry) => entry.taskID)).toEqual(["task_pid_alive"])
+
+    alive = false
+    const deadline = Date.now() + 2000
+    let statuses = await readStatuses()
+    while (statuses.alive !== "idle" && Date.now() < deadline) {
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 20))
+      statuses = await readStatuses()
+    }
+    expect(statuses).toEqual({ alive: "idle", dead: "idle" })
+    const afterExit = JSON.parse(await readFile(statePath, "utf8")) as { entries: unknown[] }
+    expect(afterExit.entries).toEqual([])
   })
 })
