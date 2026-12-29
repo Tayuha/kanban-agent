@@ -9,6 +9,7 @@ import {
   hasManagedWorktree,
   moveCategory,
   moveTask,
+  sortTagsByRole,
   taskTags,
   tasksFor,
   updateCategory,
@@ -27,7 +28,7 @@ type BoardViewProps = {
   query: string
   selectedID: string | undefined
   tagIDs: readonly string[]
-  onToggleTag(tagID: string): void
+  onToggleTag(tagID: string, options?: { multi?: boolean }): void
   onSelect(taskID: string | undefined): void
   onNewTask(categoryID: string): void
   onEdit(task: Task): void
@@ -395,19 +396,20 @@ export function BoardView(props: BoardViewProps) {
 
                           <Show when={taskTags(board(), task).length > 0}>
                             <div class="kb-card-tags">
-                              <For each={taskTags(board(), task).slice(0, 3)}>
+                              <For each={sortTagsByRole(taskTags(board(), task)).slice(0, 3)}>
                                 {(tag) => (
                                   <button
                                     type="button"
                                     class="kb-tag"
                                     style={{ "--kb-tag": tag.color }}
                                     draggable={false}
+                                    data-role={tag.role === "primary" ? "primary" : "auxiliary"}
                                     data-active={props.tagIDs.includes(tag.id) ? "true" : undefined}
                                     aria-pressed={props.tagIDs.includes(tag.id)}
                                     onDragStart={(event) => event.stopPropagation()}
                                     onClick={(event) => {
                                       event.stopPropagation()
-                                      props.onToggleTag(tag.id)
+                                      props.onToggleTag(tag.id, { multi: event.ctrlKey || event.metaKey })
                                     }}
                                   >
                                     {tag.name}

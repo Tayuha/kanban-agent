@@ -46,6 +46,7 @@ import {
   normalizeDueDate,
   normalizeKanbanMode,
   normalizeRevision,
+  normalizeTagRole,
   normalizeWipLimit,
   presetCategories,
   presetTags,
@@ -55,7 +56,9 @@ import {
   sameBoard,
   safeColor,
   setBoardMode,
+  sortTagsByRole,
   stageChecklistTemplate,
+  tagRole,
   tagsOf,
   taskDirectory,
   tasksFor,
@@ -846,6 +849,63 @@ describe("tags", () => {
       ],
     })
     expect(tagsOf(board, "a")).toEqual([])
+  })
+
+  it("supports primary vs auxiliary tag roles while keeping v1 JSON compact", () => {
+    expect(normalizeTagRole("primary")).toBe("primary")
+    expect(normalizeTagRole("auxiliary")).toBeUndefined()
+    expect(normalizeTagRole("other")).toBeUndefined()
+    expect(normalizeTagRole(undefined)).toBeUndefined()
+
+    let board = addTag(defaultBoard(), PROJECT, "Aux A", "#7a8699")
+    board = addTag(board, PROJECT, "Main B", "#5b8def", "primary")
+    board = addTag(board, PROJECT, "Aux C", "#2f9e6e", "auxiliary")
+    board = addTag(board, PROJECT, "Main D", "#c47f2c", "primary")
+
+    const tags = tagsOf(board, PROJECT)
+    expect("role" in tags[0]!).toBe(false)
+    expect(tags[1]!.role).toBe("primary")
+    expect("role" in tags[2]!).toBe(false)
+    expect(tags[3]!.role).toBe("primary")
+
+    expect(tagRole(tags[0]!)).toBe("auxiliary")
+    expect(tagRole(tags[1]!)).toBe("primary")
+
+    // sortTagsByRole places primary tags first while preserving relative order
+    expect(sortTagsByRole(tags).map((tag) => tag.name)).toEqual([
+      "Main B",
+      "Main D",
+      "Aux A",
+      "Aux C",
+    ])
+
+    // Unrelated update preserves primary role
+    board = updateTag(board, PROJECT, tags[1]!.id, { name: "Main B2" })
+    expect(tagsOf(board, PROJECT)[1]!.role).toBe("primary")
+
+    // Updating role to auxiliary omits the role field
+    board = updateTag(board, PROJECT, tags[1]!.id, { role: "auxiliary" })
+    expect("role" in tagsOf(board, PROJECT)[1]!).toBe(false)
+
+    // Updating role to primary adds role: "primary"
+    board = updateTag(board, PROJECT, tags[0]!.id, { role: "primary" })
+    expect(tagsOf(board, PROJECT)[0]!.role).toBe("primary")
+
+    // normalizeBoard preserves "primary" and omits "auxiliary"/invalid/omitted roles
+    const normalized = normalizeBoard({
+      ...board,
+      tags: [
+        { id: "t1", name: "P", color: "#5b8def", role: "primary" },
+        { id: "t2", name: "A", color: "#7a8699", role: "auxiliary" },
+        { id: "t3", name: "Bad", color: "#2f9e6e", role: "featured" as never },
+        { id: "t4", name: "Legacy", color: "#c47f2c" },
+      ],
+      tagsByProject: undefined,
+    })
+    expect(normalized.tags![0]!.role).toBe("primary")
+    expect("role" in normalized.tags![1]!).toBe(false)
+    expect("role" in normalized.tags![2]!).toBe(false)
+    expect("role" in normalized.tags![3]!).toBe(false)
   })
 })
 

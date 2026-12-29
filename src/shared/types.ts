@@ -15,10 +15,14 @@ export type Category = {
   wipLimit?: number
 }
 
+export type TagRole = "primary" | "auxiliary"
+
 export type Tag = {
   id: string
   name: string
   color: string
+  /** Optional role separating primary vs auxiliary tags (defaults to "auxiliary"). */
+  role?: TagRole
   /** Optional flag to hide/ignore a tag in client-facing summaries (defaults to true). */
   clientVisible?: boolean
 }

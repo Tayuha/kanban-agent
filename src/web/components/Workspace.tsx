@@ -57,6 +57,14 @@ export function Workspace() {
   const compact = () => app.prefs().density === "compact"
   const isSimple = () => app.kanbanMode(projectID()) === "simple"
   const projectTags = () => tagsOf(board(), projectID())
+  const primaryTags = () => projectTags().filter((tag) => tag.role === "primary")
+  const auxiliaryTags = () => projectTags().filter((tag) => tag.role !== "primary")
+  const hasActiveFilters = () => selectedTagIDs().length > 0 || query().trim().length > 0
+  const filteredTaskCount = () =>
+    categories(board(), projectID()).reduce(
+      (sum, category) => sum + visibleTasks(board(), projectID(), category.id, query(), selectedTagIDs()).length,
+      0,
+    )
 
   createEffect(
     on(projectID, () => {
@@ -92,8 +100,29 @@ export function Workspace() {
   const toggleCompact = () =>
     void app.updatePrefs({ density: compact() ? "comfortable" : "compact" })
 
-  const toggleTag = (tagID: string) =>
-    setSelectedTagIDs((ids) => (ids.includes(tagID) ? ids.filter((id) => id !== tagID) : [...ids, tagID]))
+  const toggleTag = (tagID: string, options?: { multi?: boolean }) => {
+    const tags = projectTags()
+    const target = tags.find((tag) => tag.id === tagID)
+    const isPrimary = target?.role === "primary"
+    const primaryIDSet = new Set(tags.filter((tag) => tag.role === "primary").map((tag) => tag.id))
+
+    setSelectedTagIDs((ids) => {
+      if (!isPrimary || options?.multi) {
+        return ids.includes(tagID) ? ids.filter((id) => id !== tagID) : [...ids, tagID]
+      }
+      const currentPrimaries = ids.filter((id) => primaryIDSet.has(id))
+      const currentAux = ids.filter((id) => !primaryIDSet.has(id))
+      if (currentPrimaries.length === 1 && currentPrimaries[0] === tagID) {
+        return currentAux
+      }
+      return [tagID, ...currentAux]
+    })
+  }
+
+  const clearFilters = () => {
+    setSelectedTagIDs([])
+    setQuery("")
+  }
 
   const defaultCategoryID = () => {
     const list = categories(board(), projectID())
@@ -564,25 +593,64 @@ export function Workspace() {
             </Show>
           </div>
 
-          <Show when={projectTags().length > 0}>
+          <Show when={projectTags().length > 0 || hasActiveFilters()}>
             <div class="kb-tags-filter" role="group" aria-label={app.t("tags.filter")} title={app.t("tags.filter.hint")}>
-              <For each={projectTags()}>
-                {(tag) => (
-                  <button
-                    type="button"
-                    class="kb-tag"
-                    style={{ "--kb-tag": tag.color }}
-                    data-active={selectedTagIDs().includes(tag.id) ? "true" : undefined}
-                    aria-pressed={selectedTagIDs().includes(tag.id)}
-                    onClick={() => toggleTag(tag.id)}
-                  >
-                    {tag.name}
-                  </button>
-                )}
-              </For>
-              <Show when={selectedTagIDs().length > 0}>
-                <button type="button" class="kb-search-clear" onClick={() => setSelectedTagIDs([])}>
-                  {app.t("tags.clear")}
+              <Show when={primaryTags().length > 0}>
+                <div class="kb-tags-group" data-tag-group="primary">
+                  <span class="kb-tags-group-label">{app.t("tags.filter.primary")}</span>
+                  <For each={primaryTags()}>
+                    {(tag) => (
+                      <button
+                        type="button"
+                        class="kb-tag"
+                        style={{ "--kb-tag": tag.color }}
+                        data-role="primary"
+                        data-active={selectedTagIDs().includes(tag.id) ? "true" : undefined}
+                        aria-pressed={selectedTagIDs().includes(tag.id)}
+                        onClick={(event) => toggleTag(tag.id, { multi: event.ctrlKey || event.metaKey })}
+                      >
+                        {tag.name}
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </Show>
+              <Show when={primaryTags().length > 0 && auxiliaryTags().length > 0}>
+                <span class="kb-tags-divider" aria-hidden="true" />
+              </Show>
+              <Show when={auxiliaryTags().length > 0}>
+                <div class="kb-tags-group" data-tag-group="auxiliary">
+                  <Show when={primaryTags().length > 0}>
+                    <span class="kb-tags-group-label">{app.t("tags.filter.auxiliary")}</span>
+                  </Show>
+                  <For each={auxiliaryTags()}>
+                    {(tag) => (
+                      <button
+                        type="button"
+                        class="kb-tag"
+                        style={{ "--kb-tag": tag.color }}
+                        data-role="auxiliary"
+                        data-active={selectedTagIDs().includes(tag.id) ? "true" : undefined}
+                        aria-pressed={selectedTagIDs().includes(tag.id)}
+                        onClick={() => toggleTag(tag.id)}
+                      >
+                        {tag.name}
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </Show>
+              <Show when={hasActiveFilters()}>
+                <span class="kb-tags-count" data-filter-count="true">
+                  {app.t("tags.filterCount", { shown: filteredTaskCount(), total: activeTasks().length })}
+                </span>
+                <button
+                  type="button"
+                  class="kb-search-clear kb-tags-clear"
+                  data-action="clear-filters"
+                  onClick={clearFilters}
+                >
+                  {app.t("tags.clearFilters")}
                 </button>
               </Show>
             </div>

@@ -555,28 +555,62 @@ export function TaskDialog(props: {
         </Show>
 
         <Field label={app.t("task.field.tags")}>
-          <div class="kb-tag-picker">
-            <For each={tagsOf(boardFor(projectID()), projectID())}>
-              {(tag) => (
-                <button
-                  type="button"
-                  class="kb-tag"
-                  style={{ "--kb-tag": tag.color }}
-                  data-active={tagIDs().includes(tag.id) ? "true" : undefined}
-                  aria-pressed={tagIDs().includes(tag.id)}
-                  onClick={() => toggleTag(tag.id)}
+          {(() => {
+            const allTags = () => tagsOf(boardFor(projectID()), projectID())
+            const primaryTags = () => allTags().filter((tag) => tag.role === "primary")
+            const auxiliaryTags = () => allTags().filter((tag) => tag.role !== "primary")
+            const renderTagButton = (tag: ReturnType<typeof allTags>[number]) => (
+              <button
+                type="button"
+                class="kb-tag"
+                style={{ "--kb-tag": tag.color }}
+                data-role={tag.role === "primary" ? "primary" : "auxiliary"}
+                data-active={tagIDs().includes(tag.id) ? "true" : undefined}
+                aria-pressed={tagIDs().includes(tag.id)}
+                onClick={() => toggleTag(tag.id)}
+              >
+                {tag.name}
+              </button>
+            )
+            return (
+              <div class="kb-tag-picker-groups">
+                <Show
+                  when={primaryTags().length > 0}
+                  fallback={
+                    <div class="kb-tag-picker">
+                      <For each={allTags()}>{renderTagButton}</For>
+                      <Show when={allTags().length === 0}>
+                        <span class="kb-field-hint">{app.t("task.field.tags.empty")}</span>
+                      </Show>
+                      <Button variant="ghost" size="small" icon="tags" onClick={() => props.onOpenTags(projectID())}>
+                        {app.t("tags.manage")}
+                      </Button>
+                    </div>
+                  }
                 >
-                  {tag.name}
-                </button>
-              )}
-            </For>
-            <Show when={tagsOf(boardFor(projectID()), projectID()).length === 0}>
-              <span class="kb-field-hint">{app.t("task.field.tags.empty")}</span>
-            </Show>
-            <Button variant="ghost" size="small" icon="tags" onClick={() => props.onOpenTags(projectID())}>
-              {app.t("tags.manage")}
-            </Button>
-          </div>
+                  <div class="kb-tag-picker-group" data-tag-group="primary">
+                    <span class="kb-tags-group-label">{app.t("tags.role.primaryGroup")}</span>
+                    <div class="kb-tag-picker">
+                      <For each={primaryTags()}>{renderTagButton}</For>
+                    </div>
+                  </div>
+                  <Show when={auxiliaryTags().length > 0}>
+                    <div class="kb-tag-picker-group" data-tag-group="auxiliary">
+                      <span class="kb-tags-group-label">{app.t("tags.role.auxiliaryGroup")}</span>
+                      <div class="kb-tag-picker">
+                        <For each={auxiliaryTags()}>{renderTagButton}</For>
+                      </div>
+                    </div>
+                  </Show>
+                  <div>
+                    <Button variant="ghost" size="small" icon="tags" onClick={() => props.onOpenTags(projectID())}>
+                      {app.t("tags.manage")}
+                    </Button>
+                  </div>
+                </Show>
+              </div>
+            )
+          })()}
         </Field>
 
         <Field
@@ -1225,6 +1259,23 @@ export function TagsDialog(props: { projectID: string; projectName?: string; onC
                   save(updateTag(board(), props.projectID, tag().id, { name: event.currentTarget.value }))
                 }
               />
+              <button
+                type="button"
+                class="kb-tag-role-btn"
+                data-tag-role={tag().role === "primary" ? "primary" : "auxiliary"}
+                title={app.t("tags.role.toggle")}
+                aria-label={`${app.t("tags.role.toggle")}: ${tag().name}`}
+                aria-pressed={tag().role === "primary"}
+                onClick={() =>
+                  save(
+                    updateTag(board(), props.projectID, tag().id, {
+                      role: tag().role === "primary" ? "auxiliary" : "primary",
+                    }),
+                  )
+                }
+              >
+                {app.t(tag().role === "primary" ? "tags.role.primary" : "tags.role.auxiliary")}
+              </button>
               <button
                 type="button"
                 class="kb-tag-vis-btn"

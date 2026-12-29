@@ -11,6 +11,7 @@ import type {
   Prefs,
   RegisteredProject,
   Tag,
+  TagRole,
   Task,
   TaskRunRecord,
   TaskTemplate,
@@ -1542,12 +1543,38 @@ export function restoreDeletedTask(board: Board, task: Task): Board {
   }
 }
 
-export function addTag(board: Board, projectID: string, name: string, color?: string): Board {
+export function normalizeTagRole(value: unknown): TagRole | undefined {
+  return value === "primary" ? "primary" : undefined
+}
+
+export function tagRole(tag: Pick<Tag, "role">): TagRole {
+  return tag.role === "primary" ? "primary" : "auxiliary"
+}
+
+/** Returns tags with primary tags placed before auxiliary tags while preserving relative order. */
+export function sortTagsByRole(tags: readonly Tag[]): Tag[] {
+  const primaries: Tag[] = []
+  const auxiliaries: Tag[] = []
+  for (const tag of tags) {
+    if (tag.role === "primary") primaries.push(tag)
+    else auxiliaries.push(tag)
+  }
+  return [...primaries, ...auxiliaries]
+}
+
+export function addTag(
+  board: Board,
+  projectID: string,
+  name: string,
+  color?: string,
+  role?: TagRole,
+): Board {
   const current = tagsOf(board, projectID)
   const tag: Tag = {
     id: newID("tag"),
     name: name.trim() || "Tag",
     color: safeColor(color, COLORS[current.length % COLORS.length]!),
+    ...(role === "primary" ? { role: "primary" } : {}),
   }
   return writeTags(board, projectID, [...current, tag])
 }
@@ -1619,7 +1646,7 @@ export function updateTag(
   board: Board,
   projectID: string,
   tagID: string,
-  patch: { name?: string; color?: string; clientVisible?: boolean },
+  patch: { name?: string; color?: string; clientVisible?: boolean; role?: TagRole },
 ): Board {
   const current = tagsOf(board, projectID)
   if (!current.some((tag) => tag.id === tagID)) return board
@@ -1630,11 +1657,13 @@ export function updateTag(
       if (tag.id !== tagID) return tag
       const clientVisible =
         patch.clientVisible === undefined ? tag.clientVisible : patch.clientVisible === false ? false : undefined
-      const { clientVisible: _oldVis, ...rest } = tag
+      const role = patch.role === undefined ? tag.role : normalizeTagRole(patch.role)
+      const { clientVisible: _oldVis, role: _oldRole, ...rest } = tag
       return {
         ...rest,
         name: patch.name?.trim() || tag.name,
         color: patch.color ? safeColor(patch.color, tag.color) : tag.color,
+        ...(role === "primary" ? { role: "primary" } : {}),
         ...(clientVisible === false ? { clientVisible: false } : {}),
       }
     }),
@@ -1769,6 +1798,7 @@ function normalizeTagList(input: unknown): Tag[] {
       id: raw.id,
       name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : "Tag",
       color: safeColor(raw.color, COLORS[tags.length % COLORS.length]!),
+      ...(raw.role === "primary" ? { role: "primary" } : {}),
       ...(raw.clientVisible === false ? { clientVisible: false } : {}),
     })
   }

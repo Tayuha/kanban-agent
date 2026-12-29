@@ -195,7 +195,9 @@ export function buildClientSummary(
       const tags = taskTags(board, task)
       const clientVisibleTags = tags.filter((tag) => tag.clientVisible !== false)
       const countedTags =
-        uniquePrimaryTag && clientVisibleTags.length > 0 ? [clientVisibleTags[0]!] : clientVisibleTags
+        uniquePrimaryTag && clientVisibleTags.length > 0
+          ? [clientVisibleTags.find((tag) => tag.role === "primary") ?? clientVisibleTags[0]!]
+          : clientVisibleTags
       const dueState = dueDateState(task.dueDate, now)
       const blockedByCount = blockingTasks(board, task).length
 

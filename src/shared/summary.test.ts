@@ -428,4 +428,40 @@ describe("client summary", () => {
     expect(uniqueReport.hasTagOverlap).toBe(false)
     expect(uniqueReport.disciplineTotalTasksSum).toBe(uniqueReport.totalTasks)
   })
+
+  it("prioritizes first client-visible primary tag when uniquePrimaryTag is true", () => {
+    let { board, tagIds } = makeArchitectureBoard()
+    // t1 has [arq, est] — mark est as primary so t1 counts under Estrutural instead of Arquitetura
+    board = updateTag(board, PROJECT_ID, tagIds.est, { role: "primary" })
+
+    const report = buildClientSummary(board, PROJECT_ID, {
+      projectName: PROJECT_NAME,
+      mode: "simple",
+      locale: "en",
+      uniquePrimaryTag: true,
+      now: FIXED_NOW,
+    })
+    expect(report.hasTagOverlap).toBe(false)
+    expect(report.disciplineTotalTasksSum).toBe(report.totalTasks)
+
+    const est = report.disciplines.find((d) => d.tagID === tagIds.est)!
+    const arq = report.disciplines.find((d) => d.tagID === tagIds.arq)!
+    // t1 (arq+est -> est) + t2 (est) = 2 under est; only t4 remains under arq
+    expect(est.totalTasks).toBe(2)
+    expect(arq.totalTasks).toBe(1)
+
+    // If the primary tag is hidden from client summary, falls back to the first client-visible tag (arq)
+    board = updateTag(board, PROJECT_ID, tagIds.est, { clientVisible: false })
+    const fallbackReport = buildClientSummary(board, PROJECT_ID, {
+      projectName: PROJECT_NAME,
+      mode: "simple",
+      locale: "en",
+      uniquePrimaryTag: true,
+      now: FIXED_NOW,
+    })
+    const arqAfterHide = fallbackReport.disciplines.find((d) => d.tagID === tagIds.arq)!
+    // t1 falls back to arq, plus t4 = 2 under arq
+    expect(arqAfterHide.totalTasks).toBe(2)
+    expect(fallbackReport.disciplines.some((d) => d.tagID === tagIds.est)).toBe(false)
+  })
 })
