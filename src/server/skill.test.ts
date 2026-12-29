@@ -45,6 +45,7 @@ describe("renderKanbanSkill", () => {
       "create_task",
       "update_task",
       "move_task",
+      "reject_task",
       "archive_task",
       "report_task_status",
     ]) {

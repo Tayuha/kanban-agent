@@ -16,6 +16,7 @@ import {
   mergeChecklistItems,
   moveCategory,
   normalizeTaskLinks,
+  rejectTaskForFixes,
   stageChecklistTemplate,
   tagsOf,
   toggleAutomation,
@@ -1356,6 +1357,129 @@ export function ColumnsDialog(props: { projectID: string; projectName?: string; 
           </div>
         </div>
       </div>
+    </Dialog>
+  )
+}
+
+export function RejectTaskDialog(props: { task: Task; onClose(): void }) {
+  const app = useApp()
+  const columns = () => categories(app.board(props.task.projectID), props.task.projectID)
+  const [feedback, setFeedback] = createSignal("")
+  const [checklist, setChecklist] = createSignal("")
+  const [targetCategoryID, setTargetCategoryID] = createSignal(columns()[0]?.id ?? "")
+  const [error, setError] = createSignal<string | undefined>()
+  const [busy, setBusy] = createSignal(false)
+
+  createEffect(
+    on(columns, (list) => {
+      if (list.length > 0 && !list.some((category) => category.id === targetCategoryID())) {
+        setTargetCategoryID(list[0]!.id)
+      }
+    }),
+  )
+
+  const submit = async () => {
+    if (busy()) return
+    setError(undefined)
+    const text = feedback().trim()
+    if (!text) {
+      setError(app.t("qa.reject.feedbackRequired"))
+      return
+    }
+    const list = columns()
+    const target = list.find((category) => category.id === targetCategoryID()) ?? list[0]
+    if (!target) return
+    const checklistItems = checklist()
+      .split(/\r?\n/)
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0)
+    setBusy(true)
+    try {
+      const current = app.board(props.task.projectID)
+      const next = rejectTaskForFixes(current, props.task.id, {
+        feedback: text,
+        checklistItems,
+        targetCategoryID: target.id,
+      })
+      if (next === current) {
+        setError(app.t("qa.reject.feedbackRequired"))
+        return
+      }
+      const ok = await app.saveBoard(props.task.projectID, next)
+      if (!ok) return
+      app.toast("success", app.t("qa.reject.success", { stage: target.name }))
+      props.onClose()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog
+      title={app.t("qa.reject.title")}
+      description={app.t("qa.reject.description")}
+      onClose={props.onClose}
+      footer={
+        <>
+          <Button variant="neutral" onClick={props.onClose}>
+            {app.t("action.cancel")}
+          </Button>
+          <Button
+            variant="danger"
+            data-action="confirm-reject-task"
+            busy={busy()}
+            onClick={() => void submit()}
+          >
+            {app.t("qa.reject.confirm")}
+          </Button>
+        </>
+      }
+    >
+      <form
+        class="kb-form"
+        onSubmit={(event) => {
+          event.preventDefault()
+          void submit()
+        }}
+      >
+        <Field label={app.t("qa.reject.feedback")}>
+          <textarea
+            class="kb-textarea"
+            data-field="reject-feedback"
+            aria-label={app.t("qa.reject.feedback")}
+            placeholder={app.t("qa.reject.feedback.placeholder")}
+            value={feedback()}
+            onInput={(event) => {
+              setFeedback(event.currentTarget.value)
+              setError(undefined)
+            }}
+          />
+        </Field>
+        <Field label={app.t("qa.reject.checklist")} hint={app.t("qa.reject.checklist.hint")}>
+          <textarea
+            class="kb-textarea"
+            data-field="reject-checklist"
+            aria-label={app.t("qa.reject.checklist")}
+            placeholder={app.t("qa.reject.checklist.placeholder")}
+            value={checklist()}
+            onInput={(event) => setChecklist(event.currentTarget.value)}
+          />
+        </Field>
+        <Field label={app.t("qa.reject.destination")} hint={app.t("qa.reject.destination.hint")}>
+          <Select
+            label={app.t("qa.reject.destination")}
+            data-field="reject-destination"
+            options={columns().map((category) => ({ value: category.id, label: category.name }))}
+            value={targetCategoryID()}
+            onChange={setTargetCategoryID}
+          />
+        </Field>
+        <Show when={error()}>
+          <div class="kb-error" role="alert">
+            {error()}
+          </div>
+        </Show>
+      </form>
     </Dialog>
   )
 }

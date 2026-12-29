@@ -44,6 +44,7 @@ kanban-agent open [--project <dir>] [--mode simple|full] [--preset engineering]
 - `create_task` — create a card (optionally with `makeWorktree: true` and `worktreeMode: "branch" | "detached"`).
 - `update_task` — update title, notes, prompt, harness, link, column, tags, or `manualTodos`.
 - `move_task` — move a card to another column/index.
+- `reject_task` — reject a QA card and return it for fixes (`feedback`, optional `checklistItems`, `targetCategoryId`); sets `approvalStatus` to `changes_requested`, appends a `[QA Changes Requested]` block to notes and prompt, adds pending `manualTodos`, and moves it back to the chosen column (default first/backlog).
 - `archive_task` — archive (`archived: true`) or restore (`archived: false`) a card.
 - `report_task_status` — report live status (`running` / `idle` / `none`), cost, todos, and subagents.
 - `set_brand_profile` — configure or clear report branding (name, subtitle, logo, colors, client, footer) from any MCP harness.
@@ -88,6 +89,8 @@ Follow this default harness-agnostic contract whenever working on a Kanban Agent
 3. **Execute isolated:** work in the card's git worktree (`makeWorktree: true` whenever 2+ agents run simultaneously) and run verification gates.
 4. **Deliver to QA:** mark `manualTodos` completed via `update_task`, commit on the card branch, call `move_task` → `qa`, and call `report_task_status(status: "idle")`.
 5. **Release lock:** call `release_task_claim`.
+
+If QA requests fixes on a card, call `reject_task` (or use the UI's **Reject / Return for fixes** action) to record the feedback, append a pending fix checklist, set `approvalStatus` to `changes_requested`, and return the card to backlog or another chosen column.
 
 *Concurrency tip:* chain cards that edit overlapping hot files (e.g. `types.ts`, `i18n.ts`, `style.css`) using `blockedBy` so parallel agents never collide.
 

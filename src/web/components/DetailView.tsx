@@ -20,6 +20,7 @@ import { api } from "../api-client.ts"
 import { useApp } from "../context.tsx"
 import { Button, IconButton, Loader } from "../ui/primitives.tsx"
 import { Progress, StatusDot } from "./common.tsx"
+import { RejectTaskDialog } from "./Dialogs.tsx"
 
 type DetailViewProps = {
   task: Task | undefined
@@ -38,6 +39,7 @@ export function DetailView(props: DetailViewProps) {
   const [newTodo, setNewTodo] = createSignal("")
   const [autoScroll, setAutoScroll] = createSignal(true)
   const [stopping, setStopping] = createSignal(false)
+  const [rejectOpen, setRejectOpen] = createSignal(false)
   let request = 0
   let logViewerEl: HTMLDivElement | undefined
 
@@ -83,6 +85,15 @@ export function DetailView(props: DetailViewProps) {
   const profiles = () => app.prefs().executionProfiles ?? []
   const modelLabel = () => live()?.model ?? props.task?.model
   const board = () => app.board(props.task?.projectID)
+  const boardColumns = () => (props.task ? categories(board(), props.task.projectID) : [])
+  const qaStage = () => {
+    const cols = boardColumns()
+    return cols.find((category) => category.id === "qa") ?? cols.find((category) => /\bqa\b|quality|review|revis/i.test(category.name))
+  }
+  const inQaStage = () => {
+    const stage = qaStage()
+    return Boolean(props.task && stage && props.task.categoryID === stage.id)
+  }
   const tags = () => (props.task ? taskTags(board(), props.task) : [])
   const blockers = () => (props.task ? blockingTasks(board(), props.task) : [])
   const blocks = () => (props.task ? dependentTasks(board(), props.task) : [])
@@ -403,8 +414,9 @@ export function DetailView(props: DetailViewProps) {
       }
     >
       {(task) => (
-        <div class={props.drawer ? "kb-detail kb-detail-drawer-inner" : "kb-detail"}>
-          <div class="kb-detail-head">
+        <>
+          <div class={props.drawer ? "kb-detail kb-detail-drawer-inner" : "kb-detail"}>
+            <div class="kb-detail-head">
             <IconButton
               icon={props.drawer ? "close" : "arrow-left"}
               label={props.drawer ? app.t("action.close") : app.t("action.back")}
@@ -484,6 +496,28 @@ export function DetailView(props: DetailViewProps) {
               {app.t("action.delete")}
             </Button>
           </div>
+
+          <Show when={inQaStage()}>
+            <div class="kb-section kb-qa-review" data-detail="qa-review">
+              <div class="kb-section-head">
+                <span class="kb-section-title">{app.t("qa.reject.section")}</span>
+                <Show when={qaStage()}>
+                  {(stage) => <span class="kb-section-detail">{stage().name}</span>}
+                </Show>
+              </div>
+              <div class="kb-qa-actions">
+                <Button
+                  variant="danger"
+                  size="small"
+                  icon="undo"
+                  data-action="qa-reject"
+                  onClick={() => setRejectOpen(true)}
+                >
+                  {app.t("qa.reject.button")}
+                </Button>
+              </div>
+            </div>
+          </Show>
 
           <Show when={isSimple()}>{renderChecklistSection(task())}</Show>
 
@@ -988,7 +1022,11 @@ export function DetailView(props: DetailViewProps) {
           </Show>
 
           {renderActivitySection(task())}
-        </div>
+          </div>
+          <Show when={rejectOpen()}>
+            <RejectTaskDialog task={task()} onClose={() => setRejectOpen(false)} />
+          </Show>
+        </>
       )}
     </Show>
   )

@@ -653,6 +653,7 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--kb-tag) 22%, transpa
 .kb-detail-head { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
 .kb-detail-title { flex: 1 1 auto; min-width: 0; font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
 .kb-detail-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+.kb-qa-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .kb-grid { display: grid; grid-template-columns: minmax(112px, 0.72fr) minmax(0, 1.28fr); gap: 5px 10px; margin: 0; font-size: 12.5px; }
 .kb-grid dt { color: var(--kb-muted); }
 .kb-grid dd { margin: 0; min-width: 0; overflow-wrap: anywhere; display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }

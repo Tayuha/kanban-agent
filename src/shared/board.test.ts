@@ -64,6 +64,7 @@ import {
   presetCategories,
   presetTags,
   projectTaskCounts,
+  rejectTaskForFixes,
   restoreTask,
   restoreDeletedTask,
   sameBoard,
@@ -1808,6 +1809,96 @@ describe("v1.9 multi-links per card", () => {
       ],
     })
     expect(normalized.tasks[0]!.links).toEqual([{ label: "Good", url: "https://example.org/a" }])
+  })
+})
+
+describe("rejectTaskForFixes", () => {
+  it("sets changes_requested, moves to the first column by default, appends notes/prompt blocks, adds pending todos, and records activity", () => {
+    let board = addCategory(defaultBoard(), PROJECT, "QA")
+    const qa = categories(board, PROJECT).find((category) => category.name === "QA")!
+    board = createTask(
+      board,
+      input({
+        id: "t_reject",
+        title: "QA card",
+        categoryID: qa.id,
+        notes: "Existing notes",
+        prompt: "Existing prompt",
+        manualTodos: [{ content: "Keep me", status: "completed", completed: true }],
+        approvalStatus: "approved",
+      }),
+    )
+    const before = board
+    const rejected = rejectTaskForFixes(
+      board,
+      "t_reject",
+      {
+        feedback: "  Fix the header layout  ",
+        checklistItems: ["  Align title  ", "", "   ", "Add regression test"],
+      },
+      5000,
+    )
+    const task = rejected.tasks.find((item) => item.id === "t_reject")!
+    expect(task.categoryID).toBe("todo")
+    expect(task.approvalStatus).toBe("changes_requested")
+    expect(task.updatedAt).toBe(5000)
+    expect(task.stageEnteredAt).toBe(5000)
+
+    expect(task.notes).toContain("Existing notes")
+    expect(task.notes).toContain("[QA Changes Requested]")
+    expect(task.notes).toContain("Fix the header layout")
+    expect(task.notes).toContain("- [ ] Align title")
+    expect(task.notes).toContain("- [ ] Add regression test")
+    expect(task.prompt).toContain("Existing prompt")
+    expect(task.prompt).toContain("[QA Changes Requested]")
+    expect(task.prompt).toContain("- [ ] Add regression test")
+
+    expect(task.manualTodos).toEqual([
+      { content: "Keep me", status: "completed", completed: true },
+      { content: "Align title", status: "pending", completed: false },
+      { content: "Add regression test", status: "pending", completed: false },
+    ])
+
+    expect(task.activity?.map((event) => event.type)).toEqual(["created", "moved", "approval"])
+    expect(task.activity?.at(-1)).toMatchObject({
+      type: "approval",
+      at: 5000,
+      from: "approved",
+      to: "changes_requested",
+      detail: "Fix the header layout",
+    })
+
+    // Pure: the original board is untouched.
+    expect(before.tasks.find((item) => item.id === "t_reject")!.categoryID).toBe(qa.id)
+    expect(before.tasks.find((item) => item.id === "t_reject")!.approvalStatus).toBe("approved")
+    expect(before.tasks.find((item) => item.id === "t_reject")!.notes).toBe("Existing notes")
+  })
+
+  it("moves to a valid target column and falls back to the first column for an unknown target", () => {
+    const base = createTask(
+      defaultBoard(),
+      input({ id: "t_target", categoryID: "done", notes: "", prompt: undefined }),
+    )
+    const custom = rejectTaskForFixes(base, "t_target", {
+      feedback: "Please revise",
+      targetCategoryID: "in-progress",
+    })
+    expect(custom.tasks[0]!.categoryID).toBe("in-progress")
+
+    const fallback = rejectTaskForFixes(base, "t_target", {
+      feedback: "Please revise",
+      targetCategoryID: "missing-column",
+    })
+    expect(fallback.tasks[0]!.categoryID).toBe("todo")
+    expect(fallback.tasks[0]!.notes).toMatch(/^\[QA Changes Requested\]/)
+    expect(fallback.tasks[0]!.prompt).toMatch(/^\[QA Changes Requested\]/)
+    expect(fallback.tasks[0]!.manualTodos).toBeUndefined()
+  })
+
+  it("returns the same board for unknown tasks or blank feedback", () => {
+    const board = createTask(defaultBoard(), input({ id: "t_blank" }))
+    expect(rejectTaskForFixes(board, "missing", { feedback: "Fix" })).toBe(board)
+    expect(rejectTaskForFixes(board, "t_blank", { feedback: "   " })).toBe(board)
   })
 })
 
