@@ -2,6 +2,7 @@
 import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
 import { join, resolve } from "node:path"
+import { emitKeypressEvents, type Key } from "node:readline"
 import { runMcpStdio, KanbanMcpHandler } from "../mcp/server.ts"
 import {
   defaultBoard,
@@ -25,9 +26,11 @@ import { buildClientSummary, renderClientSummaryMarkdown } from "../shared/summa
 import { BOARD_FILE, readBoardFile, scopeProjectBoard, writeBoardFile } from "./board-file.ts"
 import { isGitRepo } from "./git.ts"
 import {
+  detectHarnesses,
   resolveDefaultCliPath,
   runDoctor,
   setupHarnesses,
+  type HarnessDetection,
   type HarnessSetupResult,
 } from "./harness-setup.ts"
 import { startKanbanServer } from "./http.ts"
@@ -547,6 +550,115 @@ function formatSetupResult(result: HarnessSetupResult): string {
   return lines.join("\n") + "\n"
 }
 
+function promptSelectHarnesses(detections: HarnessDetection[]): Promise<HarnessId[] | null> {
+  const detected = detections.filter((item) => item.detected)
+  const notDetected = detections.filter((item) => !item.detected)
+  if (detected.length === 0) return Promise.resolve([])
+
+  const selected = new Set<HarnessId>(
+    detected
+      .filter((item) => item.status === "not_installed" || item.status === "outdated")
+      .map((item) => item.id),
+  )
+  let cursor = 0
+  let renderedLines = 0
+
+  const render = () => {
+    if (renderedLines > 0) {
+      process.stdout.write(`\x1b[${renderedLines}A\x1b[J`)
+    }
+    const lines: string[] = [
+      "kanban-agent setup — selecione os harnesses para instalar:",
+      "  (↑/↓ mover · Espaço selecionar · A todos/nenhum · Enter confirmar · Esc/Q cancelar)",
+      "",
+    ]
+    for (let i = 0; i < detected.length; i += 1) {
+      const item = detected[i]!
+      const pointer = i === cursor ? ">" : " "
+      const check = selected.has(item.id) ? "[x]" : "[ ]"
+      const badge =
+        item.status === "installed"
+          ? "já instalado"
+          : item.status === "outdated"
+            ? "desatualizado"
+            : "não instalado"
+      lines.push(`${pointer} ${check} ${item.name} (${item.id}) — [${badge}]`)
+    }
+    if (notDetected.length > 0) {
+      lines.push("")
+      lines.push(`  Não detectados: ${notDetected.map((h) => h.name).join(", ")}`)
+    }
+    const output = lines.join("\n") + "\n"
+    renderedLines = lines.length
+    process.stdout.write(output)
+  }
+
+  return new Promise<HarnessId[] | null>((resolvePromise) => {
+    const stdin = process.stdin
+    emitKeypressEvents(stdin)
+    const wasRaw = Boolean(stdin.isRaw)
+    stdin.setRawMode(true)
+    stdin.resume()
+
+    const cleanup = () => {
+      stdin.off("keypress", onKeypress)
+      stdin.setRawMode(wasRaw)
+      stdin.pause()
+    }
+
+    const onKeypress = (_str: string, key: Key) => {
+      if (!key) return
+      if (key.ctrl && key.name === "c") {
+        cleanup()
+        process.stdout.write("\n")
+        resolvePromise(null)
+        return
+      }
+      if (key.name === "escape" || key.name === "q") {
+        cleanup()
+        process.stdout.write("\n")
+        resolvePromise(null)
+        return
+      }
+      if (key.name === "up" || key.name === "k") {
+        cursor = (cursor - 1 + detected.length) % detected.length
+        render()
+        return
+      }
+      if (key.name === "down" || key.name === "j") {
+        cursor = (cursor + 1) % detected.length
+        render()
+        return
+      }
+      if (key.name === "space") {
+        const current = detected[cursor]
+        if (current) {
+          if (selected.has(current.id)) selected.delete(current.id)
+          else selected.add(current.id)
+          render()
+        }
+        return
+      }
+      if (key.name === "a") {
+        if (selected.size === detected.length) selected.clear()
+        else {
+          for (const item of detected) selected.add(item.id)
+        }
+        render()
+        return
+      }
+      if (key.name === "return" || key.name === "enter") {
+        cleanup()
+        process.stdout.write("\n")
+        resolvePromise(detected.filter((item) => selected.has(item.id)).map((item) => item.id))
+      }
+    }
+
+    stdin.on("keypress", onKeypress)
+    render()
+  })
+}
+
 async function cmdSetup(flags: Map<string, string | true>): Promise<void> {
   const harnessRaw = flagString(flags, "harness")
   let harnesses: HarnessId[] | undefined
@@ -570,11 +682,44 @@ async function cmdSetup(flags: Map<string, string | true>): Promise<void> {
     harnesses = validated
   }
 
+  let force = flags.has("force")
+  const isInteractive =
+    !flags.has("all") &&
+    harnesses === undefined &&
+    !flags.has("dry-run") &&
+    !flags.has("json") &&
+    Boolean(process.stdin.isTTY && process.stdout.isTTY)
+
+  if (isInteractive) {
+    const detections = await detectHarnesses()
+    const detected = detections.filter((item) => item.detected)
+    if (detected.length === 0) {
+      process.stdout.write("Nenhum harness detectado nesta máquina.\n")
+      return
+    }
+    const chosen = await promptSelectHarnesses(detections)
+    if (chosen === null) {
+      process.stdout.write("Instalação cancelada.\n")
+      return
+    }
+    if (chosen.length === 0) {
+      process.stdout.write("Nenhum harness selecionado.\n")
+      return
+    }
+    harnesses = chosen
+    // If the user explicitly checked an already-installed harness, allow updating it cleanly.
+    if (
+      chosen.some((id) => detections.find((d) => d.id === id)?.status === "installed")
+    ) {
+      force = true
+    }
+  }
+
   const result = await setupHarnesses({
     all: flags.has("all"),
     harnesses,
     dryRun: flags.has("dry-run"),
-    force: flags.has("force"),
+    force,
     usePath: flags.has("use-path"),
     withSkill: flags.has("with-skill"),
   })
