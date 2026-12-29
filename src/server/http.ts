@@ -930,12 +930,18 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
       if (method === "GET" && sub === "/vcs/changes") {
         const taskId = url.searchParams.get("taskId")
         let targetDir = project.root
+        let branch: string | undefined
+        let baseBranch: string | undefined
         if (taskId) {
           const loaded = await loadProjectBoard(project)
           const task = loaded.board.tasks.find((item) => item.id === taskId)
-          if (task) targetDir = task.directory ?? task.worktreePath ?? project.root
+          if (task) {
+            targetDir = task.directory ?? task.worktreePath ?? project.root
+            branch = task.branch || undefined
+            baseBranch = task.baseBranch || undefined
+          }
         }
-        const summary = await getVcsChanges(targetDir)
+        const summary = await getVcsChanges(targetDir, { branch, baseBranch })
         if (!summary) {
           sendJson(res, 200, { summary: null })
           return

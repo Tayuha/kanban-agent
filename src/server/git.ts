@@ -357,7 +357,44 @@ function parseNumstatZ(output: string): Map<string, { additions: number; deletio
   return map
 }
 
-export async function getVcsChanges(directory: string): Promise<VcsSummary | undefined> {
+function parseNameStatusZ(stdout: string): Map<string, VcsFile["status"]> {
+  const map = new Map<string, VcsFile["status"]>()
+  const tokens = stdout.split("\0")
+  for (let i = 0; i < tokens.length; i += 1) {
+    const code = tokens[i]
+    if (!code) continue
+    const letter = code[0]
+    let filePath = ""
+    if ((letter === "R" || letter === "C") && i + 2 < tokens.length) {
+      filePath = tokens[i + 2] ?? ""
+      i += 2
+    } else if (i + 1 < tokens.length) {
+      filePath = tokens[i + 1] ?? ""
+      i += 1
+    }
+    if (!filePath) continue
+    let status: VcsFile["status"] = "modified"
+    if (letter === "A") status = "added"
+    else if (letter === "D") status = "deleted"
+    map.set(filePath, status)
+  }
+  return map
+}
+
+async function refExists(directory: string, ref: string): Promise<boolean> {
+  if (!ref || ref.startsWith("-") || /\s/.test(ref)) return false
+  try {
+    await runGit(directory, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function getVcsChanges(
+  directory: string,
+  options?: { branch?: string; baseBranch?: string },
+): Promise<VcsSummary | undefined> {
   if (!directory || !(await isGitRepo(directory))) return undefined
   try {
     const [statusRes, unstagedRes, stagedRes, branchRes, baseRes] = await Promise.all([
@@ -371,48 +408,83 @@ export async function getVcsChanges(directory: string): Promise<VcsSummary | und
       })),
     ])
 
-    const stats = new Map<string, { additions: number; deletions: number }>()
-    for (const source of [parseNumstatZ(unstagedRes.stdout), parseNumstatZ(stagedRes.stdout)]) {
-      for (const [file, delta] of source) {
-        const prev = stats.get(file) ?? { additions: 0, deletions: 0 }
-        stats.set(file, {
-          additions: prev.additions + delta.additions,
-          deletions: prev.deletions + delta.deletions,
+    const currentBranch = branchRes.stdout.trim() || undefined
+    const rawBase = baseRes.stdout.trim()
+    const detectedBase = rawBase.startsWith("origin/") ? rawBase.slice("origin/".length) : rawBase || undefined
+    const requestedBranch = options?.branch?.trim() || undefined
+    const effectiveBase = options?.baseBranch?.trim() || detectedBase || "main"
+
+    const hasRequestedBranch =
+      requestedBranch && requestedBranch !== effectiveBase
+        ? (await refExists(directory, requestedBranch)) && (await refExists(directory, effectiveBase))
+        : false
+
+    // Include working-tree changes only when viewing the same branch (or when no specific branch was requested).
+    const includeWorkingTree = !requestedBranch || !hasRequestedBranch || currentBranch === requestedBranch
+
+    const filesByPath = new Map<string, VcsFile>()
+
+    if (hasRequestedBranch && requestedBranch) {
+      const range = `${effectiveBase}...${requestedBranch}`
+      const [committedStatsRes, committedStatusRes] = await Promise.all([
+        runGit(directory, ["diff", "--numstat", "-z", range, "--"]).catch(() => ({ stdout: "", stderr: "" })),
+        runGit(directory, ["diff", "--name-status", "-z", range, "--"]).catch(() => ({ stdout: "", stderr: "" })),
+      ])
+      const committedStats = parseNumstatZ(committedStatsRes.stdout)
+      const committedStatuses = parseNameStatusZ(committedStatusRes.stdout)
+      const allPaths = new Set([...committedStatuses.keys(), ...committedStats.keys()])
+      for (const filePath of allPaths) {
+        const delta = committedStats.get(filePath) ?? { additions: 0, deletions: 0 }
+        filesByPath.set(filePath, {
+          file: filePath,
+          status: committedStatuses.get(filePath) ?? "modified",
+          additions: delta.additions,
+          deletions: delta.deletions,
         })
       }
     }
 
-    const files: VcsFile[] = []
-    const seen = new Set<string>()
-    const tokens = statusRes.stdout.split("\0")
-    for (let i = 0; i < tokens.length; i += 1) {
-      const entry = tokens[i]
-      if (!entry || entry.length < 4) continue
-      const xy = entry.slice(0, 2)
-      const filePath = entry.slice(3)
-      if ((xy[0] === "R" || xy[0] === "C") && i + 1 < tokens.length) {
-        i += 1
+    if (includeWorkingTree) {
+      const stats = new Map<string, { additions: number; deletions: number }>()
+      for (const source of [parseNumstatZ(unstagedRes.stdout), parseNumstatZ(stagedRes.stdout)]) {
+        for (const [file, delta] of source) {
+          const prev = stats.get(file) ?? { additions: 0, deletions: 0 }
+          stats.set(file, {
+            additions: prev.additions + delta.additions,
+            deletions: prev.deletions + delta.deletions,
+          })
+        }
       }
-      if (!filePath || seen.has(filePath)) continue
-      seen.add(filePath)
-      let status: VcsFile["status"] = "modified"
-      if (xy === "??") status = "untracked"
-      else if (xy.includes("A")) status = "added"
-      else if (xy.includes("D")) status = "deleted"
-      const delta = stats.get(filePath) ?? { additions: 0, deletions: 0 }
-      files.push({
-        file: filePath,
-        status,
-        additions: delta.additions,
-        deletions: delta.deletions,
-      })
+
+      const tokens = statusRes.stdout.split("\0")
+      for (let i = 0; i < tokens.length; i += 1) {
+        const entry = tokens[i]
+        if (!entry || entry.length < 4) continue
+        const xy = entry.slice(0, 2)
+        const filePath = entry.slice(3)
+        if ((xy[0] === "R" || xy[0] === "C") && i + 1 < tokens.length) {
+          i += 1
+        }
+        if (!filePath) continue
+        let status: VcsFile["status"] = "modified"
+        if (xy === "??") status = "untracked"
+        else if (xy.includes("A")) status = "added"
+        else if (xy.includes("D")) status = "deleted"
+        const delta = stats.get(filePath) ?? { additions: 0, deletions: 0 }
+        const existing = filesByPath.get(filePath)
+        filesByPath.set(filePath, {
+          file: filePath,
+          status: existing ? existing.status : status,
+          additions: (existing?.additions ?? 0) + delta.additions,
+          deletions: (existing?.deletions ?? 0) + delta.deletions,
+        })
+      }
     }
 
-    const rawBase = baseRes.stdout.trim()
-    const base = rawBase.startsWith("origin/") ? rawBase.slice("origin/".length) : rawBase || undefined
+    const files = [...filesByPath.values()]
     return {
-      branch: branchRes.stdout.trim() || undefined,
-      base,
+      branch: hasRequestedBranch ? requestedBranch : currentBranch,
+      base: effectiveBase || detectedBase,
       files,
       additions: files.reduce((sum, file) => sum + file.additions, 0),
       deletions: files.reduce((sum, file) => sum + file.deletions, 0),
