@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal, onCleanup } from "solid-js"
+import { For, Show, createEffect, createSignal, on, onCleanup } from "solid-js"
 import { applyAutomations } from "../../shared/automations.ts"
 import {
   COLORS,
@@ -10,14 +10,20 @@ import {
   moveCategory,
   moveTask,
   sortTagsByRole,
+  tagsOf,
   taskTags,
   tasksFor,
   updateCategory,
 } from "../../shared/board.ts"
 import { baseName, daysInStage, formatCost } from "../../shared/format.ts"
-import { statusLabelKey, visibleTasks } from "../../shared/select.ts"
+import {
+  hasQuickFilters,
+  statusLabelKey,
+  visibleTasks,
+  type TaskFilterOptions,
+} from "../../shared/select.ts"
 import { normalizeTodos } from "../../shared/todo.ts"
-import type { Board, LiveTask, Task, TaskStatus, TodoSummary } from "../../shared/types.ts"
+import type { Board, BoardGroupBy, LiveTask, Task, TaskStatus, TodoSummary } from "../../shared/types.ts"
 import type { DispatchMode, HarnessInfo } from "../api-client.ts"
 import { useApp } from "../context.tsx"
 import { Icon } from "../ui/icons.tsx"
@@ -29,11 +35,25 @@ type BoardViewProps = {
   query: string
   selectedID: string | undefined
   tagIDs: readonly string[]
+  quickFilters?: TaskFilterOptions
+  groupBy?: BoardGroupBy
+  selectedIDs?: readonly string[]
+  onToggleSelectBulk?(taskID: string): void
   onToggleTag(tagID: string, options?: { multi?: boolean }): void
   onSelect(taskID: string | undefined): void
   onNewTask(categoryID: string): void
   onEdit(task: Task): void
   onOpenDetail(task: Task): void
+}
+
+const NO_LANE_ID = "__none__"
+
+type Swimlane = {
+  id: string
+  label: string
+  color?: string
+  tasksByCategory: Record<string, Task[]>
+  total: number
 }
 
 export function BoardView(props: BoardViewProps) {
@@ -44,6 +64,22 @@ export function BoardView(props: BoardViewProps) {
   const isSimple = () => app.kanbanMode(props.projectID) === "simple"
   const [dragging, setDragging] = createSignal<string | undefined>()
   const [over, setOver] = createSignal<string | undefined>()
+  const [collapsedLanes, setCollapsedLanes] = createSignal<Record<string, boolean>>({})
+
+  const groupBy = (): BoardGroupBy => props.groupBy ?? prefs().groupBy ?? "none"
+  const bulkMode = () => (props.selectedIDs?.length ?? 0) > 0
+  const isBulkSelected = (taskID: string) => Boolean(props.selectedIDs?.includes(taskID))
+
+  createEffect(
+    on(
+      () => `${props.projectID}|${groupBy()}`,
+      () => setCollapsedLanes({}),
+    ),
+  )
+
+  const toggleLane = (laneID: string) => {
+    setCollapsedLanes((prev) => ({ ...prev, [laneID]: !prev[laneID] }))
+  }
 
   type ContextMenuState = {
     task: Task
@@ -213,19 +249,88 @@ export function BoardView(props: BoardViewProps) {
   const colorOf = (task: Task): string =>
     columns().find((category) => category.id === task.categoryID)?.color ?? COLORS[0]!
 
-  const hasMatches = () =>
-    columns().some(
-      (category) =>
-        visibleTasks(board(), props.projectID, category.id, props.query, props.tagIDs).length > 0,
+  const visibleFor = (categoryID: string): Task[] =>
+    visibleTasks(
+      board(),
+      props.projectID,
+      categoryID,
+      props.query,
+      props.tagIDs,
+      undefined,
+      props.quickFilters,
     )
+
+  const hasMatches = () => columns().some((category) => visibleFor(category.id).length > 0)
+
+  const swimlanes = (): Swimlane[] => {
+    const mode = groupBy()
+    if (mode === "none") return []
+    const cols = columns()
+    const buckets = new Map<string, Swimlane>()
+    const ensureLane = (id: string, label: string, color?: string): Swimlane => {
+      let lane = buckets.get(id)
+      if (!lane) {
+        lane = { id, label, color, tasksByCategory: {}, total: 0 }
+        buckets.set(id, lane)
+      }
+      return lane
+    }
+
+    if (mode === "primaryTag") {
+      const primaries = tagsOf(board(), props.projectID).filter((tag) => tag.role === "primary")
+      const primaryByID = new Map(primaries.map((tag) => [tag.id, tag]))
+      const primaryOrder = new Map(primaries.map((tag, index) => [tag.id, index]))
+
+      for (const category of cols) {
+        for (const task of visibleFor(category.id)) {
+          const matchedPrimary = (task.tagIDs ?? [])
+            .map((id) => primaryByID.get(id))
+            .filter((tag): tag is NonNullable<typeof tag> => Boolean(tag))
+            .sort((a, b) => (primaryOrder.get(a.id) ?? 0) - (primaryOrder.get(b.id) ?? 0))[0]
+          const lane = matchedPrimary
+            ? ensureLane(matchedPrimary.id, matchedPrimary.name, matchedPrimary.color)
+            : ensureLane(NO_LANE_ID, app.t("swimlanes.noPrimaryTag"))
+          ;(lane.tasksByCategory[category.id] ??= []).push(task)
+          lane.total += 1
+        }
+      }
+
+      return [...buckets.values()].sort((a, b) => {
+        if (a.id === NO_LANE_ID) return 1
+        if (b.id === NO_LANE_ID) return -1
+        return (primaryOrder.get(a.id) ?? 0) - (primaryOrder.get(b.id) ?? 0)
+      })
+    }
+
+    for (const category of cols) {
+      for (const task of visibleFor(category.id)) {
+        const assignee = task.assignee?.trim() ?? ""
+        const lane = assignee
+          ? ensureLane(assignee.toLowerCase(), assignee)
+          : ensureLane(NO_LANE_ID, app.t("swimlanes.unassigned"))
+        ;(lane.tasksByCategory[category.id] ??= []).push(task)
+        lane.total += 1
+      }
+    }
+
+    return [...buckets.values()].sort((a, b) => {
+      if (a.id === NO_LANE_ID) return 1
+      if (b.id === NO_LANE_ID) return -1
+      return a.label.localeCompare(b.label)
+    })
+  }
+
+  const anyFilterActive = () =>
+    Boolean(props.query.trim()) || props.tagIDs.length > 0 || hasQuickFilters(props.quickFilters)
 
   const emptyTitle = () => {
     if (props.query.trim()) return app.t("board.empty.search")
+    if (hasQuickFilters(props.quickFilters)) return app.t("board.empty.filters")
     if (props.tagIDs.length > 0) return app.t("board.empty.tags")
     return app.t("board.empty.title")
   }
   const emptyBody = () => {
-    if (props.query.trim() || props.tagIDs.length > 0) return undefined
+    if (anyFilterActive()) return undefined
     return isSimple() ? app.t("board.empty.body.simple") : app.t("board.empty.body")
   }
 
@@ -331,12 +436,330 @@ export function BoardView(props: BoardViewProps) {
     }
   }
 
+  const columnHeaderMenu = (category: { id: string; name: string; color: string; wipLimit?: number }) => {
+    const index = () => columns().findIndex((item) => item.id === category.id)
+    return (
+      <Menu
+        label={category.name}
+        items={[
+          { label: app.t("column.rename"), icon: "edit", onSelect: () => void renameColumn(category.id, category.name) },
+          { label: app.t("column.color"), icon: "palette", onSelect: () => void recolorColumn(category.id) },
+          {
+            label: app.t("action.moveUp"),
+            icon: "arrow-up",
+            disabled: index() === 0,
+            onSelect: () => save(moveCategory(board(), props.projectID, category.id, -1)),
+          },
+          {
+            label: app.t("action.moveDown"),
+            icon: "arrow-down",
+            disabled: index() === columns().length - 1,
+            onSelect: () => save(moveCategory(board(), props.projectID, category.id, 1)),
+          },
+          { type: "separator" },
+          {
+            label: app.t("column.delete"),
+            icon: "trash",
+            danger: true,
+            disabled: columns().length <= 1,
+            onSelect: () => void removeColumn(category.id, category.name),
+          },
+        ]}
+      />
+    )
+  }
+
+  const renderCard = (task: Task, categoryID: string) => {
+    const live = () => liveOf(task)
+    const status = (): TaskStatus => live()?.status ?? "none"
+    const harnessLabel = () => live()?.harness ?? task.harness
+    const modelLabel = () => live()?.model ?? task.model
+    const cardTodos = (): TodoSummary | undefined => {
+      const manual = normalizeTodos(task.manualTodos)
+      const liveTodos = live()?.todos && live()!.todos!.total > 0 ? live()!.todos : undefined
+      if (isSimple()) return manual ?? liveTodos
+      return liveTodos ?? manual
+    }
+    const blockers = () => blockingTasks(board(), task)
+    const stageAge = () => daysInStage(task)
+    const claim = () => app.claimFor(props.projectID, task.id)
+    const showFoot = () =>
+      !isSimple() ||
+      Boolean(claim()) ||
+      Boolean(task.revision) ||
+      Boolean(task.dueDate) ||
+      blockers().length > 0 ||
+      Boolean(task.approvalStatus) ||
+      Boolean(task.assignee) ||
+      stageAge() >= 1 ||
+      Boolean(cardTodos() && cardTodos()!.total > 0) ||
+      status() !== "none" ||
+      (live()?.runningSubagents ?? 0) > 0
+    return (
+      <div
+        class="kb-card"
+        style={{ "--kb-accent": colorOf(task) }}
+        title={compact() ? (isSimple() || !task.branch ? task.title : `${task.title}\n${task.branch}`) : undefined}
+        draggable={true}
+        data-task-id={task.id}
+        data-selected={props.selectedID === task.id ? "true" : undefined}
+        data-bulk-selected={isBulkSelected(task.id) ? "true" : undefined}
+        data-dragging={dragging() === task.id ? "true" : undefined}
+        role="button"
+        tabIndex={0}
+        aria-pressed={props.selectedID === task.id}
+        onDragStart={(event) => {
+          setDragging(task.id)
+          event.dataTransfer?.setData("text/plain", task.id)
+          if (event.dataTransfer) event.dataTransfer.effectAllowed = "move"
+        }}
+        onDragEnd={() => {
+          setDragging(undefined)
+          setOver(undefined)
+        }}
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={(event) => {
+          const full = tasksFor(board(), props.projectID, categoryID, false)
+          const at = full.findIndex((item) => item.id === task.id)
+          drop(event, categoryID, at < 0 ? full.length : at)
+        }}
+        onClick={() => props.onSelect(task.id)}
+        onContextMenu={(event) => openCtxMenu(event, task)}
+        onDblClick={() => {
+          props.onSelect(task.id)
+          if (isSimple()) props.onOpenDetail(task)
+          else void app.runHandoff(task)
+        }}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return
+          if (event.key === "Enter") {
+            event.preventDefault()
+            props.onSelect(task.id)
+            if (isSimple()) props.onOpenDetail(task)
+            else void app.runHandoff(task)
+          }
+          if (event.key === " ") {
+            event.preventDefault()
+            props.onSelect(task.id)
+          }
+        }}
+      >
+        <Show when={!isSimple() || status() !== "none"}>
+          <span class="kb-card-status">
+            <StatusDot
+              status={status()}
+              label={app.t(statusLabelKey(status()))}
+            />
+          </span>
+        </Show>
+        <div class="kb-card-head">
+          <Show when={props.onToggleSelectBulk}>
+            <input
+              type="checkbox"
+              class="kb-card-check"
+              draggable={false}
+              checked={isBulkSelected(task.id)}
+              aria-label={app.t("bulk.select", { title: task.title })}
+              data-bulk-check={task.id}
+              onDragStart={(event) => event.stopPropagation()}
+              onClick={(event) => event.stopPropagation()}
+              onChange={() => props.onToggleSelectBulk?.(task.id)}
+            />
+          </Show>
+          <span class="kb-card-title">{task.title}</span>
+          <span
+            class="kb-card-menu"
+            draggable={false}
+            onDragStart={(event) => event.stopPropagation()}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <Menu
+              label={task.title}
+              items={[
+                { label: app.t("action.copyBrief"), icon: "file-text" as const, onSelect: () => void app.copyBrief(task) },
+                ...(isSimple()
+                  ? [{ type: "separator" as const }]
+                  : [
+                      { label: app.t("action.copyCommand"), icon: "terminal" as const, onSelect: () => void app.copyCommand(task) },
+                      ...(app.prefs().executionProfiles ?? []).map((profile) => ({
+                        label: `${app.t("action.copyWithProfile")}: ${profile.name}`,
+                        icon: "terminal" as const,
+                        onSelect: () => void app.copyWithProfile(task, profile),
+                      })),
+                      { label: app.t("action.openEditor"), icon: "external" as const, onSelect: () => app.openEditor(task) },
+                      ...(task.prompt
+                        ? [{ label: app.t("action.copyPrompt"), icon: "prompt" as const, onSelect: () => void app.copyPrompt(task) }]
+                        : []),
+                      { type: "separator" as const },
+                    ]),
+                { label: app.t("view.detail"), icon: "expand", onSelect: () => props.onOpenDetail(task) },
+                { label: app.t("action.edit"), icon: "edit", onSelect: () => props.onEdit(task) },
+                { label: app.t("template.saveFromTask"), icon: "copy", onSelect: () => void app.saveTaskTemplate(task) },
+                { label: app.t("action.archive"), icon: "archive", onSelect: () => void app.archiveTask(task) },
+                { type: "separator" },
+                { label: app.t("action.delete"), icon: "trash", danger: true, onSelect: () => void removeTask(task) },
+              ]}
+            />
+          </span>
+        </div>
+
+        <Show when={taskTags(board(), task).length > 0}>
+          <div class="kb-card-tags">
+            <For each={sortTagsByRole(taskTags(board(), task)).slice(0, 3)}>
+              {(tag) => (
+                <button
+                  type="button"
+                  class="kb-tag"
+                  style={{ "--kb-tag": tag.color }}
+                  draggable={false}
+                  data-role={tag.role === "primary" ? "primary" : "auxiliary"}
+                  data-active={props.tagIDs.includes(tag.id) ? "true" : undefined}
+                  aria-pressed={props.tagIDs.includes(tag.id)}
+                  onDragStart={(event) => event.stopPropagation()}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    props.onToggleTag(tag.id, { multi: event.ctrlKey || event.metaKey })
+                  }}
+                >
+                  {tag.name}
+                </button>
+              )}
+            </For>
+            <Show when={taskTags(board(), task).length > 3}>
+              <span class="kb-tag kb-tag-more">+{taskTags(board(), task).length - 3}</span>
+            </Show>
+          </div>
+        </Show>
+
+        <Show when={!isSimple() && task.branch}>
+          <div class="kb-card-line">
+            <Icon name="branch" size="small" />
+            <span class="kb-card-branch" title={task.branch}>
+              {task.branch}
+            </span>
+            <Show when={task.worktreeMode === "detached"}>
+              <span class="kb-badge">{app.t("card.detached")}</span>
+            </Show>
+          </div>
+        </Show>
+
+        <Show when={!isSimple() && hasManagedWorktree(task)}>
+          <div class="kb-card-line">
+            <Icon name="worktree" size="small" />
+            <span title={task.worktreePath}>{baseName(task.worktreePath)}</span>
+          </div>
+        </Show>
+
+        <Show when={task.directory}>
+          <div class="kb-card-line">
+            <Icon name="folder" size="small" />
+            <span title={task.directory}>{baseName(task.directory)}</span>
+          </div>
+        </Show>
+
+        <Show when={showFoot()}>
+          <div class="kb-card-foot">
+            <Show when={!isSimple() || status() !== "none"}>
+              <StatusDot
+                status={status()}
+                label={app.t(statusLabelKey(status()))}
+              />
+            </Show>
+            <Show when={!isSimple() && harnessLabel()}>
+              <span class="kb-badge" data-badge="harness">{harnessLabel()}</span>
+            </Show>
+            <Show when={!isSimple() && modelLabel()}>
+              <span class="kb-badge kb-badge-model" data-badge="model">{modelLabel()}</span>
+            </Show>
+            <Show when={claim()}>
+              {(activeClaim) => (
+                <span class="kb-badge kb-badge-claim" data-badge="claim">
+                  {app.t("card.claimed", { owner: activeClaim().owner })}
+                </span>
+              )}
+            </Show>
+            <Show when={task.revision}>
+              <span class="kb-badge kb-badge-rev" data-badge="revision">{task.revision}</span>
+            </Show>
+            <Show when={blockers().length > 0}>
+              <span class="kb-badge kb-badge-blocked" data-badge="blocked">
+                {app.t("card.blocked", { count: blockers().length })}
+              </span>
+            </Show>
+            <Show when={task.approvalStatus}>
+              {(approval) => (
+                <span
+                  class="kb-badge kb-badge-approval"
+                  data-badge="approval"
+                  data-approval={approval()}
+                >
+                  {app.t(`approval.${approval()}`)}
+                </span>
+              )}
+            </Show>
+            <Show when={task.assignee}>
+              {(assignee) => (
+                <span class="kb-badge kb-badge-assignee" data-badge="assignee">
+                  {assignee()}
+                </span>
+              )}
+            </Show>
+            <Show when={stageAge() >= 1}>
+              <span class="kb-badge kb-badge-age" data-badge="stageAge">
+                {app.t("card.stageAge", { days: stageAge() })}
+              </span>
+            </Show>
+            <Show when={task.dueDate}>
+              {(due) => {
+                const state = () => dueDateState(due())
+                return (
+                  <span
+                    class="kb-badge kb-badge-due"
+                    data-badge="dueDate"
+                    data-due={state()}
+                    title={
+                      state()
+                        ? app.t(
+                            state() === "overdue"
+                              ? "due.overdue"
+                              : state() === "soon"
+                                ? "due.soon"
+                                : "due.onTrack",
+                          )
+                        : undefined
+                    }
+                  >
+                    {due()}
+                  </span>
+                )
+              }}
+            </Show>
+            <Show when={cardTodos() && cardTodos()!.total > 0}>
+              <Progress todos={cardTodos()} />
+            </Show>
+            <Show when={(live()?.runningSubagents ?? 0) > 0}>
+              <span class="kb-tone-warning">
+                {app.t("card.runningSubagents", { count: live()!.runningSubagents })}
+              </span>
+            </Show>
+            <Show when={!isSimple()}>
+              <span class="kb-foot-grow" />
+              <Show when={(live()?.cost ?? 0) > 0}>
+                <span>{formatCost(live()!.cost)}</span>
+              </Show>
+            </Show>
+          </div>
+        </Show>
+      </div>
+    )
+  }
+
   return (
     <Show
       when={hasMatches()}
       fallback={
         <Empty title={emptyTitle()} body={emptyBody()}>
-          <Show when={!props.query.trim() && props.tagIDs.length === 0}>
+          <Show when={!anyFilterActive()}>
             <div>
               <Button variant="contrast" size="small" icon="plus" onClick={() => props.onNewTask(defaultCategory())}>
                 {app.t("action.newTask")}
@@ -346,374 +769,207 @@ export function BoardView(props: BoardViewProps) {
         </Empty>
       }
     >
-      <div
-        class="kb-board"
-        data-align={prefs().alignment}
-        data-density={compact() ? "compact" : "comfortable"}
-        style={{ "--kb-col-width": `${prefs().columnWidth}px` }}
-        role="list"
-        aria-label={app.t("panel.title")}
-      >
-        <For each={columns()}>
-          {(category) => {
-            const tasks = () => visibleTasks(board(), props.projectID, category.id, props.query, props.tagIDs)
-            const index = () => columns().findIndex((item) => item.id === category.id)
-            const wipExceeded = () => category.wipLimit !== undefined && tasks().length > category.wipLimit
-            return (
-              <section
-                class="kb-col"
-                style={{ "--kb-accent": category.color }}
-                data-over={over() === category.id ? "true" : undefined}
-                data-wip-exceeded={wipExceeded() ? "true" : undefined}
-                data-column-id={category.id}
-                role="listitem"
-                onDragOver={(event) => {
-                  event.preventDefault()
-                  if (event.dataTransfer) event.dataTransfer.dropEffect = "move"
-                  setOver(category.id)
-                }}
-                onDragLeave={() => {
-                  if (over() === category.id) setOver(undefined)
-                }}
-                onDrop={(event) => drop(event, category.id)}
-              >
-                <header class="kb-col-head">
-                  <span class="kb-col-dot" aria-hidden="true" />
-                  <span class="kb-col-title" title={category.name}>
-                    {category.name}
-                  </span>
-                  <span
-                    class="kb-col-count"
+      <Show
+        when={groupBy() !== "none"}
+        fallback={
+          <div
+            class="kb-board"
+            data-align={prefs().alignment}
+            data-density={compact() ? "compact" : "comfortable"}
+            data-bulk-mode={bulkMode() ? "true" : undefined}
+            style={{ "--kb-col-width": `${prefs().columnWidth}px` }}
+            role="list"
+            aria-label={app.t("panel.title")}
+          >
+            <For each={columns()}>
+              {(category) => {
+                const tasks = () => visibleFor(category.id)
+                const wipExceeded = () => category.wipLimit !== undefined && tasks().length > category.wipLimit
+                return (
+                  <section
+                    class="kb-col"
+                    style={{ "--kb-accent": category.color }}
+                    data-over={over() === category.id ? "true" : undefined}
                     data-wip-exceeded={wipExceeded() ? "true" : undefined}
-                    title={
-                      wipExceeded()
-                        ? app.t("column.wipExceeded", { count: tasks().length, limit: category.wipLimit! })
-                        : undefined
-                    }
+                    data-column-id={category.id}
+                    role="listitem"
+                    onDragOver={(event) => {
+                      event.preventDefault()
+                      if (event.dataTransfer) event.dataTransfer.dropEffect = "move"
+                      setOver(category.id)
+                    }}
+                    onDragLeave={() => {
+                      if (over() === category.id) setOver(undefined)
+                    }}
+                    onDrop={(event) => drop(event, category.id)}
                   >
-                    {category.wipLimit !== undefined ? `${tasks().length}/${category.wipLimit}` : tasks().length}
-                  </span>
-                  <Menu
-                    label={category.name}
-                    items={[
-                      { label: app.t("column.rename"), icon: "edit", onSelect: () => void renameColumn(category.id, category.name) },
-                      { label: app.t("column.color"), icon: "palette", onSelect: () => void recolorColumn(category.id) },
-                      {
-                        label: app.t("action.moveUp"),
-                        icon: "arrow-up",
-                        disabled: index() === 0,
-                        onSelect: () => save(moveCategory(board(), props.projectID, category.id, -1)),
-                      },
-                      {
-                        label: app.t("action.moveDown"),
-                        icon: "arrow-down",
-                        disabled: index() === columns().length - 1,
-                        onSelect: () => save(moveCategory(board(), props.projectID, category.id, 1)),
-                      },
-                      { type: "separator" },
-                      {
-                        label: app.t("column.delete"),
-                        icon: "trash",
-                        danger: true,
-                        disabled: columns().length <= 1,
-                        onSelect: () => void removeColumn(category.id, category.name),
-                      },
-                    ]}
-                  />
+                    <header class="kb-col-head">
+                      <span class="kb-col-dot" aria-hidden="true" />
+                      <span class="kb-col-title" title={category.name}>
+                        {category.name}
+                      </span>
+                      <span
+                        class="kb-col-count"
+                        data-wip-exceeded={wipExceeded() ? "true" : undefined}
+                        title={
+                          wipExceeded()
+                            ? app.t("column.wipExceeded", { count: tasks().length, limit: category.wipLimit! })
+                            : undefined
+                        }
+                      >
+                        {category.wipLimit !== undefined ? `${tasks().length}/${category.wipLimit}` : tasks().length}
+                      </span>
+                      {columnHeaderMenu(category)}
+                      <button
+                        type="button"
+                        class="kb-col-add"
+                        aria-label={app.t("column.add", { column: category.name })}
+                        title={app.t("action.newTask")}
+                        onClick={() => props.onNewTask(category.id)}
+                      >
+                        +
+                      </button>
+                    </header>
+
+                    <div class="kb-col-body">
+                      <For each={tasks()}>
+                        {(task) => renderCard(task, category.id)}
+                      </For>
+
+                      <Show when={tasks().length === 0}>
+                        <div class="kb-col-empty">{app.t("column.empty")}</div>
+                      </Show>
+                    </div>
+                  </section>
+                )
+              }}
+            </For>
+          </div>
+        }
+      >
+        <div
+          class="kb-swimlanes"
+          data-align={prefs().alignment}
+          data-density={compact() ? "compact" : "comfortable"}
+          data-bulk-mode={bulkMode() ? "true" : undefined}
+          data-group-by={groupBy()}
+          style={{
+            "--kb-col-width": `${prefs().columnWidth}px`,
+            "--kb-col-count": String(columns().length),
+          }}
+          role="region"
+          aria-label={app.t("panel.title")}
+        >
+          <div class="kb-swimlane-cols-head" role="row">
+            <For each={columns()}>
+              {(category) => {
+                const count = () => visibleFor(category.id).length
+                const wipExceeded = () => category.wipLimit !== undefined && count() > category.wipLimit
+                return (
+                  <header
+                    class="kb-col-head kb-swimlane-col-head"
+                    style={{ "--kb-accent": category.color }}
+                    data-column-id={category.id}
+                    data-wip-exceeded={wipExceeded() ? "true" : undefined}
+                  >
+                    <span class="kb-col-dot" aria-hidden="true" />
+                    <span class="kb-col-title" title={category.name}>
+                      {category.name}
+                    </span>
+                    <span
+                      class="kb-col-count"
+                      data-wip-exceeded={wipExceeded() ? "true" : undefined}
+                      title={
+                        wipExceeded()
+                          ? app.t("column.wipExceeded", { count: count(), limit: category.wipLimit! })
+                          : undefined
+                      }
+                    >
+                      {category.wipLimit !== undefined ? `${count()}/${category.wipLimit}` : count()}
+                    </span>
+                    {columnHeaderMenu(category)}
+                    <button
+                      type="button"
+                      class="kb-col-add"
+                      aria-label={app.t("column.add", { column: category.name })}
+                      title={app.t("action.newTask")}
+                      onClick={() => props.onNewTask(category.id)}
+                    >
+                      +
+                    </button>
+                  </header>
+                )
+              }}
+            </For>
+          </div>
+
+          <For each={swimlanes()}>
+            {(lane) => {
+              const collapsed = () => Boolean(collapsedLanes()[lane.id])
+              return (
+                <section class="kb-swimlane" data-lane-id={lane.id} data-collapsed={collapsed() ? "true" : undefined}>
                   <button
                     type="button"
-                    class="kb-col-add"
-                    aria-label={app.t("column.add", { column: category.name })}
-                    title={app.t("action.newTask")}
-                    onClick={() => props.onNewTask(category.id)}
+                    class="kb-swimlane-head"
+                    aria-expanded={!collapsed()}
+                    aria-label={app.t("swimlanes.toggle", { name: lane.label })}
+                    onClick={() => toggleLane(lane.id)}
                   >
-                    +
+                    <span class="kb-swimlane-chevron" aria-hidden="true">
+                      {collapsed() ? "▸" : "▾"}
+                    </span>
+                    <Show when={lane.color}>
+                      <span
+                        class="kb-swimlane-dot"
+                        style={{ background: lane.color }}
+                        aria-hidden="true"
+                      />
+                    </Show>
+                    <span class="kb-swimlane-title">{lane.label}</span>
+                    <span class="kb-col-count">{lane.total}</span>
                   </button>
-                </header>
 
-                <div class="kb-col-body">
-                  <For each={tasks()}>
-                    {(task) => {
-                      const live = () => liveOf(task)
-                      const status = (): TaskStatus => live()?.status ?? "none"
-                      const harnessLabel = () => live()?.harness ?? task.harness
-                      const modelLabel = () => live()?.model ?? task.model
-                      const cardTodos = (): TodoSummary | undefined => {
-                        const manual = normalizeTodos(task.manualTodos)
-                        const liveTodos = live()?.todos && live()!.todos!.total > 0 ? live()!.todos : undefined
-                        if (isSimple()) return manual ?? liveTodos
-                        return liveTodos ?? manual
-                      }
-                      const blockers = () => blockingTasks(board(), task)
-                      const stageAge = () => daysInStage(task)
-                      const claim = () => app.claimFor(props.projectID, task.id)
-                      const showFoot = () =>
-                        !isSimple() ||
-                        Boolean(claim()) ||
-                        Boolean(task.revision) ||
-                        Boolean(task.dueDate) ||
-                        blockers().length > 0 ||
-                        Boolean(task.approvalStatus) ||
-                        Boolean(task.assignee) ||
-                        stageAge() >= 1 ||
-                        Boolean(cardTodos() && cardTodos()!.total > 0) ||
-                        status() !== "none" ||
-                        (live()?.runningSubagents ?? 0) > 0
-                      return (
-                        <div
-                          class="kb-card"
-                          style={{ "--kb-accent": colorOf(task) }}
-                          title={compact() ? (isSimple() || !task.branch ? task.title : `${task.title}\n${task.branch}`) : undefined}
-                          draggable={true}
-                          data-task-id={task.id}
-                          data-selected={props.selectedID === task.id ? "true" : undefined}
-                          data-dragging={dragging() === task.id ? "true" : undefined}
-                          role="button"
-                          tabIndex={0}
-                          aria-pressed={props.selectedID === task.id}
-                          onDragStart={(event) => {
-                            setDragging(task.id)
-                            event.dataTransfer?.setData("text/plain", task.id)
-                            if (event.dataTransfer) event.dataTransfer.effectAllowed = "move"
-                          }}
-                          onDragEnd={() => {
-                            setDragging(undefined)
-                            setOver(undefined)
-                          }}
-                          onDragOver={(event) => event.preventDefault()}
-                          onDrop={(event) => {
-                            const full = tasksFor(board(), props.projectID, category.id, false)
-                            const at = full.findIndex((item) => item.id === task.id)
-                            drop(event, category.id, at < 0 ? full.length : at)
-                          }}
-                          onClick={() => props.onSelect(task.id)}
-                          onContextMenu={(event) => openCtxMenu(event, task)}
-                          onDblClick={() => {
-                            props.onSelect(task.id)
-                            if (isSimple()) props.onOpenDetail(task)
-                            else void app.runHandoff(task)
-                          }}
-                          onKeyDown={(event) => {
-                            if (event.target !== event.currentTarget) return
-                            if (event.key === "Enter") {
-                              event.preventDefault()
-                              props.onSelect(task.id)
-                              if (isSimple()) props.onOpenDetail(task)
-                              else void app.runHandoff(task)
-                            }
-                            if (event.key === " ") {
-                              event.preventDefault()
-                              props.onSelect(task.id)
-                            }
-                          }}
-                        >
-                          <Show when={!isSimple() || status() !== "none"}>
-                            <span class="kb-card-status">
-                              <StatusDot
-                                status={status()}
-                                label={app.t(statusLabelKey(status()))}
-                              />
-                            </span>
-                          </Show>
-                          <div class="kb-card-head">
-                            <span class="kb-card-title">{task.title}</span>
-                            <span
-                              class="kb-card-menu"
-                              draggable={false}
-                              onDragStart={(event) => event.stopPropagation()}
-                              onClick={(event) => event.stopPropagation()}
+                  <Show when={!collapsed()}>
+                    <div class="kb-swimlane-row">
+                      <For each={columns()}>
+                        {(category) => {
+                          const cellKey = `${lane.id}::${category.id}`
+                          const tasks = () => lane.tasksByCategory[category.id] ?? []
+                          return (
+                            <div
+                              class="kb-swimlane-cell"
+                              style={{ "--kb-accent": category.color }}
+                              data-column-id={category.id}
+                              data-lane-id={lane.id}
+                              data-over={over() === cellKey ? "true" : undefined}
+                              onDragOver={(event) => {
+                                event.preventDefault()
+                                if (event.dataTransfer) event.dataTransfer.dropEffect = "move"
+                                setOver(cellKey)
+                              }}
+                              onDragLeave={() => {
+                                if (over() === cellKey) setOver(undefined)
+                              }}
+                              onDrop={(event) => drop(event, category.id)}
                             >
-                              <Menu
-                                label={task.title}
-                                items={[
-                                  { label: app.t("action.copyBrief"), icon: "file-text" as const, onSelect: () => void app.copyBrief(task) },
-                                  ...(isSimple()
-                                    ? [{ type: "separator" as const }]
-                                    : [
-                                        { label: app.t("action.copyCommand"), icon: "terminal" as const, onSelect: () => void app.copyCommand(task) },
-                                        ...(app.prefs().executionProfiles ?? []).map((profile) => ({
-                                          label: `${app.t("action.copyWithProfile")}: ${profile.name}`,
-                                          icon: "terminal" as const,
-                                          onSelect: () => void app.copyWithProfile(task, profile),
-                                        })),
-                                        { label: app.t("action.openEditor"), icon: "external" as const, onSelect: () => app.openEditor(task) },
-                                        ...(task.prompt
-                                          ? [{ label: app.t("action.copyPrompt"), icon: "prompt" as const, onSelect: () => void app.copyPrompt(task) }]
-                                          : []),
-                                        { type: "separator" as const },
-                                      ]),
-                                  { label: app.t("view.detail"), icon: "expand", onSelect: () => props.onOpenDetail(task) },
-                                  { label: app.t("action.edit"), icon: "edit", onSelect: () => props.onEdit(task) },
-                                  { label: app.t("template.saveFromTask"), icon: "copy", onSelect: () => void app.saveTaskTemplate(task) },
-                                  { label: app.t("action.archive"), icon: "archive", onSelect: () => void app.archiveTask(task) },
-                                  { type: "separator" },
-                                  { label: app.t("action.delete"), icon: "trash", danger: true, onSelect: () => void removeTask(task) },
-                                ]}
-                              />
-                            </span>
-                          </div>
-
-                          <Show when={taskTags(board(), task).length > 0}>
-                            <div class="kb-card-tags">
-                              <For each={sortTagsByRole(taskTags(board(), task)).slice(0, 3)}>
-                                {(tag) => (
-                                  <button
-                                    type="button"
-                                    class="kb-tag"
-                                    style={{ "--kb-tag": tag.color }}
-                                    draggable={false}
-                                    data-role={tag.role === "primary" ? "primary" : "auxiliary"}
-                                    data-active={props.tagIDs.includes(tag.id) ? "true" : undefined}
-                                    aria-pressed={props.tagIDs.includes(tag.id)}
-                                    onDragStart={(event) => event.stopPropagation()}
-                                    onClick={(event) => {
-                                      event.stopPropagation()
-                                      props.onToggleTag(tag.id, { multi: event.ctrlKey || event.metaKey })
-                                    }}
-                                  >
-                                    {tag.name}
-                                  </button>
-                                )}
+                              <For each={tasks()}>
+                                {(task) => renderCard(task, category.id)}
                               </For>
-                              <Show when={taskTags(board(), task).length > 3}>
-                                <span class="kb-tag kb-tag-more">+{taskTags(board(), task).length - 3}</span>
+                              <Show when={tasks().length === 0}>
+                                <div class="kb-col-empty kb-swimlane-empty">{app.t("column.empty")}</div>
                               </Show>
                             </div>
-                          </Show>
-
-                          <Show when={!isSimple() && task.branch}>
-                            <div class="kb-card-line">
-                              <Icon name="branch" size="small" />
-                              <span class="kb-card-branch" title={task.branch}>
-                                {task.branch}
-                              </span>
-                              <Show when={task.worktreeMode === "detached"}>
-                                <span class="kb-badge">{app.t("card.detached")}</span>
-                              </Show>
-                            </div>
-                          </Show>
-
-                          <Show when={!isSimple() && hasManagedWorktree(task)}>
-                            <div class="kb-card-line">
-                              <Icon name="worktree" size="small" />
-                              <span title={task.worktreePath}>{baseName(task.worktreePath)}</span>
-                            </div>
-                          </Show>
-
-                          <Show when={task.directory}>
-                            <div class="kb-card-line">
-                              <Icon name="folder" size="small" />
-                              <span title={task.directory}>{baseName(task.directory)}</span>
-                            </div>
-                          </Show>
-
-                          <Show when={showFoot()}>
-                            <div class="kb-card-foot">
-                              <Show when={!isSimple() || status() !== "none"}>
-                                <StatusDot
-                                  status={status()}
-                                  label={app.t(statusLabelKey(status()))}
-                                />
-                              </Show>
-                              <Show when={!isSimple() && harnessLabel()}>
-                                <span class="kb-badge" data-badge="harness">{harnessLabel()}</span>
-                              </Show>
-                              <Show when={!isSimple() && modelLabel()}>
-                                <span class="kb-badge kb-badge-model" data-badge="model">{modelLabel()}</span>
-                              </Show>
-                              <Show when={claim()}>
-                                {(activeClaim) => (
-                                  <span class="kb-badge kb-badge-claim" data-badge="claim">
-                                    {app.t("card.claimed", { owner: activeClaim().owner })}
-                                  </span>
-                                )}
-                              </Show>
-                              <Show when={task.revision}>
-                                <span class="kb-badge kb-badge-rev" data-badge="revision">{task.revision}</span>
-                              </Show>
-                              <Show when={blockers().length > 0}>
-                                <span class="kb-badge kb-badge-blocked" data-badge="blocked">
-                                  {app.t("card.blocked", { count: blockers().length })}
-                                </span>
-                              </Show>
-                              <Show when={task.approvalStatus}>
-                                {(approval) => (
-                                  <span
-                                    class="kb-badge kb-badge-approval"
-                                    data-badge="approval"
-                                    data-approval={approval()}
-                                  >
-                                    {app.t(`approval.${approval()}`)}
-                                  </span>
-                                )}
-                              </Show>
-                              <Show when={task.assignee}>
-                                {(assignee) => (
-                                  <span class="kb-badge kb-badge-assignee" data-badge="assignee">
-                                    {assignee()}
-                                  </span>
-                                )}
-                              </Show>
-                              <Show when={stageAge() >= 1}>
-                                <span class="kb-badge kb-badge-age" data-badge="stageAge">
-                                  {app.t("card.stageAge", { days: stageAge() })}
-                                </span>
-                              </Show>
-                              <Show when={task.dueDate}>
-                                {(due) => {
-                                  const state = () => dueDateState(due())
-                                  return (
-                                    <span
-                                      class="kb-badge kb-badge-due"
-                                      data-badge="dueDate"
-                                      data-due={state()}
-                                      title={
-                                        state()
-                                          ? app.t(
-                                              state() === "overdue"
-                                                ? "due.overdue"
-                                                : state() === "soon"
-                                                  ? "due.soon"
-                                                  : "due.onTrack",
-                                            )
-                                          : undefined
-                                      }
-                                    >
-                                      {due()}
-                                    </span>
-                                  )
-                                }}
-                              </Show>
-                              <Show when={cardTodos() && cardTodos()!.total > 0}>
-                                <Progress todos={cardTodos()} />
-                              </Show>
-                              <Show when={(live()?.runningSubagents ?? 0) > 0}>
-                                <span class="kb-tone-warning">
-                                  {app.t("card.runningSubagents", { count: live()!.runningSubagents })}
-                                </span>
-                              </Show>
-                              <Show when={!isSimple()}>
-                                <span class="kb-foot-grow" />
-                                <Show when={(live()?.cost ?? 0) > 0}>
-                                  <span>{formatCost(live()!.cost)}</span>
-                                </Show>
-                              </Show>
-                            </div>
-                          </Show>
-                        </div>
-                      )
-                    }}
-                  </For>
-
-                  <Show when={tasks().length === 0}>
-                    <div class="kb-col-empty">{app.t("column.empty")}</div>
+                          )
+                        }}
+                      </For>
+                    </div>
                   </Show>
-                </div>
-              </section>
-            )
-          }}
-        </For>
-      </div>
+                </section>
+              )
+            }}
+          </For>
+        </div>
+      </Show>
 
       <Show when={ctxMenu()}>
         {(state) => {

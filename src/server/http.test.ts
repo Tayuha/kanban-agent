@@ -1078,4 +1078,47 @@ describe("HTTP + SSE server", () => {
       stageName: "In progress",
     })
   })
+
+  it("persists and sanitizes groupBy preference via PUT /api/prefs", async () => {
+    const configDir = await makeTempDir("ka-cfg-")
+    const dataDir = await makeTempDir("ka-data-")
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
+    servers.push(server)
+    const authHeaders = {
+      Authorization: `Bearer ${server.token}`,
+      "Content-Type": "application/json",
+    }
+
+    const res1 = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ groupBy: "primaryTag" }),
+    })
+    expect(res1.status).toBe(200)
+    expect(((await res1.json()) as { groupBy?: string }).groupBy).toBe("primaryTag")
+
+    const resBad = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ groupBy: "invalid_mode" }),
+    })
+    expect(resBad.status).toBe(200)
+    expect(((await resBad.json()) as { groupBy?: string }).groupBy).toBe("primaryTag")
+
+    const res2 = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ groupBy: "assignee" }),
+    })
+    expect(res2.status).toBe(200)
+    expect(((await res2.json()) as { groupBy?: string }).groupBy).toBe("assignee")
+
+    const resClear = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ groupBy: "none" }),
+    })
+    expect(resClear.status).toBe(200)
+    expect(((await resClear.json()) as { groupBy?: string }).groupBy).toBe("none")
+  })
 })

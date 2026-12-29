@@ -3,7 +3,7 @@ import { existsSync } from "node:fs"
 import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
-import { DEFAULT_COMMAND_TEMPLATE, DEFAULT_PREFS, normalizeKanbanMode } from "../shared/board.ts"
+import { DEFAULT_COMMAND_TEMPLATE, DEFAULT_PREFS, normalizeBoardGroupBy, normalizeKanbanMode } from "../shared/board.ts"
 import { baseName } from "../shared/projects.ts"
 import { normalizePath } from "../shared/status.ts"
 import type {
@@ -102,6 +102,10 @@ export function sanitizePrefs(raw: unknown, base: Prefs = DEFAULT_PREFS): Prefs 
   const view = typeof input.view === "string" && VALID_VIEWS.has(input.view as BoardView)
     ? (input.view as BoardView)
     : base.view
+  const groupBy =
+    input.groupBy === null
+      ? undefined
+      : normalizeBoardGroupBy(input.groupBy) ?? base.groupBy
   const alignment = typeof input.alignment === "string" && VALID_ALIGNMENTS.has(input.alignment as Alignment)
     ? (input.alignment as Alignment)
     : base.alignment
@@ -180,6 +184,7 @@ export function sanitizePrefs(raw: unknown, base: Prefs = DEFAULT_PREFS): Prefs 
 
   return {
     view,
+    ...(groupBy ? { groupBy } : {}),
     alignment,
     columnWidth,
     density,

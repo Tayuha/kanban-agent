@@ -1,7 +1,26 @@
 import { For, Match, Show, Switch, createEffect, createSignal, on, onCleanup } from "solid-js"
-import { categories, hasManagedWorktree, tagsOf } from "../../shared/board.ts"
-import { firstVisibleTask, visibleTasks } from "../../shared/select.ts"
-import type { BoardView as ViewMode, LocalePref, Task } from "../../shared/types.ts"
+import { applyAutomations } from "../../shared/automations.ts"
+import {
+  MAX_SAVED_FILTERS,
+  addSavedFilter,
+  bulkAddTag,
+  bulkArchiveTasks,
+  bulkMoveTasks,
+  bulkRemoveTag,
+  categories,
+  deleteSavedFilter,
+  hasManagedWorktree,
+  tagsOf,
+} from "../../shared/board.ts"
+import {
+  UNASSIGNED_FILTER,
+  boardAssignees,
+  firstVisibleTask,
+  hasQuickFilters,
+  visibleTasks,
+  type TaskFilterOptions,
+} from "../../shared/select.ts"
+import type { BoardGroupBy, BoardView as ViewMode, LocalePref, Task } from "../../shared/types.ts"
 import { useApp } from "../context.tsx"
 import { Icon } from "../ui/icons.tsx"
 import { Button, IconButton, Select, Tooltip } from "../ui/primitives.tsx"
@@ -24,6 +43,12 @@ export function Workspace() {
   const app = useApp()
   const [query, setQuery] = createSignal("")
   const [selectedTagIDs, setSelectedTagIDs] = createSignal<string[]>([])
+  const [runningOnly, setRunningOnly] = createSignal(false)
+  const [overdueOnly, setOverdueOnly] = createSignal(false)
+  const [blockedOnly, setBlockedOnly] = createSignal(false)
+  const [assigneeFilter, setAssigneeFilter] = createSignal("")
+  const [activePresetID, setActivePresetID] = createSignal("")
+  const [selectedTaskIDs, setSelectedTaskIDs] = createSignal<string[]>([])
   const [taskModal, setTaskModal] = createSignal<{ projectID: string; categoryID?: string; task?: Task } | undefined>()
   const [showProjects, setShowProjects] = createSignal(false)
   const [showColumns, setShowColumns] = createSignal(false)
@@ -54,21 +79,49 @@ export function Workspace() {
   const project = () => app.activeProject()
   const board = () => app.board(projectID())
   const view = () => app.prefs().view
+  const groupBy = (): BoardGroupBy => app.prefs().groupBy ?? "none"
   const compact = () => app.prefs().density === "compact"
   const isSimple = () => app.kanbanMode(projectID()) === "simple"
   const projectTags = () => tagsOf(board(), projectID())
   const primaryTags = () => projectTags().filter((tag) => tag.role === "primary")
   const auxiliaryTags = () => projectTags().filter((tag) => tag.role !== "primary")
-  const hasActiveFilters = () => selectedTagIDs().length > 0 || query().trim().length > 0
+  const assignees = () => boardAssignees(board(), projectID())
+  const savedFilters = () => board().savedFilters ?? []
+  const quickFilters = (): TaskFilterOptions => ({
+    runningOnly: runningOnly() || undefined,
+    overdueOnly: overdueOnly() || undefined,
+    blockedOnly: blockedOnly() || undefined,
+    assignee: assigneeFilter() || undefined,
+    live: app.live(projectID()),
+  })
+  const hasActiveFilters = () =>
+    selectedTagIDs().length > 0 || query().trim().length > 0 || hasQuickFilters(quickFilters())
   const filteredTaskCount = () =>
     categories(board(), projectID()).reduce(
-      (sum, category) => sum + visibleTasks(board(), projectID(), category.id, query(), selectedTagIDs()).length,
+      (sum, category) =>
+        sum +
+        visibleTasks(board(), projectID(), category.id, query(), selectedTagIDs(), undefined, quickFilters()).length,
       0,
     )
+  const removableTagIDs = () => {
+    const selectedSet = new Set(selectedTaskIDs())
+    const present = new Set<string>()
+    for (const task of board().tasks) {
+      if (!selectedSet.has(task.id) || task.projectID !== projectID() || task.archived) continue
+      for (const id of task.tagIDs ?? []) present.add(id)
+    }
+    return projectTags().filter((tag) => present.has(tag.id))
+  }
 
   createEffect(
     on(projectID, () => {
       setSelectedTagIDs([])
+      setRunningOnly(false)
+      setOverdueOnly(false)
+      setBlockedOnly(false)
+      setAssigneeFilter("")
+      setActivePresetID("")
+      setSelectedTaskIDs([])
       setDrawerOpen(false)
     }),
   )
@@ -83,6 +136,27 @@ export function Workspace() {
     ),
   )
 
+  createEffect(
+    on(
+      () =>
+        board()
+          .tasks.filter((task) => task.projectID === projectID() && !task.archived)
+          .map((task) => task.id)
+          .join("|"),
+      () => {
+        const valid = new Set(
+          board()
+            .tasks.filter((task) => task.projectID === projectID() && !task.archived)
+            .map((task) => task.id),
+        )
+        setSelectedTaskIDs((ids) => {
+          const next = ids.filter((id) => valid.has(id))
+          return next.length === ids.length ? ids : next
+        })
+      },
+    ),
+  )
+
   const selectedTask = (): Task | undefined => {
     const id = app.selectedTaskID()
     if (!id) return undefined
@@ -92,7 +166,7 @@ export function Workspace() {
   const setView = (next: ViewMode) => {
     void app.updatePrefs({ view: next })
     if (next === "detail" && !selectedTask() && projectID()) {
-      const first = firstVisibleTask(board(), projectID(), undefined, query(), selectedTagIDs())
+      const first = firstVisibleTask(board(), projectID(), undefined, query(), selectedTagIDs(), undefined, quickFilters())
       if (first) app.selectTask(first.id)
     }
   }
@@ -122,6 +196,148 @@ export function Workspace() {
   const clearFilters = () => {
     setSelectedTagIDs([])
     setQuery("")
+    setRunningOnly(false)
+    setOverdueOnly(false)
+    setBlockedOnly(false)
+    setAssigneeFilter("")
+    setActivePresetID("")
+  }
+
+  const applyFilterPreset = (presetID: string) => {
+    if (!presetID) {
+      setActivePresetID("")
+      return
+    }
+    const preset = savedFilters().find((item) => item.id === presetID)
+    if (!preset) return
+    const validTagIDs = new Set(projectTags().map((tag) => tag.id))
+    setQuery(preset.query ?? "")
+    setSelectedTagIDs((preset.tagIDs ?? []).filter((id) => validTagIDs.has(id)))
+    setRunningOnly(Boolean(preset.runningOnly))
+    setOverdueOnly(Boolean(preset.overdueOnly))
+    setBlockedOnly(Boolean(preset.blockedOnly))
+    setAssigneeFilter(preset.assignee ?? "")
+    setActivePresetID(preset.id)
+  }
+
+  const saveCurrentFilterPreset = async () => {
+    const pid = projectID()
+    if (!pid) return
+    if (savedFilters().length >= MAX_SAVED_FILTERS) {
+      app.toast("error", app.t("filters.presets.limit"))
+      return
+    }
+    const name = await app.prompt({
+      title: app.t("filters.presets.prompt"),
+      value: "",
+      submitLabel: app.t("action.save"),
+    })
+    if (!name?.trim()) return
+    const beforeIDs = new Set(savedFilters().map((item) => item.id))
+    const next = addSavedFilter(board(), {
+      name: name.trim(),
+      query: query().trim() || undefined,
+      tagIDs: selectedTagIDs().length > 0 ? [...selectedTagIDs()] : undefined,
+      runningOnly: runningOnly() || undefined,
+      overdueOnly: overdueOnly() || undefined,
+      blockedOnly: blockedOnly() || undefined,
+      assignee: assigneeFilter() || undefined,
+    })
+    const created = next.savedFilters?.find((item) => !beforeIDs.has(item.id))
+    const ok = await app.saveBoard(pid, next)
+    if (ok) {
+      if (created) setActivePresetID(created.id)
+      app.toast("success", app.t("filters.presets.saved", { name: name.trim() }))
+    }
+  }
+
+  const removeActiveFilterPreset = async () => {
+    const pid = projectID()
+    const presetID = activePresetID()
+    if (!pid || !presetID) return
+    const next = deleteSavedFilter(board(), presetID)
+    const ok = await app.saveBoard(pid, next)
+    if (ok) {
+      setActivePresetID("")
+      app.toast("default", app.t("filters.presets.deleted"))
+    }
+  }
+
+  const toggleSelectBulk = (taskID: string) => {
+    setSelectedTaskIDs((ids) =>
+      ids.includes(taskID) ? ids.filter((id) => id !== taskID) : [...ids, taskID],
+    )
+  }
+
+  const bulkMoveTo = async (categoryID: string) => {
+    const pid = projectID()
+    const ids = selectedTaskIDs()
+    if (!pid || !categoryID || ids.length === 0) return
+    const targetCol = categories(board(), pid).find((col) => col.id === categoryID)
+    if (!targetCol) return
+    const result = bulkMoveTasks(board(), ids, categoryID)
+    if (result.movedTaskIDs.length === 0) return
+    let next = result.board
+    let automationApplied = false
+    for (const taskID of result.movedTaskIDs) {
+      const auto = applyAutomations(next, {
+        kind: "moved_to_category",
+        taskID,
+        toCategoryID: categoryID,
+      })
+      if (auto.appliedRuleIDs.length > 0) {
+        next = auto.board
+        automationApplied = true
+      }
+    }
+    const ok = await app.saveBoard(pid, next)
+    if (ok) {
+      app.toast("success", app.t("bulk.toast.moved", { count: result.movedTaskIDs.length, column: targetCol.name }))
+      if (automationApplied) app.toast("success", app.t("toast.automationApplied"))
+    }
+  }
+
+  const bulkAddTagAction = async (tagID: string) => {
+    const pid = projectID()
+    const ids = selectedTaskIDs()
+    if (!pid || !tagID || ids.length === 0) return
+    const tag = projectTags().find((item) => item.id === tagID)
+    if (!tag) return
+    const current = board()
+    const next = bulkAddTag(current, pid, ids, tagID)
+    if (next === current) return
+    const ok = await app.saveBoard(pid, next)
+    if (ok) {
+      app.toast("success", app.t("bulk.toast.tagAdded", { tag: tag.name, count: ids.length }))
+    }
+  }
+
+  const bulkRemoveTagAction = async (tagID: string) => {
+    const pid = projectID()
+    const ids = selectedTaskIDs()
+    if (!pid || !tagID || ids.length === 0) return
+    const tag = projectTags().find((item) => item.id === tagID)
+    if (!tag) return
+    const current = board()
+    const next = bulkRemoveTag(current, pid, ids, tagID)
+    if (next === current) return
+    const ok = await app.saveBoard(pid, next)
+    if (ok) {
+      app.toast("success", app.t("bulk.toast.tagRemoved", { tag: tag.name, count: ids.length }))
+    }
+  }
+
+  const bulkArchiveSelected = async () => {
+    const pid = projectID()
+    const ids = selectedTaskIDs()
+    if (!pid || ids.length === 0) return
+    const result = bulkArchiveTasks(board(), ids)
+    if (result.archivedCount === 0) return
+    const ok = await app.saveBoard(pid, result.board)
+    if (ok) {
+      setSelectedTaskIDs([])
+      app.toast("default", app.t("bulk.toast.archived", { count: result.archivedCount }))
+    }
   }
 
   const defaultCategoryID = () => {
@@ -190,7 +406,7 @@ export function Workspace() {
     if (!pid) return
     const current = selectedTask()
     if (!current) {
-      const first = firstVisibleTask(board(), pid, undefined, query(), selectedTagIDs())
+      const first = firstVisibleTask(board(), pid, undefined, query(), selectedTagIDs(), undefined, quickFilters())
       if (first) app.selectTask(first.id)
       return
     }
@@ -204,15 +420,15 @@ export function Workspace() {
       const index = cols.findIndex((c) => c.id === current.categoryID)
       const target = cols[Math.max(0, Math.min(cols.length - 1, index + dx))]
       if (!target) return
-      const targetList = visibleTasks(board(), pid, target.id, query(), selectedTagIDs())
-      const currentList = visibleTasks(board(), pid, current.categoryID, query(), selectedTagIDs())
+      const targetList = visibleTasks(board(), pid, target.id, query(), selectedTagIDs(), undefined, quickFilters())
+      const currentList = visibleTasks(board(), pid, current.categoryID, query(), selectedTagIDs(), undefined, quickFilters())
       const pos = currentList.findIndex((t) => t.id === current.id)
       const next = targetList[Math.max(0, Math.min(targetList.length - 1, pos))]
       if (next) app.selectTask(next.id)
       return
     }
     if (dy !== 0) {
-      const list = visibleTasks(board(), pid, current.categoryID, query(), selectedTagIDs())
+      const list = visibleTasks(board(), pid, current.categoryID, query(), selectedTagIDs(), undefined, quickFilters())
       const idx = list.findIndex((t) => t.id === current.id)
       const next = list[Math.max(0, Math.min(list.length - 1, idx + dy))]
       if (next) app.selectTask(next.id)
@@ -312,6 +528,7 @@ export function Workspace() {
 
       if (event.key === "Escape") {
         if (query()) setQuery("")
+        else if (selectedTaskIDs().length > 0) setSelectedTaskIDs([])
         else if (drawerOpen()) setDrawerOpen(false)
         else app.selectTask(undefined)
         return
@@ -593,7 +810,26 @@ export function Workspace() {
             </Show>
           </div>
 
-          <Show when={projectTags().length > 0 || hasActiveFilters()}>
+          <Show when={view() === "board"}>
+            <div class="kb-groupby" role="group" aria-label={app.t("swimlanes.label")}>
+              <span class="kb-groupby-label">{app.t("swimlanes.label")}</span>
+              <select
+                class="kb-select kb-groupby-select"
+                aria-label={app.t("swimlanes.label")}
+                data-groupby-select="true"
+                value={groupBy()}
+                onChange={(event) =>
+                  void app.updatePrefs({ groupBy: event.currentTarget.value as BoardGroupBy })
+                }
+              >
+                <option value="none">{app.t("swimlanes.none")}</option>
+                <option value="primaryTag">{app.t("swimlanes.primaryTag")}</option>
+                <option value="assignee">{app.t("swimlanes.assignee")}</option>
+              </select>
+            </div>
+          </Show>
+
+          <Show when={projectTags().length > 0}>
             <div class="kb-tags-filter" role="group" aria-label={app.t("tags.filter")} title={app.t("tags.filter.hint")}>
               <Show when={primaryTags().length > 0}>
                 <div class="kb-tags-group" data-tag-group="primary">
@@ -640,21 +876,125 @@ export function Workspace() {
                   </For>
                 </div>
               </Show>
-              <Show when={hasActiveFilters()}>
-                <span class="kb-tags-count" data-filter-count="true">
-                  {app.t("tags.filterCount", { shown: filteredTaskCount(), total: activeTasks().length })}
-                </span>
-                <button
-                  type="button"
-                  class="kb-search-clear kb-tags-clear"
-                  data-action="clear-filters"
-                  onClick={clearFilters}
-                >
-                  {app.t("tags.clearFilters")}
-                </button>
-              </Show>
             </div>
           </Show>
+
+          <div class="kb-quick-filters" role="group" aria-label={app.t("filters.quick.label")}>
+            <button
+              type="button"
+              class="kb-filter-chip"
+              data-filter-chip="running"
+              data-active={runningOnly() ? "true" : undefined}
+              aria-pressed={runningOnly()}
+              onClick={() => {
+                setRunningOnly((value) => !value)
+                setActivePresetID("")
+              }}
+            >
+              <span class="kb-dot" data-status="running" aria-hidden="true" />
+              <span>{app.t("filters.running")}</span>
+            </button>
+            <button
+              type="button"
+              class="kb-filter-chip"
+              data-filter-chip="overdue"
+              data-active={overdueOnly() ? "true" : undefined}
+              aria-pressed={overdueOnly()}
+              onClick={() => {
+                setOverdueOnly((value) => !value)
+                setActivePresetID("")
+              }}
+            >
+              <span>{app.t("filters.overdue")}</span>
+            </button>
+            <button
+              type="button"
+              class="kb-filter-chip"
+              data-filter-chip="blocked"
+              data-active={blockedOnly() ? "true" : undefined}
+              aria-pressed={blockedOnly()}
+              onClick={() => {
+                setBlockedOnly((value) => !value)
+                setActivePresetID("")
+              }}
+            >
+              <span>{app.t("filters.blocked")}</span>
+            </button>
+
+            <select
+              class="kb-select kb-filter-select"
+              aria-label={app.t("filters.assignee")}
+              data-filter-assignee="true"
+              value={assigneeFilter()}
+              onChange={(event) => {
+                setAssigneeFilter(event.currentTarget.value)
+                setActivePresetID("")
+              }}
+            >
+              <option value="">{app.t("filters.allAssignees")}</option>
+              <option value={UNASSIGNED_FILTER}>{app.t("filters.unassigned")}</option>
+              <For each={assignees()}>
+                {(name) => <option value={name}>{name}</option>}
+              </For>
+            </select>
+
+            <Show when={savedFilters().length > 0 || hasActiveFilters()}>
+              <span class="kb-tags-divider" aria-hidden="true" />
+            </Show>
+
+            <Show when={savedFilters().length > 0}>
+              <select
+                class="kb-select kb-filter-select"
+                aria-label={app.t("filters.presets")}
+                data-filter-preset-select="true"
+                value={activePresetID()}
+                onChange={(event) => applyFilterPreset(event.currentTarget.value)}
+              >
+                <option value="">{app.t("filters.presets.none")}</option>
+                <For each={savedFilters()}>
+                  {(preset) => <option value={preset.id}>{preset.name}</option>}
+                </For>
+              </select>
+            </Show>
+
+            <Show when={hasActiveFilters()}>
+              <button
+                type="button"
+                class="kb-filter-chip kb-filter-action"
+                data-action="save-filter-preset"
+                onClick={() => void saveCurrentFilterPreset()}
+              >
+                {app.t("filters.presets.save")}
+              </button>
+            </Show>
+
+            <Show when={activePresetID()}>
+              <button
+                type="button"
+                class="kb-filter-chip kb-filter-action kb-tone-danger"
+                data-action="delete-filter-preset"
+                title={app.t("filters.presets.delete")}
+                aria-label={app.t("filters.presets.delete")}
+                onClick={() => void removeActiveFilterPreset()}
+              >
+                ×
+              </button>
+            </Show>
+
+            <Show when={hasActiveFilters()}>
+              <span class="kb-tags-count" data-filter-count="true">
+                {app.t("tags.filterCount", { shown: filteredTaskCount(), total: activeTasks().length })}
+              </span>
+              <button
+                type="button"
+                class="kb-search-clear kb-tags-clear"
+                data-action="clear-filters"
+                onClick={clearFilters}
+              >
+                {app.t("tags.clearFilters")}
+              </button>
+            </Show>
+          </div>
         </div>
       </Show>
 
@@ -740,6 +1080,10 @@ export function Workspace() {
                     query={query()}
                     selectedID={app.selectedTaskID()}
                     tagIDs={selectedTagIDs()}
+                    quickFilters={quickFilters()}
+                    groupBy={groupBy()}
+                    selectedIDs={selectedTaskIDs()}
+                    onToggleSelectBulk={toggleSelectBulk}
                     onToggleTag={toggleTag}
                     onSelect={(id) => {
                       app.selectTask(id)
@@ -876,6 +1220,88 @@ export function Workspace() {
           }}
         />
       </Show>
+      <Show when={view() === "board" && selectedTaskIDs().length > 0}>
+        <div class="kb-bulk-bar" role="toolbar" aria-label={app.t("bulk.selected", { count: selectedTaskIDs().length })}>
+          <span class="kb-bulk-count" data-bulk-count="true">
+            {app.t("bulk.selected", { count: selectedTaskIDs().length })}
+          </span>
+
+          <select
+            class="kb-select kb-bulk-select"
+            aria-label={app.t("bulk.moveTo")}
+            data-bulk-action="move"
+            value=""
+            onChange={(event) => {
+              const target = event.currentTarget.value
+              event.currentTarget.value = ""
+              if (target) void bulkMoveTo(target)
+            }}
+          >
+            <option value="">{app.t("bulk.moveTo")}</option>
+            <For each={categories(board(), projectID())}>
+              {(col) => <option value={col.id}>{col.name}</option>}
+            </For>
+          </select>
+
+          <Show when={projectTags().length > 0}>
+            <select
+              class="kb-select kb-bulk-select"
+              aria-label={app.t("bulk.addTag")}
+              data-bulk-action="add-tag"
+              value=""
+              onChange={(event) => {
+                const tagID = event.currentTarget.value
+                event.currentTarget.value = ""
+                if (tagID) void bulkAddTagAction(tagID)
+              }}
+            >
+              <option value="">{app.t("bulk.addTag")}</option>
+              <For each={projectTags()}>
+                {(tag) => <option value={tag.id}>{tag.name}</option>}
+              </For>
+            </select>
+          </Show>
+
+          <Show when={removableTagIDs().length > 0}>
+            <select
+              class="kb-select kb-bulk-select"
+              aria-label={app.t("bulk.removeTag")}
+              data-bulk-action="remove-tag"
+              value=""
+              onChange={(event) => {
+                const tagID = event.currentTarget.value
+                event.currentTarget.value = ""
+                if (tagID) void bulkRemoveTagAction(tagID)
+              }}
+            >
+              <option value="">{app.t("bulk.removeTag")}</option>
+              <For each={removableTagIDs()}>
+                {(tag) => <option value={tag.id}>{tag.name}</option>}
+              </For>
+            </select>
+          </Show>
+
+          <Button
+            variant="neutral"
+            size="small"
+            icon="archive"
+            data-bulk-action="archive"
+            onClick={() => void bulkArchiveSelected()}
+          >
+            {app.t("bulk.archive")}
+          </Button>
+
+          <Button
+            variant="ghost"
+            size="small"
+            data-bulk-action="clear"
+            onClick={() => setSelectedTaskIDs([])}
+          >
+            {app.t("bulk.clear")}
+          </Button>
+        </div>
+      </Show>
+
       <Show when={showPalette()}>
         <CommandPalette commands={commands()} onClose={() => setShowPalette(false)} />
       </Show>

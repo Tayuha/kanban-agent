@@ -203,6 +203,17 @@ export type OverviewSnapshot = {
   updatedAt: number
 }
 
+export type SavedFilterPreset = {
+  id: string
+  name: string
+  query?: string
+  tagIDs?: readonly string[]
+  runningOnly?: boolean
+  overdueOnly?: boolean
+  blockedOnly?: boolean
+  assignee?: string
+}
+
 export type Board = {
   version: number
   /** Optional board presentation mode ("full" git+agents or "simple" engineering/architecture). */
@@ -219,6 +230,8 @@ export type Board = {
   automations?: readonly BoardAutomationRule[]
   /** Optional reusable task templates (capped at 50 per board). */
   taskTemplates?: readonly TaskTemplate[]
+  /** Optional saved filter presets (capped at 20 per board). */
+  savedFilters?: readonly SavedFilterPreset[]
   /** Optional customizable brand identity for client-facing summaries and PDF reports. */
   brandProfile?: BrandProfile
   tasks: readonly Task[]
@@ -228,6 +241,7 @@ export type Board = {
 export type BoardMap = Readonly<Record<string, Board>>
 
 export type BoardView = "board" | "schedule" | "overview" | "detail" | "archive" | "help"
+export type BoardGroupBy = "none" | "primaryTag" | "assignee"
 export type Alignment = "fit" | "scroll"
 export type Density = "comfortable" | "compact"
 export type ThemeMode = "system" | "light" | "dark"
@@ -259,6 +273,7 @@ export type TaskClaim = {
 
 export type Prefs = {
   view: BoardView
+  groupBy?: BoardGroupBy
   alignment: Alignment
   columnWidth: number
   density: Density

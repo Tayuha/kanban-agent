@@ -4,6 +4,7 @@ import type {
   AutomationTrigger,
   Board,
   BoardAutomationRule,
+  BoardGroupBy,
   BoardPreset,
   BrandProfile,
   Category,
@@ -11,6 +12,7 @@ import type {
   Locale,
   Prefs,
   RegisteredProject,
+  SavedFilterPreset,
   Tag,
   TagRole,
   Task,
@@ -29,6 +31,7 @@ export const MAX_TASK_LINKS = 20
 export const MAX_TASK_ACTIVITY = 30
 export const MAX_BOARD_AUTOMATIONS = 50
 export const MAX_TASK_TEMPLATES = 50
+export const MAX_SAVED_FILTERS = 20
 
 export const COLORS = [
   "#5b8def",
@@ -611,6 +614,82 @@ export function deleteTaskTemplate(board: Board, templateID: string): Board {
     return rest
   }
   return { ...board, taskTemplates: next }
+}
+
+export function normalizeBoardGroupBy(value: unknown): BoardGroupBy | undefined {
+  return value === "none" || value === "primaryTag" || value === "assignee" ? value : undefined
+}
+
+export function normalizeSavedFilterPreset(raw: unknown): SavedFilterPreset | undefined {
+  if (!isRecord(raw)) return undefined
+  if (typeof raw.id !== "string" || typeof raw.name !== "string") return undefined
+  const id = raw.id.trim()
+  const name = raw.name.trim().slice(0, 80)
+  if (!id || !name) return undefined
+  const query = typeof raw.query === "string" && raw.query.trim() ? raw.query.trim().slice(0, 200) : undefined
+  const tagIDs = Array.isArray(raw.tagIDs)
+    ? [...new Set((raw.tagIDs as unknown[]).filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((item) => item.trim()))]
+    : undefined
+  const runningOnly = raw.runningOnly === true ? true : undefined
+  const overdueOnly = raw.overdueOnly === true ? true : undefined
+  const blockedOnly = raw.blockedOnly === true ? true : undefined
+  const assignee = typeof raw.assignee === "string" && raw.assignee.trim() ? raw.assignee.trim().slice(0, 120) : undefined
+  return {
+    id,
+    name,
+    ...(query ? { query } : {}),
+    ...(tagIDs && tagIDs.length > 0 ? { tagIDs } : {}),
+    ...(runningOnly ? { runningOnly } : {}),
+    ...(overdueOnly ? { overdueOnly } : {}),
+    ...(blockedOnly ? { blockedOnly } : {}),
+    ...(assignee ? { assignee } : {}),
+  }
+}
+
+export function normalizeSavedFilters(value: unknown): SavedFilterPreset[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const presets: SavedFilterPreset[] = []
+  const seen = new Set<string>()
+  for (const raw of value) {
+    const preset = normalizeSavedFilterPreset(raw)
+    if (!preset || seen.has(preset.id)) continue
+    seen.add(preset.id)
+    presets.push(preset)
+    if (presets.length >= MAX_SAVED_FILTERS) break
+  }
+  return presets.length > 0 ? presets : undefined
+}
+
+/** Adds a saved filter preset to the board (capped at MAX_SAVED_FILTERS). */
+export function addSavedFilter(
+  board: Board,
+  preset: Omit<SavedFilterPreset, "id"> & { id?: string },
+): Board {
+  const current = board.savedFilters ?? []
+  if (current.length >= MAX_SAVED_FILTERS) return board
+  const candidate = normalizeSavedFilterPreset({
+    ...preset,
+    id: preset.id?.trim() || newID("flt"),
+  })
+  if (!candidate) return board
+  if (current.some((item) => item.id === candidate.id)) return board
+  return {
+    ...board,
+    savedFilters: [...current, candidate],
+  }
+}
+
+/** Deletes a saved filter preset, omitting `board.savedFilters` when none remain. */
+export function deleteSavedFilter(board: Board, presetID: string): Board {
+  const current = board.savedFilters
+  if (!current || current.length === 0) return board
+  const next = current.filter((item) => item.id !== presetID)
+  if (next.length === current.length) return board
+  if (next.length === 0) {
+    const { savedFilters: _removed, ...rest } = board
+    return rest
+  }
+  return { ...board, savedFilters: next }
 }
 
 export function normalizeKanbanMode(value: unknown): KanbanMode | undefined {
@@ -1701,6 +1780,102 @@ export function restoreTask(board: Board, taskID: string, now = Date.now()): Boa
   }
 }
 
+/** Moves multiple tasks to the end of `categoryID` in a single atomic board update. */
+export function bulkMoveTasks(
+  board: Board,
+  taskIDs: readonly string[],
+  categoryID: string,
+  now = Date.now(),
+): { board: Board; movedTaskIDs: string[] } {
+  const targets = new Set(taskIDs)
+  if (targets.size === 0) return { board, movedTaskIDs: [] }
+  let next = board
+  const movedTaskIDs: string[] = []
+  for (const id of targets) {
+    const task = next.tasks.find((item) => item.id === id)
+    if (!task || task.archived || task.categoryID === categoryID) continue
+    const updated = moveTask(next, id, categoryID, Number.MAX_SAFE_INTEGER, now)
+    if (updated !== next) {
+      next = updated
+      movedTaskIDs.push(id)
+    }
+  }
+  return { board: next, movedTaskIDs }
+}
+
+/** Adds a project tag to multiple tasks in a single atomic board update. */
+export function bulkAddTag(
+  board: Board,
+  projectID: string,
+  taskIDs: readonly string[],
+  tagID: string,
+  now = Date.now(),
+): Board {
+  const targets = new Set(taskIDs)
+  if (targets.size === 0) return board
+  if (!tagsOf(board, projectID).some((tag) => tag.id === tagID)) return board
+  let changed = false
+  const tasks = board.tasks.map((task) => {
+    if (!targets.has(task.id) || task.projectID !== projectID || task.archived) return task
+    if (task.tagIDs?.includes(tagID)) return task
+    changed = true
+    return {
+      ...task,
+      tagIDs: [...(task.tagIDs ?? []), tagID],
+      updatedAt: now,
+    }
+  })
+  return changed ? { ...board, tasks } : board
+}
+
+/** Removes a project tag from multiple tasks in a single atomic board update. */
+export function bulkRemoveTag(
+  board: Board,
+  projectID: string,
+  taskIDs: readonly string[],
+  tagID: string,
+  now = Date.now(),
+): Board {
+  const targets = new Set(taskIDs)
+  if (targets.size === 0) return board
+  let changed = false
+  const tasks = board.tasks.map((task) => {
+    if (!targets.has(task.id) || task.projectID !== projectID || task.archived) return task
+    if (!task.tagIDs?.includes(tagID)) return task
+    changed = true
+    const tagIDs = task.tagIDs.filter((id) => id !== tagID)
+    return {
+      ...task,
+      tagIDs: tagIDs.length > 0 ? tagIDs : undefined,
+      updatedAt: now,
+    }
+  })
+  return changed ? { ...board, tasks } : board
+}
+
+/** Archives multiple non-archived tasks in a single atomic board update. */
+export function bulkArchiveTasks(
+  board: Board,
+  taskIDs: readonly string[],
+  now = Date.now(),
+): { board: Board; archivedCount: number } {
+  const targets = new Set(taskIDs)
+  if (targets.size === 0) return { board, archivedCount: 0 }
+  let archivedCount = 0
+  const tasks = board.tasks.map((task) => {
+    if (!targets.has(task.id) || task.archived) return task
+    archivedCount += 1
+    return {
+      ...task,
+      archived: true,
+      archivedAt: now,
+      updatedAt: now,
+      activity: pushActivity(task.activity, makeActivityEvent("archived", now)),
+    }
+  })
+  return archivedCount > 0 ? { board: { ...board, tasks }, archivedCount } : { board, archivedCount: 0 }
+}
+
 export function deleteTask(board: Board, taskID: string): Board {
   const task = board.tasks.find((item) => item.id === taskID)
   if (!task) return board
@@ -2172,6 +2347,7 @@ export function normalizeBoard(input: Partial<Board> | undefined): Board {
   const mode = normalizeKanbanMode(input?.mode)
   const automations = normalizeAutomations(input?.automations)
   const taskTemplates = normalizeTaskTemplates(input?.taskTemplates)
+  const savedFilters = normalizeSavedFilters(input?.savedFilters)
   const brandProfile = normalizeBrandProfile(input?.brandProfile)
   return {
     version: BOARD_VERSION,
@@ -2182,6 +2358,7 @@ export function normalizeBoard(input: Partial<Board> | undefined): Board {
     ...(Object.keys(byProject).length > 0 ? { categoriesByProject: byProject } : {}),
     ...(automations ? { automations } : {}),
     ...(taskTemplates ? { taskTemplates } : {}),
+    ...(savedFilters ? { savedFilters } : {}),
     ...(brandProfile ? { brandProfile } : {}),
     tasks: renumbered,
   }

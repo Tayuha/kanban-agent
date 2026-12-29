@@ -3,6 +3,7 @@ import {
   addAutomation,
   addCategory,
   adoptProject,
+  addSavedFilter,
   addTag,
   addTaskTemplate,
   appendTaskActivity,
@@ -13,6 +14,10 @@ import {
   bindSession,
   blockingTasks,
   boardKey,
+  bulkAddTag,
+  bulkArchiveTasks,
+  bulkMoveTasks,
+  bulkRemoveTag,
   claimTask,
   categories,
   createTask,
@@ -21,6 +26,7 @@ import {
   DEFAULT_PREFS,
   deleteAutomation,
   deleteCategory,
+  deleteSavedFilter,
   deleteTag,
   deleteTask,
   deleteTaskTemplate,
@@ -32,6 +38,7 @@ import {
   hasManagedWorktree,
   isBoardLike,
   MAX_BOARD_AUTOMATIONS,
+  MAX_SAVED_FILTERS,
   MAX_TASK_ACTIVITY,
   MAX_TASK_LINKS,
   MAX_TASK_RUNS,
@@ -45,6 +52,7 @@ import {
   moveTaskToCategory,
   normalizeApprovalStatus,
   normalizeBoard,
+  normalizeBoardGroupBy,
   normalizeBoardPreset,
   normalizeDueDate,
   normalizeKanbanMode,
@@ -1891,5 +1899,99 @@ describe("v1.9 card activity timeline", () => {
     expect(normalized.tasks[0]!.activity).toHaveLength(30)
     expect(normalized.tasks[0]!.activity![0]!.id).toBe("ev_2")
     expect(normalized.tasks[0]!.activity![29]!.id).toBe("ev_31")
+  })
+})
+
+describe("v1.7 swimlanes, savedFilters, and bulk helpers", () => {
+  it("normalizes BoardGroupBy strictly", () => {
+    expect(normalizeBoardGroupBy("none")).toBe("none")
+    expect(normalizeBoardGroupBy("primaryTag")).toBe("primaryTag")
+    expect(normalizeBoardGroupBy("assignee")).toBe("assignee")
+    expect(normalizeBoardGroupBy("invalid")).toBeUndefined()
+    expect(normalizeBoardGroupBy(null)).toBeUndefined()
+    expect(normalizeBoardGroupBy(undefined)).toBeUndefined()
+  })
+
+  it("adds, normalizes, caps at 20, and deletes saved filter presets cleanly", () => {
+    expect(MAX_SAVED_FILTERS).toBe(20)
+    let board = defaultBoard()
+    expect("savedFilters" in normalizeBoard(board)).toBe(false)
+
+    board = addSavedFilter(board, {
+      id: "flt_1",
+      name: "  Overdue Blocked  ",
+      query: "  api  ",
+      tagIDs: ["t1", "t1", "  t2  ", ""],
+      overdueOnly: true,
+      blockedOnly: true,
+      runningOnly: false,
+      assignee: "  Ana  ",
+    })
+    expect(board.savedFilters).toEqual([
+      {
+        id: "flt_1",
+        name: "Overdue Blocked",
+        query: "api",
+        tagIDs: ["t1", "t2"],
+        overdueOnly: true,
+        blockedOnly: true,
+        assignee: "Ana",
+      },
+    ])
+    expect(normalizeBoard(board).savedFilters).toEqual(board.savedFilters)
+
+    // Duplicate ID ignored
+    expect(addSavedFilter(board, { id: "flt_1", name: "Dup" })).toBe(board)
+
+    // Cap at 20 presets
+    for (let i = 2; i <= 25; i++) {
+      board = addSavedFilter(board, { id: `flt_${i}`, name: `Preset ${i}`, runningOnly: true })
+    }
+    expect(board.savedFilters).toHaveLength(20)
+
+    // Delete removes entry and omits field when empty
+    let cleared = board
+    for (const preset of [...(board.savedFilters ?? [])]) {
+      cleared = deleteSavedFilter(cleared, preset.id)
+    }
+    expect("savedFilters" in cleared).toBe(false)
+  })
+
+  it("performs atomic bulk move, add/remove tag, and archive mutations", () => {
+    let board = addTag(defaultBoard(), PROJECT, "Frontend", "#5b8def", "primary")
+    board = addTag(board, PROJECT, "Urgent", "#d05c5c")
+    const fe = tagsOf(board, PROJECT)[0]!
+    const urgent = tagsOf(board, PROJECT)[1]!
+    board = createTask(board, input({ id: "b1", branch: "feature/b1", categoryID: "todo", tagIDs: [fe.id], now: 1 }))
+    board = createTask(board, input({ id: "b2", branch: "feature/b2", categoryID: "todo", now: 2 }))
+    board = createTask(board, input({ id: "b3", branch: "feature/b3", categoryID: "in-progress", now: 3 }))
+
+    // bulkMoveTasks skips cards already in target category
+    const moved = bulkMoveTasks(board, ["b1", "b2", "b3"], "in-progress", 10)
+    expect(moved.movedTaskIDs).toEqual(["b1", "b2"])
+    expect(tasksFor(moved.board, PROJECT, "in-progress").map((t) => t.id)).toEqual(["b3", "b1", "b2"])
+
+    // bulkAddTag avoids duplicate tag IDs and rejects foreign tags
+    expect(bulkAddTag(moved.board, PROJECT, ["b1", "b2"], "missing")).toBe(moved.board)
+    const tagged = bulkAddTag(moved.board, PROJECT, ["b1", "b2"], fe.id, 11)
+    expect(tagged.tasks.find((t) => t.id === "b1")!.tagIDs).toEqual([fe.id])
+    expect(tagged.tasks.find((t) => t.id === "b2")!.tagIDs).toEqual([fe.id])
+    const taggedUrgent = bulkAddTag(tagged, PROJECT, ["b1", "b2"], urgent.id, 12)
+    expect(taggedUrgent.tasks.find((t) => t.id === "b1")!.tagIDs).toEqual([fe.id, urgent.id])
+
+    // bulkRemoveTag clears empty tagIDs arrays
+    const untagged = bulkRemoveTag(taggedUrgent, PROJECT, ["b1", "b2"], fe.id, 13)
+    expect(untagged.tasks.find((t) => t.id === "b1")!.tagIDs).toEqual([urgent.id])
+    const cleared = bulkRemoveTag(untagged, PROJECT, ["b2"], urgent.id, 14)
+    expect(cleared.tasks.find((t) => t.id === "b2")!.tagIDs).toBeUndefined()
+
+    // bulkArchiveTasks archives only non-archived cards and logs activity
+    const archived = bulkArchiveTasks(cleared, ["b1", "b2"], 15)
+    expect(archived.archivedCount).toBe(2)
+    expect(archived.board.tasks.find((t) => t.id === "b1")!.archived).toBe(true)
+    expect(archived.board.tasks.find((t) => t.id === "b2")!.archived).toBe(true)
+    expect(archived.board.tasks.find((t) => t.id === "b3")!.archived).toBe(false)
+    expect(archived.board.tasks.find((t) => t.id === "b1")!.activity?.at(-1)?.type).toBe("archived")
+    expect(bulkArchiveTasks(archived.board, ["b1", "b2"], 16).archivedCount).toBe(0)
   })
 })
