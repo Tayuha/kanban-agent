@@ -1433,7 +1433,24 @@ describe("HTTP + SSE server", () => {
   it("runs POST /api/harnesses/opencode/discover and updates the persisted cache", async () => {
     const configDir = await makeTempDir("ka-cfg-disc-")
     const dataDir = await makeTempDir("ka-data-disc-")
-    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
+    const discoverCalls: { projectRoot?: string }[] = []
+    const server = await startKanbanServer({
+      port: 0,
+      configDir,
+      dataDir,
+      writeRuntimeFile: false,
+      discoverOpenCode: async (options) => {
+        discoverCalls.push(options)
+        return {
+          updatedAt: 424242,
+          models: [
+            { id: "anthropic/claude-sonnet-4", supportedEfforts: ["low", "high"] },
+            { id: "custom/my-model" },
+          ],
+          agents: [{ id: "reviewer", description: "Reviews code" }],
+        }
+      },
+    })
     servers.push(server)
     const authHeaders = {
       Authorization: `Bearer ${server.token}`,
@@ -1449,6 +1466,7 @@ describe("HTTP + SSE server", () => {
       body: JSON.stringify({ projectId: "missing-project" }),
     })
     expect(unknownProject.status).toBe(404)
+    expect(discoverCalls).toEqual([])
 
     const discoverRes = await fetch(`${server.url}/api/harnesses/opencode/discover`, {
       method: "POST",
@@ -1461,16 +1479,31 @@ describe("HTTP + SSE server", () => {
       models: { id: string; supportedEfforts?: string[] }[]
       agents: { id: string; description?: string }[]
     }
-    expect(typeof body.updatedAt).toBe("number")
-    expect(Array.isArray(body.models)).toBe(true)
-    expect(Array.isArray(body.agents)).toBe(true)
+    expect(body).toEqual({
+      updatedAt: 424242,
+      models: [
+        { id: "anthropic/claude-sonnet-4", supportedEfforts: ["low", "high"] },
+        { id: "custom/my-model" },
+      ],
+      agents: [{ id: "reviewer", description: "Reviews code" }],
+    })
+    expect(discoverCalls).toEqual([{}])
 
     const prefsRes = await fetch(`${server.url}/api/prefs`, { headers: authHeaders })
     const prefs = (await prefsRes.json()) as {
-      discoveredOpenCode?: { updatedAt: number; models: unknown[]; agents: unknown[] }
+      discoveredOpenCode?: {
+        updatedAt: number
+        models: { id: string; supportedEfforts?: string[] }[]
+        agents: { id: string; description?: string }[]
+      }
     }
-    expect(prefs.discoveredOpenCode?.updatedAt).toBe(body.updatedAt)
-    expect(prefs.discoveredOpenCode?.models).toHaveLength(body.models.length)
-    expect(prefs.discoveredOpenCode?.agents).toHaveLength(body.agents.length)
+    expect(prefs.discoveredOpenCode).toEqual({
+      updatedAt: 424242,
+      models: [
+        { id: "anthropic/claude-sonnet-4", supportedEfforts: ["low", "high"] },
+        { id: "custom/my-model" },
+      ],
+      agents: [{ id: "reviewer", description: "Reviews code" }],
+    })
   })
 })

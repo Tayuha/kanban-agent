@@ -41,7 +41,9 @@ import {
   discoverOpenCodeDynamic,
   dispatchTaskToHarness,
   HeadlessProcessRegistry,
+  type DiscoverOpenCodeOptions,
   type DispatchMode,
+  type OpenCodeDiscoveryResult,
 } from "./harness-dispatch.ts"
 import { LiveAggregator } from "./live.ts"
 import { ProjectRegistry } from "./registry.ts"
@@ -74,6 +76,10 @@ const MIME_TYPES: Record<string, string> = {
   ".map": "application/json; charset=utf-8",
 }
 
+export type OpenCodeDiscoverer = (
+  options: DiscoverOpenCodeOptions,
+) => Promise<OpenCodeDiscoveryResult>
+
 export type ServerOptions = {
   host?: string
   port?: number
@@ -83,6 +89,8 @@ export type ServerOptions = {
   token?: string
   writeRuntimeFile?: boolean
   ttlMs?: number
+  /** Optional discoverer override for tests (defaults to live `opencode` CLI discovery). */
+  discoverOpenCode?: OpenCodeDiscoverer
 }
 
 export type KanbanServer = {
@@ -424,7 +432,8 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
         }
         projectRoot = project.root
       }
-      const discovery = await discoverOpenCodeDynamic(projectRoot ? { projectRoot } : {})
+      const discoverOpenCode = options.discoverOpenCode ?? discoverOpenCodeDynamic
+      const discovery = await discoverOpenCode(projectRoot ? { projectRoot } : {})
       const prefs = await registry.updatePrefs({ discoveredOpenCode: discovery })
       broadcast("prefs.changed", prefs)
       sendJson(res, 200, {

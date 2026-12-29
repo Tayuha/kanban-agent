@@ -356,6 +356,83 @@ describe("discoverHarnessAgents", () => {
     expect(discovery.agents.find((a) => a.id === "reviewer")?.description).toBe("Reviews code")
   })
 
+  it("only parses explicit effort fields and #variant tokens from OpenCode CLI output", async () => {
+    const homeDir = await makeTempDir("ka-disp-effort-text-")
+    const discovery = await discoverOpenCodeDynamic({
+      homeDir,
+      env: { PATH: "", XDG_CONFIG_HOME: join(homeDir, ".config") },
+      platform: "linux",
+      commandRunner: async (args) => {
+        if (args[0] === "models") {
+          return [
+            "meta/plain-model Fast model with low latency and max tokens",
+            "custom/field-model (variants: low, high)",
+            "custom/prose-field-model effort: low latency",
+            "custom/flag-model --effort medium",
+            "custom/hash-model #xhigh",
+          ].join("\n")
+        }
+        return "[]"
+      },
+    })
+
+    expect(discovery.models.find((m) => m.id === "meta/plain-model")?.supportedEfforts).toBeUndefined()
+    expect(discovery.models.find((m) => m.id === "custom/field-model")?.supportedEfforts).toEqual(["low", "high"])
+    expect(discovery.models.find((m) => m.id === "custom/prose-field-model")?.supportedEfforts).toBeUndefined()
+    expect(discovery.models.find((m) => m.id === "custom/flag-model")?.supportedEfforts).toEqual(["medium"])
+    expect(discovery.models.find((m) => m.id === "custom/hash-model")?.supportedEfforts).toEqual(["xhigh"])
+  })
+
+  it("runs dynamic OpenCode discovery with an explicit opencodeBinary instead of cliPath", async () => {
+    const homeDir = await makeTempDir("ka-disp-bin-home-")
+    const binDir = await makeTempDir("ka-disp-bin-disc-")
+    const env: NodeJS.ProcessEnv = { PATH: "", XDG_CONFIG_HOME: join(homeDir, ".config") }
+    let opencodeBinary: string
+    if (process.platform === "win32") {
+      const pkgDir = join(binDir, "node_modules", "opencode-fake")
+      await mkdir(pkgDir, { recursive: true })
+      await writeFile(
+        join(pkgDir, "cli.js"),
+        [
+          "const args = process.argv.slice(2)",
+          'if (args[0] === "models") console.log("custom/binary-model #high")',
+          'else if (args[0] === "debug" && args[1] === "agents") console.log(JSON.stringify([{ id: "binary-agent" }]))',
+        ].join("\n"),
+        "utf8",
+      )
+      opencodeBinary = join(binDir, "opencode.cmd")
+      await writeFile(
+        opencodeBinary,
+        `@ECHO off\r\n"%_prog%" "%dp0%\\node_modules\\opencode-fake\\cli.js" %*\r\n`,
+        "utf8",
+      )
+    } else {
+      opencodeBinary = join(binDir, "opencode")
+      await writeFile(
+        opencodeBinary,
+        [
+          "#!/bin/sh",
+          'if [ "$1" = "models" ]; then echo "custom/binary-model #high"; exit 0; fi',
+          'if [ "$1" = "debug" ] && [ "$2" = "agents" ]; then echo \'[{"id":"binary-agent"}]\'; exit 0; fi',
+          "exit 0",
+        ].join("\n"),
+        { mode: 0o755 },
+      )
+    }
+
+    const discovery = await discoverOpenCodeDynamic({
+      homeDir,
+      env,
+      platform: process.platform,
+      opencodeBinary,
+      // Must not be used as the OpenCode binary (it points at the kanban-agent CLI).
+      cliPath: join(binDir, "kanban-agent"),
+    })
+
+    expect(discovery.models.find((m) => m.id === "custom/binary-model")?.supportedEfforts).toEqual(["high"])
+    expect(discovery.agents.find((a) => a.id === "binary-agent")).toBeDefined()
+  })
+
   it("handles corrupt config files gracefully", async () => {
     const homeDir = await makeTempDir("ka-disp-corrupt-")
     await mkdir(join(homeDir, ".config", "opencode"), { recursive: true })
@@ -615,6 +692,43 @@ describe("dispatchTaskToHarness", () => {
         projectRoot,
         model: "anthropic/claude-sonnet-4",
         effort: "xhigh",
+        dryRun: true,
+        env: { PATH: "" },
+      }),
+    ).rejects.toMatchObject({ name: "DispatchError", code: "invalid_argument" })
+
+    await expect(
+      dispatchTaskToHarness({
+        harnessId: "opencode",
+        task,
+        projectRoot,
+        model: "deepseek/deepseek-chat",
+        effort: "high",
+        dryRun: true,
+        env: { PATH: "" },
+      }),
+    ).rejects.toMatchObject({ name: "DispatchError", code: "invalid_argument" })
+
+    await expect(
+      dispatchTaskToHarness({
+        harnessId: "opencode",
+        task,
+        projectRoot,
+        model: "custom/no-variants",
+        effort: "high",
+        dryRun: true,
+        env: { PATH: "" },
+      }),
+    ).rejects.toMatchObject({ name: "DispatchError", code: "invalid_argument" })
+
+    await expect(
+      dispatchTaskToHarness({
+        harnessId: "antigravity",
+        task,
+        projectRoot,
+        mode: "terminal",
+        model: "unknown-model",
+        effort: "low",
         dryRun: true,
         env: { PATH: "" },
       }),

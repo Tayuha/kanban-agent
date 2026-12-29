@@ -86,6 +86,8 @@ export type DiscoverOpenCodeOptions = {
   platform?: NodeJS.Platform
   projectRoot?: string
   cliPath?: string
+  /** Explicit path to the OpenCode CLI binary (overrides PATH detection). */
+  opencodeBinary?: string
   nodeExecPath?: string
   timeoutMs?: number
   /** Test hook replacing the `opencode` CLI invocation (never shell). */
@@ -725,10 +727,46 @@ function stripAnsi(text: string): string {
 }
 
 function parseEffortListText(text: string): ReasoningEffort[] | undefined {
-  const found = normalizeReasoningEfforts(
-    [...text.matchAll(/\b(low|medium|high|xhigh|max)\b/gi)].map((match) => match[1]!.toLowerCase()),
-  )
-  return found
+  const found: ReasoningEffort[] = []
+
+  // Explicit #variant tokens, e.g. "#high" or "#low,#medium".
+  for (const match of text.matchAll(/(?:^|[\s,;|(\[])#(low|medium|high|xhigh|max)\b/gi)) {
+    const effort = normalizeReasoningEffort(match[1])
+    if (effort) found.push(effort)
+  }
+
+  // Explicit variant/effort fields, e.g. "variants: low, high" or "effort=[medium]".
+  // Every token in the field value must be a valid effort so prose like
+  // "variants: low latency" is not misread as an effort list.
+  const fieldPattern =
+    /\b(?:supportedEfforts?|reasoningEfforts?|efforts?|variants?)\b["']?\s*(?::|=)\s*(?:\[([^\]]*)\]|"([^"]*)"|'([^']*)'|([^\n\r;|]*))/gi
+  for (const match of text.matchAll(fieldPattern)) {
+    const raw = (match[1] ?? match[2] ?? match[3] ?? match[4] ?? "").replace(/\([^)]*\)/g, " ")
+    const tokens = raw
+      .split(/[\s,/]+/)
+      .map((part) => part.replace(/^["'[\]()]+|["'[\]().]+$/g, ""))
+      .filter(Boolean)
+    if (tokens.length === 0) continue
+    const parsed: ReasoningEffort[] = []
+    let valid = true
+    for (const token of tokens) {
+      const effort = normalizeReasoningEffort(token)
+      if (!effort) {
+        valid = false
+        break
+      }
+      parsed.push(effort)
+    }
+    if (valid) found.push(...parsed)
+  }
+
+  // CLI-style flags, e.g. "--variant high" or "--effort=medium".
+  for (const match of text.matchAll(/--(?:variant|effort)(?:=|\s+)(low|medium|high|xhigh|max)\b/gi)) {
+    const effort = normalizeReasoningEffort(match[1])
+    if (effort) found.push(effort)
+  }
+
+  return normalizeReasoningEfforts(found)
 }
 
 function parseOpenCodeModelsOutput(raw: string): { id: string; supportedEfforts?: ReasoningEffort[] }[] {
@@ -988,7 +1026,10 @@ export async function discoverOpenCodeDynamic(
   })
   const detection = detections.find((item) => item.id === "opencode")
   const configPath = detection?.configPath ?? join(homeDir, ".config", "opencode", "opencode.json")
-  const binaryPath = detection?.binaryPath ?? options.cliPath
+  const binaryPath =
+    options.opencodeBinary ??
+    detection?.binaryPath ??
+    findBinaryInPath("opencode", { env, platform })
   const nodeExecPath = options.nodeExecPath ?? process.execPath
 
   const run =
@@ -1689,17 +1730,23 @@ export async function dispatchTaskToHarness(
     const supported = supportedEffortsForModel(harnessId, model, {
       discoveredOpenCode: options.discoveredOpenCode,
     })
-    if (supported) {
-      if (!supported.includes(normalized)) {
+    if (!supported || supported.length === 0) {
+      if (harnessId === "opencode" || harnessId === "antigravity") {
         throw new DispatchError(
-          `Model "${model ?? harnessId}" does not support reasoning effort "${normalized}". Supported: ${supported.join(", ")}.`,
+          `Model "${model ?? harnessId}" does not support reasoning effort "${normalized}".`,
           "invalid_argument",
           400,
         )
       }
-    } else if (harnessId !== "opencode" && harnessId !== "antigravity") {
       throw new DispatchError(
         `Harness "${harnessId}" does not support reasoning effort.`,
+        "invalid_argument",
+        400,
+      )
+    }
+    if (!supported.includes(normalized)) {
+      throw new DispatchError(
+        `Model "${model ?? harnessId}" does not support reasoning effort "${normalized}". Supported: ${supported.join(", ")}.`,
         "invalid_argument",
         400,
       )
