@@ -39,6 +39,11 @@ export type BrandProfile = {
   footerText?: string
 }
 
+export type BrandPreset = BrandProfile & {
+  id: string
+  label: string
+}
+
 export type WorktreeMode = "branch" | "detached"
 
 export type ReasoningEffort = "low" | "medium" | "high" | "xhigh" | "max"
@@ -370,6 +375,8 @@ export type Prefs = {
   defaultHandoffAction: HandoffAction
   executionProfiles?: readonly ExecutionProfile[]
   discoveredOpenCode?: OpenCodeDiscovery
+  /** Reusable brand identities saved across projects (capped at 20). */
+  brandPresets?: readonly BrandPreset[]
   worktreeBaseDir?: string
   lastProjectID?: string
   lastBoardKey?: string

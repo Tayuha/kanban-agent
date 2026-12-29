@@ -65,6 +65,7 @@ import { BoardWatcher, boardEtag } from "./watcher.ts"
 
 const VERSION = "0.1.0"
 const MAX_JSON_BODY = 256 * 1024
+const MAX_PREFS_BODY = 2 * 1024 * 1024
 const MAX_BOARD_BODY = MAX_BOARD_BYTES + 256 * 1024
 
 const MIME_TYPES: Record<string, string> = {
@@ -404,7 +405,7 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
     }
 
     if (method === "PUT" && path === "/api/prefs") {
-      const patch = await readJsonBody(req)
+      const patch = await readJsonBody(req, MAX_PREFS_BODY)
       const prefs = await registry.updatePrefs(patch)
       broadcast("prefs.changed", prefs)
       sendJson(res, 200, prefs)
@@ -1261,6 +1262,7 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
           }
           mode = body.mode
         }
+        resolveDispatchMode(harnessId, mode)
         if (body.model !== undefined && typeof body.model !== "string") {
           sendJson(res, 400, { error: "model must be a string." })
           return

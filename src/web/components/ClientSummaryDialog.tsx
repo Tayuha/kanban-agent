@@ -3,10 +3,12 @@ import {
   addMeetingSnapshot,
   deleteMeetingSnapshot,
   normalizeBrandProfile,
+  safeBrandLogoUrl,
   setBrandProfile,
   tagsOf,
   updateTag,
 } from "../../shared/board.ts"
+import type { BrandPreset } from "../../shared/types.ts"
 import {
   buildClientSummary,
   buildMeetingSnapshot,
@@ -20,6 +22,11 @@ import { Button, Dialog } from "../ui/primitives.tsx"
 function isItemDone(item: { completed?: boolean; status?: string }): boolean {
   return item.completed === true || item.status === "completed"
 }
+
+const MAX_LOGO_UPLOAD_BYTES = 350 * 1024
+const MAX_BRAND_PRESETS = 20
+const SUPPORTED_LOGO_FILE_RE = /\.(png|jpe?g|webp|svg)$/i
+const SUPPORTED_LOGO_ACCEPT = ".png,.jpg,.jpeg,.webp,.svg,image/png,image/jpeg,image/webp,image/svg+xml"
 
 export function ClientSummaryDialog(props: {
   projectID: string
@@ -45,6 +52,12 @@ export function ClientSummaryDialog(props: {
   const [brandPrimary, setBrandPrimary] = createSignal("#2563eb")
   const [brandSecondary, setBrandSecondary] = createSignal("#0f172a")
   const [brandFooter, setBrandFooter] = createSignal("")
+  const [presetLabel, setPresetLabel] = createSignal("")
+  const [selectedPresetID, setSelectedPresetID] = createSignal("")
+
+  const brandPresets = () => app.prefs().brandPresets ?? []
+  const selectedPreset = () => brandPresets().find((preset) => preset.id === selectedPresetID())
+  const brandLogoPreview = createMemo(() => safeBrandLogoUrl(brandLogo()))
 
   createEffect(() => {
     const b = savedBrand()
@@ -96,6 +109,87 @@ export function ClientSummaryDialog(props: {
     setBrandSecondary("#0f172a")
     setBrandFooter("")
     app.toast("default", app.t("summary.brand.cleared"))
+  }
+
+  const applyPreset = (preset: BrandPreset) => {
+    setBrandName(preset.name ?? "")
+    setBrandSubtitle(preset.subtitle ?? "")
+    setBrandClient(preset.clientName ?? "")
+    setBrandLogo(preset.logoUrl ?? "")
+    setBrandPrimary(preset.primaryColor ?? "#2563eb")
+    setBrandSecondary(preset.secondaryColor ?? "#0f172a")
+    setBrandFooter(preset.footerText ?? "")
+  }
+
+  const loadPreset = (id: string) => {
+    setSelectedPresetID(id)
+    const preset = brandPresets().find((item) => item.id === id)
+    if (!preset) return
+    applyPreset(preset)
+    app.toast("success", app.t("summary.brand.library.loaded"), preset.label)
+  }
+
+  const savePreset = async () => {
+    const profile = normalizeBrandProfile({
+      name: brandName(),
+      subtitle: brandSubtitle(),
+      clientName: brandClient(),
+      logoUrl: brandLogo(),
+      primaryColor: brandPrimary(),
+      secondaryColor: brandSecondary(),
+      footerText: brandFooter(),
+    })
+    if (!profile) {
+      app.toast("error", app.t("summary.brand.library.empty"))
+      return
+    }
+    const existing = brandPresets()
+    if (existing.length >= MAX_BRAND_PRESETS) {
+      app.toast("error", app.t("summary.brand.library.full", { max: MAX_BRAND_PRESETS }))
+      return
+    }
+    const label = (presetLabel().trim() || brandName().trim() || profile.name || "Brand").slice(0, 80)
+    const id = `brand_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+    const next: BrandPreset[] = [...existing, { ...profile, id, label }]
+    if (!(await app.updatePrefs({ brandPresets: next }))) return
+    setSelectedPresetID(id)
+    setPresetLabel("")
+    app.toast("success", app.t("summary.brand.library.saved"), label)
+  }
+
+  const deletePreset = async () => {
+    const id = selectedPresetID()
+    const preset = selectedPreset()
+    if (!id || !preset) return
+    const next = brandPresets().filter((item) => item.id !== id)
+    if (!(await app.updatePrefs({ brandPresets: next }))) return
+    setSelectedPresetID("")
+    app.toast("default", app.t("summary.brand.library.deleted"), preset.label)
+  }
+
+  const handleLogoFile = (file: File | undefined) => {
+    if (!file) return
+    if (!SUPPORTED_LOGO_FILE_RE.test(file.name)) {
+      app.toast("error", app.t("summary.brand.upload.invalidType"))
+      return
+    }
+    if (file.size > MAX_LOGO_UPLOAD_BYTES) {
+      app.toast("error", app.t("summary.brand.upload.tooLarge"))
+      return
+    }
+    const reader = new FileReader()
+    reader.onerror = () => app.toast("error", app.t("summary.brand.upload.readError"))
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : ""
+      const safe = safeBrandLogoUrl(result)
+      if (!safe) {
+        app.toast("error", app.t("summary.brand.upload.invalid"))
+        return
+      }
+      setBrandLogo(safe)
+      app.toast("success", app.t("summary.brand.upload.done"), file.name)
+    }
+    reader.readAsDataURL(file)
   }
 
   const toggleTagVisible = (tagID: string, currentlyVisible: boolean) => {
@@ -360,6 +454,40 @@ export function ClientSummaryDialog(props: {
                   onInput={(e) => setBrandLogo(e.currentTarget.value)}
                 />
               </label>
+              <div
+                class="kb-field kb-summary-brand-full kb-summary-brand-upload"
+                data-brand-upload="true"
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault()
+                  handleLogoFile(e.dataTransfer?.files?.[0])
+                }}
+              >
+                <span>{app.t("summary.brand.upload.label")}</span>
+                <div class="kb-summary-brand-upload-row">
+                  <input
+                    type="file"
+                    accept={SUPPORTED_LOGO_ACCEPT}
+                    data-brand-input="logo-file"
+                    aria-label={app.t("summary.brand.upload.label")}
+                    onChange={(e) => {
+                      const input = e.currentTarget
+                      handleLogoFile(input.files?.[0])
+                      input.value = ""
+                    }}
+                  />
+                  <Show when={brandLogoPreview()}>
+                    {(src) => (
+                      <img
+                        class="kb-summary-brand-logo-preview"
+                        src={src()}
+                        alt={app.t("summary.brand.upload.preview")}
+                      />
+                    )}
+                  </Show>
+                </div>
+                <span class="kb-note">{app.t("summary.brand.upload.hint")}</span>
+              </div>
               <label class="kb-field">
                 <span>{app.t("summary.brand.primaryColor")}</span>
                 <div class="kb-color-pair">
@@ -403,6 +531,58 @@ export function ClientSummaryDialog(props: {
                   onInput={(e) => setBrandFooter(e.currentTarget.value)}
                 />
               </label>
+            </div>
+            <div class="kb-summary-brand-library" data-brand-library="true">
+              <span class="kb-summary-brand-library-title">{app.t("summary.brand.library.title")}</span>
+              <div class="kb-summary-brand-library-row">
+                <select
+                  class="kb-select"
+                  data-brand-library="select"
+                  aria-label={app.t("summary.brand.library.title")}
+                  value={selectedPresetID()}
+                  onChange={(e) => loadPreset(e.currentTarget.value)}
+                >
+                  <option value="">{app.t("summary.brand.library.select")}</option>
+                  <For each={brandPresets()}>
+                    {(preset) => <option value={preset.id}>{preset.label}</option>}
+                  </For>
+                </select>
+                <Button
+                  variant="ghost"
+                  size="small"
+                  disabled={!selectedPreset()}
+                  data-action="delete-brand-preset"
+                  onClick={() => void deletePreset()}
+                >
+                  {app.t("summary.brand.library.delete")}
+                </Button>
+              </div>
+              <div class="kb-summary-brand-library-row">
+                <input
+                  class="kb-input"
+                  type="text"
+                  data-brand-input="preset-label"
+                  aria-label={app.t("summary.brand.library.label")}
+                  placeholder={app.t("summary.brand.library.labelPlaceholder")}
+                  value={presetLabel()}
+                  onInput={(e) => setPresetLabel(e.currentTarget.value)}
+                />
+                <Button
+                  variant="neutral"
+                  size="small"
+                  disabled={brandPresets().length >= MAX_BRAND_PRESETS}
+                  data-action="save-brand-preset"
+                  onClick={() => void savePreset()}
+                >
+                  {app.t("summary.brand.library.save")}
+                </Button>
+              </div>
+              <p class="kb-note">
+                {app.t("summary.brand.library.hint", {
+                  count: brandPresets().length,
+                  max: MAX_BRAND_PRESETS,
+                })}
+              </p>
             </div>
           </section>
         </Show>
