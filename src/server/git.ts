@@ -1,22 +1,25 @@
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
-import { mkdir, realpath } from "node:fs/promises"
+import { mkdir, open, realpath, stat } from "node:fs/promises"
 import { isAbsolute, join, relative, resolve } from "node:path"
 import { promisify } from "node:util"
 import { slugify, validateBranch } from "../shared/board.ts"
 import { baseName } from "../shared/projects.ts"
 import { normalizePath } from "../shared/status.ts"
-import type { VcsFile, VcsSummary, WorktreeMode } from "../shared/types.ts"
+import type { VcsDiff, VcsFile, VcsSummary, WorktreeMode } from "../shared/types.ts"
 
 const execFileAsync = promisify(execFile)
 const GIT_TIMEOUT_MS = 15_000
 const GIT_MAX_BUFFER = 4 * 1024 * 1024
+const DEFAULT_DIFF_MAX_BYTES = 200_000
+const MAX_DIFF_LIMIT_BYTES = 5 * 1024 * 1024
 
 export type GitErrorCode =
   | "not_git"
   | "invalid_branch"
   | "invalid_base"
+  | "invalid_path"
   | "branch_exists"
   | "not_worktree"
   | "dirty"
@@ -491,5 +494,172 @@ export async function getVcsChanges(
     }
   } catch {
     return undefined
+  }
+}
+
+export type GetVcsDiffOptions = {
+  file?: string
+  maxBytes?: number
+}
+
+function sanitizeDiffPath(file: string): string {
+  const trimmed = file.trim()
+  if (!trimmed || trimmed.length > 2048 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+    throw new GitError("invalid_path", "Invalid file path.")
+  }
+  if (isAbsolute(trimmed) || /^[a-zA-Z]:/.test(trimmed) || trimmed.startsWith("\\\\") || trimmed.startsWith("//")) {
+    throw new GitError("invalid_path", "File path must be relative to the repository root.")
+  }
+  const normalized = trimmed.replace(/\\/g, "/")
+  const segments = normalized.split("/")
+  if (segments.some((segment) => segment === "" || segment === "." || segment === "..")) {
+    throw new GitError("invalid_path", "File path escapes the repository root.")
+  }
+  return normalized
+}
+
+function truncateUtf8(text: string, maxBytes: number): { diff: string; truncated: boolean } {
+  const buffer = Buffer.from(text, "utf8")
+  if (buffer.length <= maxBytes) return { diff: text, truncated: false }
+  let end = maxBytes
+  while (end > 0 && (buffer[end]! & 0xc0) === 0x80) end -= 1
+  return { diff: buffer.subarray(0, end).toString("utf8"), truncated: true }
+}
+
+function looksBinary(buffer: Buffer): boolean {
+  const sample = buffer.subarray(0, Math.min(buffer.length, 8000))
+  return sample.includes(0)
+}
+
+async function buildUntrackedPreview(
+  directory: string,
+  file: string,
+  limitBytes: number,
+): Promise<{ text: string; truncated: boolean } | undefined> {
+  const canonicalDir = await realpath(directory).catch(() => resolve(directory))
+  const candidate = resolve(canonicalDir, file)
+  if (!isContainedIn(candidate, canonicalDir)) {
+    throw new GitError("invalid_path", "File path escapes the repository root.")
+  }
+  const canonicalTarget = await realpath(candidate).catch(() => undefined)
+  if (!canonicalTarget) return undefined
+  if (!isContainedIn(canonicalTarget, canonicalDir)) {
+    throw new GitError("invalid_path", "File path escapes the repository root.")
+  }
+  const info = await stat(canonicalTarget)
+  if (!info.isFile()) return undefined
+
+  const readLimit = Math.max(1, limitBytes)
+  const toRead = Math.min(info.size, readLimit + 1)
+  const handle = await open(canonicalTarget, "r")
+  let buffer: Buffer
+  try {
+    const raw = Buffer.alloc(toRead)
+    const { bytesRead } = await handle.read(raw, 0, toRead, 0)
+    buffer = raw.subarray(0, bytesRead)
+  } finally {
+    await handle.close()
+  }
+
+  const truncated = info.size > readLimit || buffer.length > readLimit
+  if (looksBinary(buffer)) {
+    return {
+      text: `diff --git a/${file} b/${file}\nnew file mode 100644\nBinary file not shown.\n`,
+      truncated,
+    }
+  }
+
+  const content = buffer.subarray(0, Math.min(buffer.length, readLimit)).toString("utf8")
+  const lines = content.split(/\r?\n/)
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop()
+  const hunk = lines.length > 0 ? `@@ -0,0 +1,${lines.length} @@` : "@@ -0,0 +0,0 @@"
+  const header = `diff --git a/${file} b/${file}\nnew file mode 100644\n--- /dev/null\n+++ b/${file}\n${hunk}\n`
+  const body = lines.length > 0 ? `${lines.map((line) => `+${line}`).join("\n")}\n` : ""
+  return { text: `${header}${body}`, truncated }
+}
+
+export async function getVcsDiff(directory: string, options: GetVcsDiffOptions = {}): Promise<VcsDiff> {
+  if (!directory || !(await isGitRepo(directory))) {
+    throw new GitError("not_git", "The target directory is not a git repository.")
+  }
+
+  const file = options.file !== undefined && options.file.trim() !== "" ? sanitizeDiffPath(options.file) : undefined
+  const requestedMax = options.maxBytes
+  const maxBytes =
+    typeof requestedMax === "number" && Number.isFinite(requestedMax) && requestedMax > 0
+      ? Math.min(Math.max(1, Math.floor(requestedMax)), MAX_DIFF_LIMIT_BYTES)
+      : DEFAULT_DIFF_MAX_BYTES
+
+  const { stdout } = await runGit(directory, ["diff", "--no-color", "--", ...(file ? [file] : [])])
+  let raw = stdout
+  let untracked = false
+  let previewTruncated = false
+
+  if (file) {
+    if (!raw.trim()) {
+      const listed = await runGit(directory, ["ls-files", "--others", "--exclude-standard", "--", file]).catch(() => ({
+        stdout: "",
+        stderr: "",
+      }))
+      if (listed.stdout.trim()) {
+        untracked = true
+        const preview = await buildUntrackedPreview(directory, file, maxBytes)
+        if (preview) {
+          raw = preview.text
+          previewTruncated = preview.truncated
+        }
+      }
+    }
+  } else {
+    const listed = await runGit(directory, ["ls-files", "--others", "--exclude-standard", "-z"]).catch(() => ({
+      stdout: "",
+      stderr: "",
+    }))
+    const untrackedFiles = listed.stdout
+      .split("\0")
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+      .slice(0, 100)
+    if (untrackedFiles.length > 0) {
+      const currentBytes = Buffer.byteLength(raw, "utf8")
+      if (currentBytes < maxBytes) {
+        let remaining = maxBytes - currentBytes
+        let extra = ""
+        for (const candidate of untrackedFiles) {
+          if (remaining <= 0) break
+          let safeFile: string
+          try {
+            safeFile = sanitizeDiffPath(candidate)
+          } catch {
+            continue
+          }
+          const preview = await buildUntrackedPreview(directory, safeFile, remaining).catch(() => undefined)
+          if (!preview) continue
+          untracked = true
+          previewTruncated = previewTruncated || preview.truncated
+          const bytes = Buffer.byteLength(preview.text, "utf8")
+          if (bytes <= remaining) {
+            extra += preview.text
+            remaining -= bytes
+          } else {
+            extra += truncateUtf8(preview.text, remaining).diff
+            previewTruncated = true
+            remaining = 0
+          }
+        }
+        raw += extra
+      }
+    }
+  }
+
+  const bounded = truncateUtf8(raw, maxBytes)
+  const diff = bounded.diff
+  return {
+    ...(file ? { file } : {}),
+    diff,
+    truncated: bounded.truncated || previewTruncated,
+    bytes: Buffer.byteLength(diff, "utf8"),
+    maxBytes,
+    ...(untracked ? { untracked: true } : {}),
   }
 }

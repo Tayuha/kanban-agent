@@ -1739,5 +1739,112 @@ describe("HTTP + SSE server", () => {
       agents: [{ id: "reviewer", description: "Reviews code" }],
     })
   })
+
+  it("serves bounded per-task review diffs and validates project, task, and file path", async () => {
+    const configDir = await makeTempDir("ka-cfg-")
+    const dataDir = await makeTempDir("ka-data-")
+    const folder = await makeTempDir("ka-diff-project-")
+    const repo = await makeTempDir("ka-diff-repo-")
+    await execFileAsync("git", ["init", "-b", "main"], { cwd: repo })
+    await execFileAsync("git", ["config", "user.email", "t@example.com"], { cwd: repo })
+    await execFileAsync("git", ["config", "user.name", "Test"], { cwd: repo })
+    await writeFile(join(repo, "README.md"), "hello\n", "utf8")
+    await execFileAsync("git", ["add", "README.md"], { cwd: repo })
+    await execFileAsync("git", ["commit", "-m", "init"], { cwd: repo })
+    await writeFile(join(repo, "README.md"), "hello\nreviewed\n", "utf8")
+    await writeFile(join(repo, "untracked.txt"), "new file preview\n", "utf8")
+
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
+    servers.push(server)
+    const authHeaders = {
+      Authorization: `Bearer ${server.token}`,
+      "Content-Type": "application/json",
+    }
+
+    const addRes = await fetch(`${server.url}/api/projects`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: folder, kanbanMode: "full" }),
+    })
+    expect(addRes.status).toBe(201)
+    const { project } = (await addRes.json()) as { project: { id: string; root: string; name: string } }
+
+    const board = createTask(defaultBoard(), {
+      id: "task_diff_1",
+      title: "Review diff task",
+      branch: "feature/diff",
+      projectID: project.id,
+      projectRoot: project.root,
+      projectName: project.name,
+      categoryID: "todo",
+      directory: repo,
+      now: 1,
+    })
+    const saveRes = await fetch(`${server.url}/api/projects/${project.id}/board`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ board }),
+    })
+    expect(saveRes.status).toBe(200)
+
+    const diffUrl = `${server.url}/api/projects/${project.id}/tasks/task_diff_1/diff`
+    const unauth = await fetch(diffUrl)
+    expect(unauth.status).toBe(401)
+    const badProject = await fetch(`${server.url}/api/projects/missing/tasks/task_diff_1/diff`, {
+      headers: authHeaders,
+    })
+    expect(badProject.status).toBe(404)
+    const badTask = await fetch(`${server.url}/api/projects/${project.id}/tasks/missing/diff`, {
+      headers: authHeaders,
+    })
+    expect(badTask.status).toBe(404)
+
+    const allRes = await fetch(diffUrl, { headers: authHeaders })
+    expect(allRes.status).toBe(200)
+    const all = (await allRes.json()) as {
+      projectId: string
+      taskId: string
+      diff: string
+      truncated: boolean
+      bytes: number
+      maxBytes: number
+      untracked?: boolean
+    }
+    expect(all.projectId).toBe(project.id)
+    expect(all.taskId).toBe("task_diff_1")
+    expect(all.diff).toContain("+reviewed")
+    expect(all.diff).toContain("+new file preview")
+    expect(all.untracked).toBe(true)
+    expect(all.truncated).toBe(false)
+    expect(all.maxBytes).toBe(200_000)
+
+    const scopedRes = await fetch(`${diffUrl}?file=${encodeURIComponent("README.md")}`, { headers: authHeaders })
+    expect(scopedRes.status).toBe(200)
+    const scoped = (await scopedRes.json()) as { file?: string; diff: string }
+    expect(scoped.file).toBe("README.md")
+    expect(scoped.diff).toContain("+reviewed")
+    expect(scoped.diff).not.toContain("untracked.txt")
+
+    const untrackedRes = await fetch(`${diffUrl}?file=untracked.txt`, { headers: authHeaders })
+    expect(untrackedRes.status).toBe(200)
+    const untracked = (await untrackedRes.json()) as { untracked?: boolean; diff: string }
+    expect(untracked.untracked).toBe(true)
+    expect(untracked.diff).toContain("+new file preview")
+
+    const traversalRes = await fetch(`${diffUrl}?file=${encodeURIComponent("../secret.txt")}`, {
+      headers: authHeaders,
+    })
+    expect(traversalRes.status).toBe(400)
+    expect(((await traversalRes.json()) as { code?: string }).code).toBe("invalid_path")
+
+    await writeFile(join(repo, "big.txt"), `${"y".repeat(250_000)}\n`, "utf8")
+    const cappedRes = await fetch(`${diffUrl}?file=big.txt`, { headers: authHeaders })
+    expect(cappedRes.status).toBe(200)
+    const capped = (await cappedRes.json()) as { truncated: boolean; bytes: number; diff: string }
+    expect(capped.truncated).toBe(true)
+    expect(capped.bytes).toBe(200_000)
+    expect(Buffer.byteLength(capped.diff, "utf8")).toBe(200_000)
+  })
 })
+
 

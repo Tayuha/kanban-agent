@@ -15,7 +15,7 @@ import { baseName, daysInStage, formatCost, formatDuration, shortID, timeAgo } f
 import { safeExternalUrl } from "../../shared/handoff.ts"
 import { statusLabelKey } from "../../shared/select.ts"
 import { normalizeTodos } from "../../shared/todo.ts"
-import type { Task, TaskActivityEvent, TodoItem, TodoSummary, VcsSummary } from "../../shared/types.ts"
+import type { Task, TaskActivityEvent, TodoItem, TodoSummary, VcsDiff, VcsSummary } from "../../shared/types.ts"
 import { api } from "../api-client.ts"
 import { useApp } from "../context.tsx"
 import { Button, IconButton, Loader } from "../ui/primitives.tsx"
@@ -38,7 +38,15 @@ export function DetailView(props: DetailViewProps) {
   const [newTodo, setNewTodo] = createSignal("")
   const [autoScroll, setAutoScroll] = createSignal(true)
   const [stopping, setStopping] = createSignal(false)
+  const [diffOpen, setDiffOpen] = createSignal(false)
+  const [diffFile, setDiffFile] = createSignal<string | undefined>(undefined)
+  const [diff, setDiff] = createSignal<VcsDiff | undefined>()
+  const [diffLoading, setDiffLoading] = createSignal(false)
+  const [diffError, setDiffError] = createSignal(false)
+  const [reviewNote, setReviewNote] = createSignal("")
+  const [reviewBusy, setReviewBusy] = createSignal(false)
   let request = 0
+  let diffRequest = 0
   let logViewerEl: HTMLDivElement | undefined
 
   const isSimple = () => Boolean(props.task && app.kanbanMode(props.task.projectID) === "simple")
@@ -61,6 +69,24 @@ export function DetailView(props: DetailViewProps) {
     }
   }
 
+  const loadDiff = async (task: Task, file: string | undefined) => {
+    const token = ++diffRequest
+    setDiffLoading(true)
+    setDiffError(false)
+    try {
+      const res = await api.getTaskDiff(task.projectID, task.id, file)
+      if (token !== diffRequest) return
+      setDiff(res)
+      setDiffError(false)
+    } catch {
+      if (token !== diffRequest) return
+      setDiff(undefined)
+      setDiffError(true)
+    } finally {
+      if (token === diffRequest) setDiffLoading(false)
+    }
+  }
+
   createEffect(
     on(
       () => [props.task?.id, props.task?.worktreePath, props.task?.directory, isSimple()] as const,
@@ -68,12 +94,43 @@ export function DetailView(props: DetailViewProps) {
         const task = props.task
         setChanges(undefined)
         setChangesError(false)
+        setDiffOpen(false)
+        setDiffFile(undefined)
+        setDiff(undefined)
+        setDiffError(false)
+        setDiffLoading(false)
+        setReviewNote("")
+        diffRequest++
         if (!task || isSimple()) {
           request++
           setChangesLoading(false)
           return
         }
         void loadChanges(task)
+      },
+    ),
+  )
+
+  createEffect(
+    on(
+      () =>
+        [
+          props.task?.projectID,
+          props.task?.id,
+          props.task?.worktreePath,
+          props.task?.directory,
+          diffOpen(),
+          diffFile(),
+          isSimple(),
+        ] as const,
+      () => {
+        const task = props.task
+        if (!task || isSimple() || !diffOpen()) {
+          diffRequest++
+          setDiffLoading(false)
+          return
+        }
+        void loadDiff(task, diffFile())
       },
     ),
   )
@@ -92,6 +149,97 @@ export function DetailView(props: DetailViewProps) {
   const links = () => (props.task ? taskLinks(props.task) : [])
   const pt = () => app.locale() === "pt-BR"
   const ui = (en: string, ptBR: string) => (pt() ? ptBR : en)
+
+  const boardColumns = () => (props.task ? categories(board(), props.task.projectID) : [])
+  const finalStage = () => {
+    const cols = boardColumns()
+    return cols.length > 1 ? cols[cols.length - 1] : undefined
+  }
+  const qaStage = () => {
+    const cols = boardColumns()
+    return cols.find((col) => col.id === "qa") ?? cols.find((col) => /\bqa\b|quality|review|revis/i.test(col.name))
+  }
+  const inQaStage = () => {
+    const stage = qaStage()
+    return Boolean(props.task && stage && props.task.categoryID === stage.id)
+  }
+  const adjustmentsStage = () => {
+    const cols = boardColumns()
+    const qa = qaStage()
+    const final = finalStage()
+    return (
+      cols.find((col) => col.id === "in-progress") ??
+      cols.find((col) => /progress|andamento|desenvolvimento|doing/i.test(col.name)) ??
+      cols.find((col) => col.id !== qa?.id && col.id !== final?.id)
+    )
+  }
+
+  type DiffLineKind = "add" | "del" | "hunk" | "meta" | "context"
+  const diffLines = () => {
+    const raw = diff()?.diff ?? ""
+    if (!raw) return []
+    const lines = raw.split(/\r?\n/)
+    if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop()
+    return lines.map((text, index) => {
+      let kind: DiffLineKind = "context"
+      if (text.startsWith("+++ ") || text.startsWith("--- ")) kind = "meta"
+      else if (text.startsWith("@@")) kind = "hunk"
+      else if (text.startsWith("+")) kind = "add"
+      else if (text.startsWith("-")) kind = "del"
+      else if (
+        text.startsWith("diff --git") ||
+        text.startsWith("index ") ||
+        text.startsWith("new file") ||
+        text.startsWith("deleted file") ||
+        text.startsWith("similarity ") ||
+        text.startsWith("rename ") ||
+        text.startsWith("Binary file")
+      ) {
+        kind = "meta"
+      }
+      return { text, kind, index }
+    })
+  }
+
+  const refreshChanges = (task: Task) => {
+    void loadChanges(task)
+    if (diffOpen()) void loadDiff(task, diffFile())
+  }
+
+  const approveTask = async (task: Task) => {
+    const target = finalStage()
+    if (!target || reviewBusy()) return
+    setReviewBusy(true)
+    try {
+      await app.updateTask(task, { categoryID: target.id })
+      app.toast("success", app.t("qa.approved", { stage: target.name }))
+    } finally {
+      setReviewBusy(false)
+    }
+  }
+
+  const requestAdjustments = async (task: Task) => {
+    const target = adjustmentsStage()
+    if (!target || reviewBusy()) return
+    setReviewBusy(true)
+    try {
+      const note = reviewNote().trim()
+      const combined = note ? [task.notes?.trim(), note].filter(Boolean).join("\n\n") : undefined
+      await app.updateTask(task, {
+        categoryID: target.id,
+        ...(combined !== undefined ? { notes: combined } : {}),
+      })
+      setReviewNote("")
+      app.toast("success", app.t("qa.changesRequested", { stage: target.name }))
+    } finally {
+      setReviewBusy(false)
+    }
+  }
+
+  const copyMergeCommand = (task: Task) => {
+    if (!task.branch) return
+    void app.copy(`git merge --no-edit ${task.branch}`, "toast.mergeCommandCopied")
+  }
 
   const taskLogsSnapshot = () => {
     const task = props.task
@@ -484,6 +632,59 @@ export function DetailView(props: DetailViewProps) {
               {app.t("action.delete")}
             </Button>
           </div>
+
+          <Show when={!isSimple() && inQaStage()}>
+            <div class="kb-section kb-qa-review" data-detail="qa-review">
+              <div class="kb-section-head">
+                <span class="kb-section-title">{app.t("qa.review")}</span>
+                <Show when={qaStage()}>
+                  <span class="kb-section-detail">{qaStage()!.name}</span>
+                </Show>
+              </div>
+              <div class="kb-qa-actions">
+                <input
+                  type="text"
+                  class="kb-input kb-qa-note"
+                  placeholder={app.t("qa.notePlaceholder")}
+                  aria-label={app.t("qa.notePlaceholder")}
+                  value={reviewNote()}
+                  onInput={(event) => setReviewNote(event.currentTarget.value)}
+                />
+                <div class="kb-qa-buttons">
+                  <Button
+                    variant="contrast"
+                    size="small"
+                    data-action="qa-approve"
+                    busy={reviewBusy()}
+                    disabled={!finalStage() || task().categoryID === finalStage()?.id}
+                    onClick={() => void approveTask(task())}
+                  >
+                    {app.t("qa.approve")}
+                  </Button>
+                  <Button
+                    variant="neutral"
+                    size="small"
+                    data-action="qa-request-changes"
+                    busy={reviewBusy()}
+                    disabled={!adjustmentsStage()}
+                    onClick={() => void requestAdjustments(task())}
+                  >
+                    {app.t("qa.requestChanges")}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="small"
+                    icon="copy"
+                    data-action="qa-copy-merge"
+                    disabled={!task().branch}
+                    onClick={() => copyMergeCommand(task())}
+                  >
+                    {app.t("qa.copyMerge")}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </Show>
 
           <Show when={isSimple()}>{renderChecklistSection(task())}</Show>
 
@@ -937,7 +1138,7 @@ export function DetailView(props: DetailViewProps) {
                   label={app.t("detail.changes.refresh")}
                   size="small"
                   busy={changesLoading()}
-                  onClick={() => void loadChanges(task())}
+                  onClick={() => refreshChanges(task())}
                 />
               </div>
               <Show when={changesLoading()}>
@@ -988,6 +1189,94 @@ export function DetailView(props: DetailViewProps) {
                   {taskDirectory(task())}
                 </span>
               </div>
+            </div>
+
+            <div class="kb-section kb-diff-section" data-detail="diff">
+              <div class="kb-section-head">
+                <button
+                  type="button"
+                  class="kb-diff-toggle"
+                  data-action="toggle-diff"
+                  aria-expanded={diffOpen()}
+                  onClick={() => setDiffOpen(!diffOpen())}
+                >
+                  <span class="kb-diff-chevron" aria-hidden="true">
+                    {diffOpen() ? "▾" : "▸"}
+                  </span>
+                  <span class="kb-section-title">{app.t("detail.diff")}</span>
+                  <Show when={(changes()?.files.length ?? 0) > 0}>
+                    <span class="kb-section-detail">
+                      {app.t("detail.changes.files", { count: changes()!.files.length })}
+                    </span>
+                  </Show>
+                </button>
+                <span class="kb-foot-grow" />
+                <Show when={diffOpen()}>
+                  <IconButton
+                    icon="refresh"
+                    label={app.t("detail.diff.refresh")}
+                    size="small"
+                    busy={diffLoading()}
+                    onClick={() => void loadDiff(task(), diffFile())}
+                  />
+                </Show>
+              </div>
+              <Show when={diffOpen()}>
+                <div class="kb-diff-toolbar">
+                  <label class="kb-diff-file-label">
+                    <span class="kb-note">{app.t("detail.diff.file")}</span>
+                    <select
+                      class="kb-select kb-diff-file-select"
+                      data-action="diff-file"
+                      aria-label={app.t("detail.diff.file")}
+                      value={diffFile() ?? ""}
+                      onChange={(event) => setDiffFile(event.currentTarget.value || undefined)}
+                    >
+                      <option value="">{app.t("detail.diff.allFiles")}</option>
+                      <For each={changes()?.files ?? []}>
+                        {(file) => <option value={file.file}>{file.file}</option>}
+                      </For>
+                      <Show
+                        when={
+                          diffFile() !== undefined &&
+                          !(changes()?.files ?? []).some((file) => file.file === diffFile())
+                        }
+                      >
+                        <option value={diffFile()}>{diffFile()}</option>
+                      </Show>
+                    </select>
+                  </label>
+                </div>
+                <Show when={diffLoading()}>
+                  <Loader size="small" />
+                </Show>
+                <Show when={diffError() && !diffLoading()}>
+                  <span class="kb-note">{app.t("detail.diff.error")}</span>
+                </Show>
+                <Show when={!diffLoading() && !diffError()}>
+                  <Show
+                    when={diffLines().length > 0}
+                    fallback={<span class="kb-note">{app.t("detail.diff.empty")}</span>}
+                  >
+                    <Show when={diff()?.truncated}>
+                      <span class="kb-badge kb-diff-truncated">
+                        {app.t("detail.diff.truncated", {
+                          kb: Math.round((diff()?.maxBytes ?? 200_000) / 1000),
+                        })}
+                      </span>
+                    </Show>
+                    <div class="kb-diff-viewer" role="region" aria-label={app.t("detail.diff")}>
+                      <For each={diffLines()}>
+                        {(line) => (
+                          <div class="kb-diff-line" data-kind={line.kind} data-line={line.index}>
+                            <span class="kb-diff-text">{line.text || " "}</span>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                </Show>
+              </Show>
             </div>
           </Show>
 
