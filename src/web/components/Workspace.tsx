@@ -31,6 +31,7 @@ import { ClientSummaryDialog } from "./ClientSummaryDialog.tsx"
 import { CommandPalette, type PaletteCommand } from "./CommandPalette.tsx"
 import { DetailView } from "./DetailView.tsx"
 import { ColumnsDialog, TagsDialog, TaskDialog } from "./Dialogs.tsx"
+import { GitHubImportDialog } from "./GitHubImportDialog.tsx"
 import { HelpView } from "./HelpView.tsx"
 import { MetricsDialog } from "./MetricsDialog.tsx"
 import { OnboardingTour } from "./OnboardingTour.tsx"
@@ -59,6 +60,7 @@ export function Workspace() {
   const [showSummary, setShowSummary] = createSignal(false)
   const [showMetrics, setShowMetrics] = createSignal(false)
   const [showWave, setShowWave] = createSignal(false)
+  const [showGitHubImport, setShowGitHubImport] = createSignal(false)
   const [showTour, setShowTour] = createSignal(false)
   const [tourBannerDismissed, setTourBannerDismissed] = createSignal(false)
   const [showPalette, setShowPalette] = createSignal(false)
@@ -761,6 +763,22 @@ export function Workspace() {
               />
             </Tooltip>
           </Show>
+          <Show when={projectID() && !isSimple() && project()?.isGitRepo}>
+            <button
+              type="button"
+              class="kb-btn"
+              data-variant="neutral"
+              data-size="small"
+              data-action="github-import"
+              disabled={!projectID()}
+              aria-label={app.t("action.githubImport")}
+              title={app.t("command.githubImport")}
+              onClick={() => setShowGitHubImport(true)}
+            >
+              <Icon name="download" size="small" />
+              <span>{app.t("action.githubImport")}</span>
+            </button>
+          </Show>
           <Tooltip value={app.t("command.palette")}>
             <IconButton icon="command" label={app.t("command.palette")} size="small" onClick={() => setShowPalette(true)} />
           </Tooltip>
@@ -1282,6 +1300,12 @@ export function Workspace() {
       </Show>
       <Show when={showWave() && projectID() && !isSimple()}>
         <RunWaveDialog projectID={projectID()} onClose={() => setShowWave(false)} />
+      </Show>
+      <Show when={showGitHubImport() && projectID() && !isSimple() && project()?.isGitRepo}>
+        <GitHubImportDialog
+          projectID={projectID()}
+          onClose={() => setShowGitHubImport(false)}
+        />
       </Show>
       <Show when={showTour()}>
         <OnboardingTour

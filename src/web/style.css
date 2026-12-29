@@ -2890,6 +2890,94 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--kb-tag) 22%, transpa
   white-space: nowrap;
 }
 
+.kb-github-import {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kb-github-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 24px 12px;
+  text-align: center;
+}
+
+.kb-github-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kb-github-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.kb-github-issue {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 10px;
+  border: 1px solid var(--kb-border);
+  border-radius: 8px;
+  background: var(--kb-surface);
+  cursor: pointer;
+}
+
+.kb-github-issue:hover {
+  border-color: var(--kb-border-strong);
+}
+
+.kb-github-issue input[type="checkbox"] {
+  margin-top: 2px;
+}
+
+.kb-github-issue-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.kb-github-issue-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.kb-github-issue-title a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.kb-github-issue-title a:hover {
+  text-decoration: underline;
+}
+
+.kb-github-issue-number {
+  color: var(--kb-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.kb-github-issue-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.kb-github-assignee {
+  font-size: 11px;
+  color: var(--kb-muted);
+}
+
 .kb-runs-list {
   display: flex;
   flex-direction: column;
