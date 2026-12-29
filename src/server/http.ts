@@ -30,6 +30,8 @@ import type {
   OverviewProjectRow,
   OverviewSnapshot,
   RegisteredProject,
+  WebhookEvent,
+  WebhookTarget,
   WorktreeMode,
 } from "../shared/types.ts"
 import { BOARD_FILE, MAX_BOARD_BYTES, readBoardFile, scopeProjectBoard, writeBoardFile } from "./board-file.ts"
@@ -55,6 +57,13 @@ import {
   writeServerInfo,
 } from "./security.ts"
 import { BoardWatcher, boardEtag } from "./watcher.ts"
+import {
+  dispatchWebhookEvent,
+  normalizeWebhookTarget,
+  sendWebhook,
+  WEBHOOK_EVENTS,
+  type WebhookMessage,
+} from "./webhooks.ts"
 
 const VERSION = "0.1.0"
 const MAX_JSON_BODY = 256 * 1024
@@ -208,6 +217,58 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
   const staticDir = resolve(options.staticDir ?? defaultStaticDir())
   const registry = new ProjectRegistry({ configDir: options.configDir, dataDir: options.dataDir })
   await registry.load()
+
+  const notifyWebhooks = (event: WebhookEvent, message: WebhookMessage): void => {
+    const targets = registry.getPrefs().webhooks ?? []
+    if (targets.length === 0) return
+    void dispatchWebhookEvent(targets, event, message).catch((error) => {
+      console.error("[kanban-agent] webhook dispatch failed:", error)
+    })
+  }
+
+  const notifyBoardTransitions = (
+    project: RegisteredProject,
+    previous: Board | undefined,
+    next: Board,
+  ): void => {
+    if (!previous) return
+    const previousTasks = new Map(previous.tasks.map((task) => [task.id, task]))
+    const sorted = [...next.categories].sort((a, b) => a.position - b.position)
+    const finalCategoryID = sorted.length > 1 ? sorted[sorted.length - 1]!.id : undefined
+    const categoryByID = new Map(sorted.map((category) => [category.id, category]))
+    for (const task of next.tasks) {
+      if (task.archived) continue
+      const before = previousTasks.get(task.id)
+      if (!before || before.archived || before.categoryID === task.categoryID) continue
+      const toCategory = categoryByID.get(task.categoryID)
+      const base: Omit<WebhookMessage, "title" | "message"> = {
+        projectID: project.id,
+        projectName: project.name,
+        taskID: task.id,
+        taskTitle: task.title,
+        fromCategoryID: before.categoryID,
+        toCategoryID: task.categoryID,
+      }
+      const isQA =
+        task.categoryID.trim().toLowerCase() === "qa" ||
+        Boolean(toCategory && /\bqa\b/i.test(toCategory.name))
+      if (isQA) {
+        notifyWebhooks("moved_to_qa", {
+          ...base,
+          title: "Card moved to QA",
+          message: `${project.name}: "${task.title}" moved to QA${toCategory ? ` (${toCategory.name})` : ""}.`,
+        })
+      }
+      if (finalCategoryID && task.categoryID === finalCategoryID) {
+        notifyWebhooks("task_completed", {
+          ...base,
+          title: "Task completed",
+          message: `${project.name}: "${task.title}" reached the final stage${toCategory ? ` (${toCategory.name})` : ""}.`,
+        })
+      }
+    }
+  }
+
   let boundPort = 0
   let boundUrl = `http://${host}`
 
@@ -261,6 +322,15 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
     onCompleted: (event) => {
       broadcast("task.completed", event)
       if (!event.projectID) return
+      notifyWebhooks("agent_idle", {
+        title: "Agent idle",
+        message: `${event.projectName || event.projectID}: "${event.taskTitle}" is now idle.`,
+        projectID: event.projectID,
+        projectName: event.projectName,
+        taskID: event.taskID,
+        taskTitle: event.taskTitle,
+        taskStatus: "idle",
+      })
       void enqueueProjectWrite(event.projectID, async () => {
         const project = registry.getProject(event.projectID)
         if (!project) return
@@ -281,6 +351,7 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
         const json = JSON.stringify(nextBoard, null, 2) + "\n"
         const written = await writeBoardFile(project.root, json, "board")
         if (!written.ok) return
+        notifyBoardTransitions(project, loaded.board, nextBoard)
         const etag = boardEtag(nextBoard)
         watcher.markWritten(project.id, json, etag)
         broadcast("board.changed", {
@@ -388,6 +459,58 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
       const prefs = await registry.updatePrefs(patch)
       broadcast("prefs.changed", prefs)
       sendJson(res, 200, prefs)
+      return
+    }
+
+    if (method === "POST" && path === "/api/webhooks/test") {
+      const body = await readJsonBody<Record<string, unknown>>(req)
+      let target: WebhookTarget | undefined
+      if (typeof body.id === "string" && body.id.trim()) {
+        const id = body.id.trim()
+        target = (registry.getPrefs().webhooks ?? []).find((item) => item.id === id)
+        if (!target) {
+          sendJson(res, 404, { error: "Webhook target not found." })
+          return
+        }
+      } else {
+        const raw = body.target ?? body.webhook ?? body
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          sendJson(res, 400, { error: "A webhook target or id is required." })
+          return
+        }
+        const rec = raw as Record<string, unknown>
+        const id = typeof rec.id === "string" && rec.id.trim() ? rec.id.trim() : "webhook_test"
+        const name = typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : "Webhook test"
+        target = normalizeWebhookTarget({
+          id,
+          name,
+          url: rec.url,
+          kind: rec.kind ?? "generic",
+          events: Array.isArray(rec.events) && rec.events.length > 0 ? rec.events : [...WEBHOOK_EVENTS],
+          enabled: true,
+        })
+        if (!target) {
+          sendJson(res, 400, {
+            error: "Invalid webhook URL or target. Use https:// or http://127.0.0.1 for local tests.",
+          })
+          return
+        }
+      }
+      const result = await sendWebhook(target, {
+        event: "test",
+        title: "Webhook test",
+        message: `Test notification from kanban-agent for "${target.name}".`,
+        timestamp: Date.now(),
+      })
+      if (!result.ok) {
+        sendJson(res, 502, {
+          ok: false,
+          error: result.error ?? "Webhook delivery failed.",
+          ...(result.status !== undefined ? { status: result.status } : {}),
+        })
+        return
+      }
+      sendJson(res, 200, { ok: true, ...(result.status !== undefined ? { status: result.status } : {}) })
       return
     }
 
@@ -654,15 +777,15 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
           return
         }
 
+        const previous = await loadProjectBoard(project)
         const expected = normalizeEtagHeader(req.headers["if-match"] ?? body.ifMatch)
         if (expected && !body.force) {
-          const current = await loadProjectBoard(project)
-          if (!current.error && current.exists && current.etag !== expected) {
+          if (!previous.error && previous.exists && previous.etag !== expected) {
             sendJson(res, 409, {
               error: "kanban-board.json was modified externally.",
               code: "conflict",
-              etag: current.etag,
-              board: current.board,
+              etag: previous.etag,
+              board: previous.board,
             })
             return
           }
@@ -675,6 +798,7 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
           sendJson(res, written.code === "invalid" ? 400 : 500, { error: written.message, code: written.code })
           return
         }
+        notifyBoardTransitions(project, previous.error ? undefined : previous.board, normalized)
         const etag = boardEtag(normalized)
         watcher.markWritten(project.id, json, etag)
         broadcast("board.changed", { projectID: project.id, etag, board: normalized, source: "api" })

@@ -9,8 +9,12 @@ import type {
   KanbanMode,
   LocalePref,
   ThemeMode,
+  WebhookEvent,
+  WebhookKind,
+  WebhookTarget,
   WorktreeMode,
 } from "../../shared/types.ts"
+import { api } from "../api-client.ts"
 import { useApp } from "../context.tsx"
 import {
   Button,
@@ -43,6 +47,22 @@ kanban-agent report --cwd "$PWD" --status running --harness claude
 kanban-agent report --cwd "$PWD" --status idle --cost 0.14 \\
   --todos-json '[{"content":"Write tests","status":"completed"}]'`
 
+const WEBHOOK_KINDS: readonly WebhookKind[] = ["generic", "discord", "slack"]
+const WEBHOOK_EVENTS: readonly WebhookEvent[] = ["agent_idle", "moved_to_qa", "task_completed"]
+const MAX_WEBHOOKS = 10
+
+function isValidWebhookUrl(value: string): boolean {
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > 2048 || /[\s\x00-\x1f\x7f]/.test(trimmed)) return false
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.username || parsed.password) return false
+    return parsed.protocol === "https:" || (parsed.protocol === "http:" && parsed.hostname === "127.0.0.1")
+  } catch {
+    return false
+  }
+}
+
 export function SettingsDialog(props: { onClose(): void }) {
   const app = useApp()
   const prefs = () => app.prefs()
@@ -53,8 +73,14 @@ export function SettingsDialog(props: { onClose(): void }) {
   const [profileHarness, setProfileHarness] = createSignal("")
   const [profileModel, setProfileModel] = createSignal("")
   const [profileCommand, setProfileCommand] = createSignal("")
+  const [webhookName, setWebhookName] = createSignal("")
+  const [webhookUrl, setWebhookUrl] = createSignal("")
+  const [webhookKind, setWebhookKind] = createSignal<WebhookKind>("generic")
+  const [webhookEvents, setWebhookEvents] = createSignal<WebhookEvent[]>([...WEBHOOK_EVENTS])
+  const [testingWebhookID, setTestingWebhookID] = createSignal<string>()
 
   const profiles = () => prefs().executionProfiles ?? []
+  const webhooks = () => prefs().webhooks ?? []
 
   const addProfile = async () => {
     const name = profileName().trim()
@@ -76,6 +102,61 @@ export function SettingsDialog(props: { onClose(): void }) {
 
   const removeProfile = async (id: string) => {
     await app.updatePrefs({ executionProfiles: profiles().filter((item) => item.id !== id) })
+  }
+
+  const toggleWebhookEvent = (event: WebhookEvent) => {
+    setWebhookEvents((current) =>
+      current.includes(event) ? current.filter((item) => item !== event) : [...current, event],
+    )
+  }
+
+  const canAddWebhook = () =>
+    webhookName().trim().length > 0 &&
+    isValidWebhookUrl(webhookUrl()) &&
+    webhookEvents().length > 0 &&
+    webhooks().length < MAX_WEBHOOKS
+
+  const addWebhook = async () => {
+    if (!canAddWebhook()) return
+    const next: WebhookTarget = {
+      id: newID("wh"),
+      name: webhookName().trim(),
+      url: webhookUrl().trim(),
+      kind: webhookKind(),
+      events: webhookEvents(),
+      enabled: true,
+    }
+    await app.updatePrefs({ webhooks: [...webhooks(), next] })
+    setWebhookName("")
+    setWebhookUrl("")
+    setWebhookKind("generic")
+    setWebhookEvents([...WEBHOOK_EVENTS])
+  }
+
+  const toggleWebhook = async (id: string, enabled: boolean) => {
+    await app.updatePrefs({
+      webhooks: webhooks().map((item) => (item.id === id ? { ...item, enabled } : item)),
+    })
+  }
+
+  const removeWebhook = async (id: string) => {
+    await app.updatePrefs({ webhooks: webhooks().filter((item) => item.id !== id) })
+  }
+
+  const testWebhook = async (id: string) => {
+    setTestingWebhookID(id)
+    try {
+      await api.testWebhook(id)
+      app.toast("success", app.t("settings.webhooks.testSuccess"))
+    } catch (error) {
+      app.toast(
+        "error",
+        app.t("settings.webhooks.testFailed"),
+        error instanceof Error ? error.message : undefined,
+      )
+    } finally {
+      setTestingWebhookID(undefined)
+    }
   }
 
   const requestNotifications = async () => {
@@ -396,6 +477,131 @@ export function SettingsDialog(props: { onClose(): void }) {
               </Show>
             </SettingsRow>
           </Show>
+        </SettingsSection>
+
+        <SettingsSection title={app.t("settings.section.webhooks")}>
+          <div class="kb-section" data-settings-webhooks="true">
+            <div class="kb-switch-copy">
+              <span class="kb-switch-label">{app.t("settings.section.webhooks")}</span>
+              <span class="kb-switch-description">{app.t("settings.webhooks.description")}</span>
+            </div>
+            <Show
+              when={webhooks().length > 0}
+              fallback={<span class="kb-note">{app.t("settings.webhooks.empty")}</span>}
+            >
+              <div class="kb-profiles-list">
+                <For each={webhooks()}>
+                  {(webhook) => (
+                    <div class="kb-profile-row" data-webhook-row={webhook.id}>
+                      <div class="kb-profile-info">
+                        <span class="kb-profile-name">{webhook.name}</span>
+                        <span class="kb-profile-meta kb-mono">
+                          {app.t(`settings.webhooks.kind.${webhook.kind}`)} ·{" "}
+                          {webhook.events.map((event) => app.t(`settings.webhooks.event.${event}`)).join(", ")} ·{" "}
+                          {webhook.url}
+                        </span>
+                      </div>
+                      <div class="kb-webhook-actions">
+                        <Switch
+                          label={webhook.name}
+                          checked={webhook.enabled}
+                          onChange={(enabled) => void toggleWebhook(webhook.id, enabled)}
+                        />
+                        <Button
+                          variant="neutral"
+                          size="small"
+                          busy={testingWebhookID() === webhook.id}
+                          data-action="test-webhook"
+                          onClick={() => void testWebhook(webhook.id)}
+                        >
+                          {app.t("settings.webhooks.test")}
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="small"
+                          icon="trash"
+                          data-action="remove-webhook"
+                          onClick={() => void removeWebhook(webhook.id)}
+                        >
+                          {app.t("action.remove")}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+            <form
+              class="kb-profile-form kb-webhook-form"
+              onSubmit={(event) => {
+                event.preventDefault()
+                void addWebhook()
+              }}
+            >
+              <TextInput
+                label={app.t("settings.webhooks.name")}
+                data-field="webhook-name"
+                value={webhookName()}
+                placeholder={app.t("settings.webhooks.name.placeholder")}
+                onInput={setWebhookName}
+              />
+              <TextInput
+                label={app.t("settings.webhooks.url")}
+                data-field="webhook-url"
+                type="url"
+                value={webhookUrl()}
+                placeholder={app.t("settings.webhooks.url.placeholder")}
+                onInput={setWebhookUrl}
+              />
+              <Select<WebhookKind>
+                label={app.t("settings.webhooks.kind")}
+                data-field="webhook-kind"
+                options={WEBHOOK_KINDS.map((kind) => ({
+                  value: kind,
+                  label: app.t(`settings.webhooks.kind.${kind}`),
+                }))}
+                value={webhookKind()}
+                onChange={setWebhookKind}
+              />
+              <div class="kb-field kb-webhook-events">
+                <span class="kb-field-label">{app.t("settings.webhooks.events")}</span>
+                <div class="kb-webhook-event-list">
+                  <For each={WEBHOOK_EVENTS}>
+                    {(event) => (
+                      <label class="kb-webhook-event">
+                        <input
+                          type="checkbox"
+                          checked={webhookEvents().includes(event)}
+                          onChange={() => toggleWebhookEvent(event)}
+                        />
+                        <span>{app.t(`settings.webhooks.event.${event}`)}</span>
+                      </label>
+                    )}
+                  </For>
+                </div>
+              </div>
+              <Show when={webhookUrl().trim().length > 0 && !isValidWebhookUrl(webhookUrl())}>
+                <span class="kb-field-hint kb-webhook-error" data-webhook-error="url">
+                  {app.t("settings.webhooks.urlInvalid")}
+                </span>
+              </Show>
+              <div class="kb-profile-form-actions kb-webhook-form-actions">
+                <Show when={webhooks().length >= MAX_WEBHOOKS}>
+                  <span class="kb-field-hint">{app.t("settings.webhooks.capReached")}</span>
+                </Show>
+                <Button
+                  type="submit"
+                  variant="neutral"
+                  size="small"
+                  icon="plus"
+                  data-action="add-webhook"
+                  disabled={!canAddWebhook()}
+                >
+                  {app.t("settings.webhooks.add")}
+                </Button>
+              </div>
+            </form>
+          </div>
         </SettingsSection>
 
         <Show when={app.kanbanMode() === "full"}>

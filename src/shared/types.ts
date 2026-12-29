@@ -324,6 +324,19 @@ export type TaskClaim = {
   expiresAt: number
 }
 
+export type WebhookKind = "generic" | "discord" | "slack"
+
+export type WebhookEvent = "agent_idle" | "moved_to_qa" | "task_completed"
+
+export type WebhookTarget = {
+  id: string
+  name: string
+  url: string
+  kind: WebhookKind
+  events: readonly WebhookEvent[]
+  enabled: boolean
+}
+
 export type Prefs = {
   view: BoardView
   groupBy?: BoardGroupBy
@@ -345,6 +358,8 @@ export type Prefs = {
   handoffCommandTemplate: string
   defaultHandoffAction: HandoffAction
   executionProfiles?: readonly ExecutionProfile[]
+  /** Optional outbound webhook targets (capped at 10, strict URL validation). */
+  webhooks?: readonly WebhookTarget[]
   worktreeBaseDir?: string
   lastProjectID?: string
   lastBoardKey?: string

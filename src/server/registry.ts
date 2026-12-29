@@ -21,6 +21,7 @@ import type {
   WorktreeMode,
 } from "../shared/types.ts"
 import { BOARD_FILE } from "./board-file.ts"
+import { sanitizeWebhooks } from "./webhooks.ts"
 
 const APP_DIR = "kanban-agent"
 
@@ -181,6 +182,14 @@ export function sanitizePrefs(raw: unknown, base: Prefs = DEFAULT_PREFS): Prefs 
         : base.executionProfiles
           ? sanitizeExecutionProfiles(base.executionProfiles)
           : undefined
+  const webhooks =
+    input.webhooks === null
+      ? undefined
+      : Array.isArray(input.webhooks)
+        ? sanitizeWebhooks(input.webhooks)
+        : base.webhooks
+          ? sanitizeWebhooks(base.webhooks)
+          : undefined
 
   return {
     view,
@@ -203,6 +212,7 @@ export function sanitizePrefs(raw: unknown, base: Prefs = DEFAULT_PREFS): Prefs 
     handoffCommandTemplate,
     defaultHandoffAction,
     ...(executionProfiles ? { executionProfiles } : {}),
+    ...(webhooks ? { webhooks } : {}),
     ...(worktreeBaseDir ? { worktreeBaseDir } : {}),
     ...(lastProjectID ? { lastProjectID } : {}),
     ...(lastBoardKey ? { lastBoardKey } : {}),

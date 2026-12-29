@@ -174,6 +174,12 @@ export const api = {
   updatePrefs: (patch: Partial<Prefs>) =>
     requestJson<Prefs>("/api/prefs", { method: "PUT", body: JSON.stringify(patch) }),
 
+  testWebhook: (id: string) =>
+    requestJson<{ ok: boolean; status?: number }>("/api/webhooks/test", {
+      method: "POST",
+      body: JSON.stringify({ id }),
+    }),
+
   getBoard: (projectID: string) =>
     requestJson<{ projectID: string; board: Board; etag: string; exists: boolean }>(
       `/api/projects/${encodeURIComponent(projectID)}/board`,
