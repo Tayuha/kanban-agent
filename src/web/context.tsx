@@ -140,7 +140,7 @@ type AppContextValue = {
   conflictProjectID: () => string | undefined
   live: (projectID?: string) => LiveSnapshot | undefined
   prefs: () => Prefs
-  updatePrefs(patch: Partial<Prefs>): Promise<void>
+  updatePrefs(patch: Partial<Prefs>): Promise<boolean>
   resolvedTheme: () => "light" | "dark"
   cycleTheme(): void
   connection: () => ConnectionState
@@ -516,14 +516,18 @@ export function AppProvider(props: { children: JSX.Element }) {
     void updatePrefs({ lastProjectID: id })
   }
 
-  const updatePrefs = async (patch: Partial<Prefs>) => {
-    const optimistic = { ...prefs(), ...patch }
+  const updatePrefs = async (patch: Partial<Prefs>): Promise<boolean> => {
+    const previous = prefs()
+    const optimistic = { ...previous, ...patch }
     setPrefs(optimistic)
     try {
       const saved = await api.updatePrefs(optimistic)
       setPrefs(saved)
+      return true
     } catch (error) {
+      setPrefs(previous)
       toast("error", t("toast.error"), errorMessage(error))
+      return false
     }
   }
 

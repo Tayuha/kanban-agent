@@ -670,6 +670,42 @@ describe("HTTP + SSE server", () => {
     expect(cleared.brandPresets).toBeUndefined()
   })
 
+  it("accepts a >256 KB base64 logo preset in PUT /api/prefs without HTTP 413", async () => {
+    const configDir = await makeTempDir("ka-cfg-")
+    const dataDir = await makeTempDir("ka-data-")
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
+    servers.push(server)
+    const authHeaders = {
+      Authorization: `Bearer ${server.token}`,
+      "Content-Type": "application/json",
+    }
+
+    const logoUrl = `data:image/png;base64,${"A".repeat(350 * 1024)}`
+    const body = JSON.stringify({
+      brandPresets: [{ id: "brand_large", label: "Large Logo", logoUrl }],
+    })
+    expect(Buffer.byteLength(body, "utf8")).toBeGreaterThan(256 * 1024)
+
+    const putRes = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body,
+    })
+    expect(putRes.status).toBe(200)
+    const updated = (await putRes.json()) as {
+      brandPresets?: Array<{ id: string; logoUrl?: string }>
+    }
+    expect(updated.brandPresets?.[0]?.id).toBe("brand_large")
+    expect(updated.brandPresets?.[0]?.logoUrl).toBe(logoUrl)
+
+    const getRes = await fetch(`${server.url}/api/prefs`, { headers: authHeaders })
+    expect(getRes.status).toBe(200)
+    const fetched = (await getRes.json()) as {
+      brandPresets?: Array<{ id: string; logoUrl?: string }>
+    }
+    expect(fetched.brandPresets?.[0]?.logoUrl).toBe(logoUrl)
+  })
+
   it("supports HTTP claim queue routes and broadcasts claims.updated over SSE", async () => {
     const configDir = await makeTempDir("ka-cfg-")
     const dataDir = await makeTempDir("ka-data-")

@@ -25,8 +25,6 @@ export type Tag = {
   role?: TagRole
   /** Optional flag to hide/ignore a tag in client-facing summaries (defaults to true). */
   clientVisible?: boolean
-  /** Optional default checklist suggested when a card selects this tag (capped at 30 items). */
-  defaultTodos?: readonly string[]
 }
 
 export type BrandProfile = {

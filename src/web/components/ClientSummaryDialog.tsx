@@ -147,7 +147,7 @@ export function ClientSummaryDialog(props: {
     const label = (presetLabel().trim() || brandName().trim() || profile.name || "Brand").slice(0, 80)
     const id = `brand_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
     const next: BrandPreset[] = [...existing, { ...profile, id, label }]
-    await app.updatePrefs({ brandPresets: next })
+    if (!(await app.updatePrefs({ brandPresets: next }))) return
     setSelectedPresetID(id)
     setPresetLabel("")
     app.toast("success", app.t("summary.brand.library.saved"), label)
@@ -158,7 +158,7 @@ export function ClientSummaryDialog(props: {
     const preset = selectedPreset()
     if (!id || !preset) return
     const next = brandPresets().filter((item) => item.id !== id)
-    await app.updatePrefs({ brandPresets: next })
+    if (!(await app.updatePrefs({ brandPresets: next }))) return
     setSelectedPresetID("")
     app.toast("default", app.t("summary.brand.library.deleted"), preset.label)
   }
