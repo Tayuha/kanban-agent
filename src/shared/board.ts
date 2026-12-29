@@ -1738,6 +1738,84 @@ export function updateTask(board: Board, taskID: string, patch: UpdateTaskPatch,
   }
 }
 
+export type PromoteTodoOptions = {
+  newTaskID?: string
+  categoryID?: string
+  linkAsBlocker?: boolean
+}
+
+export type PromoteTodoResult = {
+  board: Board
+  task: Task
+  linked: boolean
+}
+
+/**
+ * Promotes one manual checklist item from a parent task into a new card in the
+ * same project. The new card inherits project metadata and tags, the promoted
+ * item is removed from the parent checklist, and the parent is optionally
+ * blocked by the new card when that does not create a dependency cycle.
+ */
+export function promoteTodoToTask(
+  board: Board,
+  parentTaskID: string,
+  todoIndex: number,
+  options: PromoteTodoOptions = {},
+): PromoteTodoResult | undefined {
+  const parent = board.tasks.find((task) => task.id === parentTaskID)
+  if (!parent || parent.archived) return undefined
+  const todos = parent.manualTodos ?? []
+  if (!Number.isInteger(todoIndex) || todoIndex < 0 || todoIndex >= todos.length) return undefined
+  const todo = todos[todoIndex]
+  const title = todo?.content.trim()
+  if (!title) return undefined
+
+  const requestedID = options.newTaskID?.trim()
+  const newTaskID = requestedID || newID("task")
+  if (board.tasks.some((task) => task.id === newTaskID)) return undefined
+
+  const columns = sortedCategories(categorySet(board, parent.projectID))
+  const requestedCategory = options.categoryID
+    ? columns.find((category) => category.id === options.categoryID)
+    : undefined
+  const category = requestedCategory ?? columns[0]
+  if (!category) return undefined
+
+  const now = Date.now()
+  const created = createTask(board, {
+    id: newTaskID,
+    title,
+    branch: "",
+    allowEmptyBranch: true,
+    projectID: parent.projectID,
+    projectRoot: parent.projectRoot,
+    projectName: parent.projectName,
+    serverID: parent.serverID,
+    categoryID: category.id,
+    tagIDs: parent.tagIDs ? [...parent.tagIDs] : undefined,
+    now,
+  })
+
+  const remainingTodos = todos.filter((_, index) => index !== todoIndex)
+  let nextBoard = updateTask(created, parentTaskID, { manualTodos: remainingTodos }, now)
+  let linked = false
+  if (options.linkAsBlocker !== false) {
+    const parentAfter = nextBoard.tasks.find((task) => task.id === parentTaskID)
+    const existing = parentAfter?.blockedBy ?? []
+    if (
+      parentAfter &&
+      !existing.includes(newTaskID) &&
+      !wouldCreateCycle(nextBoard, parentTaskID, newTaskID)
+    ) {
+      nextBoard = updateTask(nextBoard, parentTaskID, { blockedBy: [...existing, newTaskID] }, now)
+      linked = Boolean(nextBoard.tasks.find((task) => task.id === parentTaskID)?.blockedBy?.includes(newTaskID))
+    }
+  }
+  const task = nextBoard.tasks.find((item) => item.id === newTaskID)
+  if (!task) return undefined
+  return { board: nextBoard, task, linked }
+}
+
 /** Records the server that owns a legacy task without touching its session or position. */
 export function claimTask(board: Board, taskID: string, serverID: string, now = Date.now()): Board {
   return {

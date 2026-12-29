@@ -482,6 +482,17 @@ export function DetailView(props: DetailViewProps) {
                   <span class="kb-row-main" title={item.content}>
                     {item.content}
                   </span>
+                  <Show when={!(item.completed || item.status === "completed")}>
+                    <button
+                      type="button"
+                      class="kb-todo-promote"
+                      data-action="promote-todo"
+                      title={app.t("detail.todos.promoteHint")}
+                      onClick={() => promoteManualTodo(task, index())}
+                    >
+                      {app.t("detail.todos.promote")}
+                    </button>
+                  </Show>
                   <button
                     type="button"
                     class="kb-icon-button"
@@ -540,6 +551,10 @@ export function DetailView(props: DetailViewProps) {
   const removeManualTodo = (task: Task, index: number) => {
     const next = (task.manualTodos ?? []).filter((_, i) => i !== index)
     void app.updateTask(task, { manualTodos: next })
+  }
+
+  const promoteManualTodo = (task: Task, index: number) => {
+    void app.promoteTodo(task, index)
   }
 
   const loadTemplateChecklist = (task: Task) => {
