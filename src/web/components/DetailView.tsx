@@ -142,15 +142,6 @@ export function DetailView(props: DetailViewProps) {
   const profiles = () => app.prefs().executionProfiles ?? []
   const modelLabel = () => live()?.model ?? props.task?.model
   const board = () => app.board(props.task?.projectID)
-  const boardColumns = () => (props.task ? categories(board(), props.task.projectID) : [])
-  const qaStage = () => {
-    const cols = boardColumns()
-    return cols.find((category) => category.id === "qa") ?? cols.find((category) => /\bqa\b|quality|review|revis/i.test(category.name))
-  }
-  const inQaStage = () => {
-    const stage = qaStage()
-    return Boolean(props.task && stage && props.task.categoryID === stage.id)
-  }
   const tags = () => (props.task ? taskTags(board(), props.task) : [])
   const blockers = () => (props.task ? blockingTasks(board(), props.task) : [])
   const blocks = () => (props.task ? dependentTasks(board(), props.task) : [])

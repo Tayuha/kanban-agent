@@ -1623,7 +1623,6 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
           }
           mode = body.mode
         }
-        resolveDispatchMode(harnessId, mode)
         if (body.model !== undefined && typeof body.model !== "string") {
           sendJson(res, 400, { error: "model must be a string." })
           return
