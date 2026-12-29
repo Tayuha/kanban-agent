@@ -1301,10 +1301,13 @@ export async function dispatchTaskToHarness(
     )
   }
 
+  // Terminal dispatches may launch through a short-lived wrapper (wt.exe/conhost on
+  // Windows); persisting its PID would make pollPidWatch() flip the task to idle.
+  const trackedPid = mode === "headless" ? child.pid : undefined
   const meta = {
     harness: harnessId,
     ...(model ? { model } : {}),
-    ...(typeof child.pid === "number" ? { pid: child.pid } : {}),
+    ...(typeof trackedPid === "number" ? { pid: trackedPid } : {}),
   }
 
   if (mode === "headless") {
@@ -1345,7 +1348,7 @@ export async function dispatchTaskToHarness(
     args: spawnArgs,
     cwd,
     dryRun: false,
-    ...(typeof child.pid === "number" ? { pid: child.pid } : {}),
+    ...(typeof trackedPid === "number" ? { pid: trackedPid } : {}),
     ...(model ? { model } : {}),
     ...(agent ? { agent } : {}),
     ...(profileId ? { profileId } : {}),

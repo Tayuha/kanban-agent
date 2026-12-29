@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
+import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { newID } from "../shared/board.ts"
 import { normalizePath } from "../shared/status.ts"
@@ -21,6 +21,7 @@ export const DEFAULT_PID_POLL_INTERVAL_MS = 5_000
 export const LIVE_STATE_FILE = "live-state.json"
 const MAX_DEDUPE_KEYS = 200
 const MAX_LIVE_STATE_BYTES = 1024 * 1024
+const MAX_LIVE_STATE_ENTRIES = 200
 
 export function liveStatePath(dataDir: string): string {
   return join(dataDir, LIVE_STATE_FILE)
@@ -127,6 +128,7 @@ function parseStateEntries(raw: string, now: number): PersistedLiveStateEntry[] 
         : []
   const entries: PersistedLiveStateEntry[] = []
   for (const candidate of candidates) {
+    if (entries.length >= MAX_LIVE_STATE_ENTRIES) break
     if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) continue
     const record = candidate as Record<string, unknown>
     const taskID = optionalText(record.taskID)
@@ -476,6 +478,8 @@ export class LiveAggregator {
 
     let raw: string
     try {
+      const info = await stat(this.statePath)
+      if (info.size > MAX_LIVE_STATE_BYTES) return result
       raw = await readFile(this.statePath, "utf8")
     } catch {
       return result
@@ -559,7 +563,10 @@ export class LiveAggregator {
         ...(record.expiresAt !== undefined ? { expiresAt: record.expiresAt } : {}),
       })
     }
+    if (entries.length <= MAX_LIVE_STATE_ENTRIES) return entries
     return entries
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, MAX_LIVE_STATE_ENTRIES)
   }
 
   private async writeStateFile(): Promise<void> {
