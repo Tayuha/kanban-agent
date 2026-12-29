@@ -11,6 +11,8 @@ import {
   buildClientSummary,
   buildMeetingSnapshot,
   diffMeetingSnapshot,
+  renderClientSummaryCsv,
+  renderClientSummaryHtml,
   renderClientSummaryMarkdown,
   summaryFileName,
 } from "../../shared/summary.ts"
@@ -183,10 +185,15 @@ export function ClientSummaryDialog(props: {
     window.print()
   }
 
-  const downloadMarkdown = () => {
+  const downloadSummaryFile = (
+    content: string,
+    extension: "md" | "html" | "csv",
+    mimeType: string,
+    toastKey: string,
+  ) => {
     const current = report()
-    const fileName = summaryFileName(current.projectName, current.generatedDate, current.locale)
-    const blob = new Blob([markdown()], { type: "text/markdown;charset=utf-8" })
+    const fileName = summaryFileName(current.projectName, current.generatedDate, current.locale, extension)
+    const blob = new Blob([content], { type: mimeType })
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement("a")
     anchor.href = url
@@ -195,8 +202,32 @@ export function ClientSummaryDialog(props: {
     anchor.click()
     anchor.remove()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
-    app.toast("success", app.t("summary.toast.downloaded"), fileName)
+    app.toast("success", app.t(toastKey), fileName)
   }
+
+  const downloadMarkdown = () =>
+    downloadSummaryFile(markdown(), "md", "text/markdown;charset=utf-8", "summary.toast.downloaded")
+
+  const downloadHtml = () =>
+    downloadSummaryFile(
+      renderClientSummaryHtml(report(), {
+        includeEmptyStages: includeEmpty(),
+        includeNotes: includeNotes(),
+        includeChecklistItems: includeChecklist(),
+        previousSnapshot: selectedSnapshot(),
+      }),
+      "html",
+      "text/html;charset=utf-8",
+      "summary.toast.htmlDownloaded",
+    )
+
+  const downloadCsv = () =>
+    downloadSummaryFile(
+      renderClientSummaryCsv(report()),
+      "csv",
+      "text/csv;charset=utf-8",
+      "summary.toast.csvDownloaded",
+    )
 
   return (
     <Dialog
@@ -221,6 +252,22 @@ export function ClientSummaryDialog(props: {
             onClick={downloadMarkdown}
           >
             {app.t("summary.downloadMarkdown")}
+          </Button>
+          <Button
+            variant="neutral"
+            icon="download"
+            data-action="download-summary-html"
+            onClick={downloadHtml}
+          >
+            {app.t("summary.downloadHtml")}
+          </Button>
+          <Button
+            variant="neutral"
+            icon="download"
+            data-action="download-summary-csv"
+            onClick={downloadCsv}
+          >
+            {app.t("summary.downloadCsv")}
           </Button>
           <Button
             variant="neutral"
