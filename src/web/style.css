@@ -2159,6 +2159,47 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--kb-tag) 22%, transpa
   font-size: 15px;
   font-weight: 700;
 }
+.kb-schedule-head-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.kb-schedule-view-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--kb-border);
+  border-radius: 7px;
+  background: var(--kb-surface);
+  flex: none;
+}
+.kb-schedule-view-btn {
+  all: unset;
+  cursor: pointer;
+  border-radius: 5px;
+  padding: 3px 9px;
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--kb-muted);
+  white-space: nowrap;
+  transition: background 120ms ease, color 120ms ease;
+}
+.kb-schedule-view-btn:hover {
+  color: var(--kb-fg);
+  background: var(--kb-surface-strong);
+}
+.kb-schedule-view-btn[aria-pressed="true"] {
+  color: var(--kb-fg);
+  background: var(--kb-panel-bg);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+.kb-schedule-view-btn:focus-visible {
+  outline: 2px solid var(--kb-info);
+  outline-offset: 1px;
+}
 .kb-schedule-controls {
   display: flex;
   flex-wrap: wrap;
@@ -2253,6 +2294,241 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--kb-tag) 22%, transpa
 .kb-schedule-muted {
   color: var(--kb-muted);
   font-size: 11.5px;
+}
+
+/* Schedule timeline (Gantt) */
+.kb-gantt {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.kb-gantt-scroll {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--kb-border);
+  border-radius: 8px;
+  background: var(--kb-panel-bg);
+}
+.kb-gantt-board {
+  --kb-gantt-label-width: 240px;
+  --kb-gantt-row-height: 46px;
+  min-width: 760px;
+}
+.kb-gantt-header,
+.kb-gantt-row {
+  display: grid;
+  grid-template-columns: var(--kb-gantt-label-width) minmax(0, 1fr);
+}
+.kb-gantt-header {
+  height: 34px;
+  border-bottom: 1px solid var(--kb-border);
+  background: var(--kb-surface);
+}
+.kb-gantt-corner {
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  border-right: 1px solid var(--kb-border);
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--kb-muted);
+  white-space: nowrap;
+}
+.kb-gantt-columns {
+  position: relative;
+  min-width: 0;
+}
+.kb-gantt-col-head {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  border-right: 1px solid var(--kb-border);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--kb-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kb-gantt-col-head span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kb-gantt-today-head {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--kb-info);
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 2;
+}
+.kb-gantt-body {
+  position: relative;
+}
+.kb-gantt-row {
+  height: var(--kb-gantt-row-height);
+  border-bottom: 1px solid var(--kb-border);
+}
+.kb-gantt-body > .kb-gantt-row:last-of-type {
+  border-bottom: 0;
+}
+.kb-gantt-label {
+  all: unset;
+  box-sizing: border-box;
+  height: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 5px 10px;
+  border-right: 1px solid var(--kb-border);
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.kb-gantt-label:hover {
+  background: var(--kb-surface-strong);
+}
+.kb-gantt-label:focus-visible {
+  outline: 2px solid var(--kb-info);
+  outline-offset: -2px;
+}
+.kb-gantt-label-main {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+.kb-gantt-label-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+}
+.kb-gantt-label-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+.kb-gantt-label-meta .kb-schedule-stage {
+  font-size: 10.5px;
+  color: var(--kb-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kb-gantt-label-meta .kb-schedule-muted {
+  font-size: 10px;
+  white-space: nowrap;
+}
+.kb-gantt-row[data-overdue="true"] .kb-gantt-label {
+  background: color-mix(in oklab, var(--kb-danger) 7%, transparent);
+}
+.kb-gantt-track {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+}
+.kb-gantt-grid-cell {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-right: 1px solid var(--kb-border);
+  pointer-events: none;
+}
+.kb-gantt-today-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 2px dashed var(--kb-info);
+  transform: translateX(-1px);
+  pointer-events: none;
+  z-index: 1;
+}
+.kb-gantt-bar {
+  position: absolute;
+  top: 7px;
+  bottom: 7px;
+  min-width: 8px;
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  border: 1px solid color-mix(in oklab, #000 18%, transparent);
+  border-radius: 5px;
+  cursor: pointer;
+  color: #fff;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-align: left;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+  transition: filter 110ms ease, box-shadow 110ms ease;
+  z-index: 2;
+}
+.kb-gantt-bar:hover {
+  filter: brightness(1.08);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.24);
+}
+.kb-gantt-bar:focus-visible {
+  outline: 2px solid var(--kb-info);
+  outline-offset: 2px;
+}
+.kb-gantt-bar[data-overdue="true"] {
+  border: 2px solid var(--kb-danger);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--kb-danger) 40%, transparent);
+}
+.kb-gantt-bar-label {
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.kb-gantt-arrows {
+  position: absolute;
+  top: 0;
+  left: var(--kb-gantt-label-width);
+  width: calc(100% - var(--kb-gantt-label-width));
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 3;
+}
+.kb-gantt-arrow-line {
+  fill: none;
+  stroke: var(--kb-muted);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+  opacity: 0.85;
+}
+.kb-gantt-arrow-head {
+  fill: var(--kb-muted);
+  opacity: 0.85;
+}
+.kb-gantt-hint {
+  margin: 0;
+  text-align: right;
 }
 
 /* Release v1.3: Execution Profiles, Portable Brief, Live Task Claims */
