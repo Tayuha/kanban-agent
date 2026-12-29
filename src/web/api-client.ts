@@ -18,6 +18,65 @@ export type BranchList = {
   current?: string
 }
 
+export type DispatchMode = "terminal" | "headless"
+
+export type HarnessAgentOption = {
+  id: string
+  label: string
+  kind: "profile" | "agent" | "model"
+  source: "profile" | "local" | "preset"
+  agent?: string
+  model?: string
+  profileId?: string
+  description?: string
+}
+
+export type HarnessCapabilities = {
+  terminal: boolean
+  headless: boolean
+  supportsAgent: boolean
+  supportsModel: boolean
+}
+
+export type HarnessInfo = {
+  id: string
+  name: string
+  detected: boolean
+  status: "installed" | "outdated" | "not_installed" | "not_detected"
+  binaryPath?: string
+  configPath: string
+  capabilities: HarnessCapabilities
+  profiles: HarnessAgentOption[]
+  agents: HarnessAgentOption[]
+  models: HarnessAgentOption[]
+}
+
+export type DispatchTaskPayload = {
+  harnessId: string
+  mode?: DispatchMode
+  model?: string
+  agent?: string
+  profileId?: string
+  prompt?: string
+  dryRun?: boolean
+}
+
+export type DispatchResult = {
+  ok: boolean
+  harnessId: string
+  harnessName: string
+  mode: DispatchMode
+  command: string
+  args: string[]
+  cwd: string
+  dryRun: boolean
+  pid?: number
+  model?: string
+  agent?: string
+  profileId?: string
+  warning?: string
+}
+
 export class ApiError extends Error {
   readonly status: number
   readonly code?: string
@@ -168,6 +227,22 @@ export const api = {
       {
         method: "POST",
         body: JSON.stringify(owner ? { owner } : {}),
+      },
+    ),
+
+  fetchHarnesses: (projectID?: string) =>
+    requestJson<{ harnesses: HarnessInfo[] }>(
+      projectID
+        ? `/api/harnesses?projectId=${encodeURIComponent(projectID)}`
+        : "/api/harnesses",
+    ),
+
+  dispatchTask: (projectID: string, taskId: string, payload: DispatchTaskPayload) =>
+    requestJson<DispatchResult>(
+      `/api/projects/${encodeURIComponent(projectID)}/tasks/${encodeURIComponent(taskId)}/dispatch`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
       },
     ),
 }

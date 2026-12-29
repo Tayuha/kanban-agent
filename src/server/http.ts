@@ -35,6 +35,12 @@ import type {
 import { BOARD_FILE, MAX_BOARD_BYTES, readBoardFile, scopeProjectBoard, writeBoardFile } from "./board-file.ts"
 import { ClaimManager } from "./claims.ts"
 import { createWorktree, getVcsChanges, GitError, isGitRepo, listBranches, removeWorktree } from "./git.ts"
+import {
+  DispatchError,
+  discoverHarnessAgents,
+  dispatchTaskToHarness,
+  type DispatchMode,
+} from "./harness-dispatch.ts"
 import { LiveAggregator } from "./live.ts"
 import { ProjectRegistry } from "./registry.ts"
 import {
@@ -375,6 +381,26 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
       const prefs = await registry.updatePrefs(patch)
       broadcast("prefs.changed", prefs)
       sendJson(res, 200, prefs)
+      return
+    }
+
+    if (method === "GET" && path === "/api/harnesses") {
+      const projectIdParam = url.searchParams.get("projectId")
+      let projectRoot: string | undefined
+      if (projectIdParam) {
+        const project = registry.getProject(projectIdParam)
+        if (!project) {
+          sendJson(res, 404, { error: "Project is not registered." })
+          return
+        }
+        projectRoot = project.root
+      }
+      const prefs = registry.getPrefs()
+      const harnesses = await discoverHarnessAgents({
+        profiles: prefs.executionProfiles,
+        projectRoot,
+      })
+      sendJson(res, 200, { harnesses })
       return
     }
 
@@ -821,6 +847,92 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
         return
       }
 
+      const dispatchMatch = /^\/tasks\/([^/]+)\/dispatch$/.exec(sub)
+      if (method === "POST" && dispatchMatch) {
+        const taskId = decodeURIComponent(dispatchMatch[1]!)
+        const loaded = await loadProjectBoard(project)
+        if (loaded.error) {
+          sendJson(res, 422, { error: loaded.error, code: loaded.code })
+          return
+        }
+        const task = loaded.board.tasks.find((item) => item.id === taskId)
+        if (!task) {
+          sendJson(res, 404, { error: "Task not found." })
+          return
+        }
+        const body = await readJsonBody<{
+          harnessId?: unknown
+          mode?: unknown
+          model?: unknown
+          agent?: unknown
+          profileId?: unknown
+          prompt?: unknown
+          dryRun?: unknown
+        }>(req)
+        if (typeof body.harnessId !== "string" || !body.harnessId.trim()) {
+          sendJson(res, 400, { error: "harnessId is required." })
+          return
+        }
+        const harnessId = body.harnessId
+        let mode: DispatchMode | undefined
+        if (body.mode !== undefined) {
+          if (body.mode !== "terminal" && body.mode !== "headless") {
+            sendJson(res, 400, { error: "mode must be 'terminal' or 'headless'." })
+            return
+          }
+          mode = body.mode
+        }
+        if (body.model !== undefined && typeof body.model !== "string") {
+          sendJson(res, 400, { error: "model must be a string." })
+          return
+        }
+        if (body.agent !== undefined && typeof body.agent !== "string") {
+          sendJson(res, 400, { error: "agent must be a string." })
+          return
+        }
+        if (body.profileId !== undefined && typeof body.profileId !== "string") {
+          sendJson(res, 400, { error: "profileId must be a string." })
+          return
+        }
+        if (body.prompt !== undefined && typeof body.prompt !== "string") {
+          sendJson(res, 400, { error: "prompt must be a string." })
+          return
+        }
+        const prefs = registry.getPrefs()
+        const locale = resolveLocale(prefs.locale)
+        const kanbanMode = effectiveKanbanMode(loaded.board, project, prefs)
+        const result = await dispatchTaskToHarness({
+          harnessId,
+          task,
+          board: loaded.board,
+          projectRoot: project.root,
+          mode,
+          kanbanMode,
+          model: typeof body.model === "string" ? body.model : undefined,
+          agent: typeof body.agent === "string" ? body.agent : undefined,
+          profileId: typeof body.profileId === "string" ? body.profileId : undefined,
+          prompt: typeof body.prompt === "string" ? body.prompt : undefined,
+          profiles: prefs.executionProfiles,
+          locale,
+          dryRun: Boolean(body.dryRun),
+          onLiveStatus: (status, meta) => {
+            live.ingest(
+              {
+                status,
+                taskId: task.id,
+                projectId: project.id,
+                harness: meta?.harness ?? harnessId,
+                model: meta?.model,
+              },
+              registry.listProjects(),
+              new Map([[project.id, loaded.board]]),
+            )
+          },
+        })
+        sendJson(res, 200, { ok: true, ...result })
+        return
+      }
+
       const claimReleaseMatch = /^\/claims\/([^/]+)\/release$/.exec(sub)
       if (method === "POST" && claimReleaseMatch) {
         const taskId = decodeURIComponent(claimReleaseMatch[1]!)
@@ -933,6 +1045,10 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
 
       await serveStatic(res, url.pathname)
     })().catch((error: unknown) => {
+      if (error instanceof DispatchError) {
+        sendJson(res, error.status, { error: error.message, code: error.code })
+        return
+      }
       if (error instanceof GitError) {
         const status =
           error.code === "dirty" || error.code === "branch_exists"

@@ -48,7 +48,16 @@ import type {
   VcsSummary,
   WorktreeMode,
 } from "../shared/types.ts"
-import { api, ApiError, subscribeEvents, type BranchList, type ConnectionState } from "./api-client.ts"
+import {
+  api,
+  ApiError,
+  subscribeEvents,
+  type BranchList,
+  type ConnectionState,
+  type DispatchResult,
+  type DispatchTaskPayload,
+  type HarnessInfo,
+} from "./api-client.ts"
 import { Button, Dialog, TextInput } from "./ui/primitives.tsx"
 import { ToastStack, type ToastAction, type ToastItem } from "./ui/ToastStack.tsx"
 
@@ -194,6 +203,8 @@ type AppContextValue = {
   copyBrief(task: Task, vcsSummary?: VcsSummary | null): Promise<void>
   claimFor(projectID: string, taskID: string): TaskClaim | undefined
   releaseClaim(projectID: string, taskID: string): Promise<void>
+  fetchHarnesses(projectID?: string): Promise<HarnessInfo[]>
+  dispatchTask(task: Task, payload: DispatchTaskPayload): Promise<DispatchResult | undefined>
   openEditor(task: Task): void
   copyCommand(task: Task): Promise<void>
   copyPrompt(task: Task): Promise<void>
@@ -350,6 +361,43 @@ export function AppProvider(props: { children: JSX.Element }) {
       toast("success", t("toast.claimReleased"))
     } catch (error) {
       toast("error", t("toast.error"), errorMessage(error))
+    }
+  }
+
+  const fetchHarnesses = async (projectID?: string): Promise<HarnessInfo[]> => {
+    const res = await api.fetchHarnesses(projectID)
+    return res.harnesses
+  }
+
+  const dispatchTask = async (
+    task: Task,
+    payload: DispatchTaskPayload,
+  ): Promise<DispatchResult | undefined> => {
+    try {
+      const result = await api.dispatchTask(task.projectID, task.id, payload)
+      const label = payload.model
+        ? `${result.harnessName} · ${payload.model}`
+        : payload.agent
+          ? `${result.harnessName} · ${payload.agent}`
+          : result.harnessName
+      toast(
+        "success",
+        result.mode === "headless"
+          ? t("toast.dispatched.headless", { harness: label })
+          : t("toast.dispatched.terminal", { harness: label }),
+        result.warning,
+      )
+      if (result.mode === "headless") {
+        void refreshLive(task.projectID)
+      }
+      return result
+    } catch (error) {
+      toast(
+        "error",
+        t("toast.dispatchFailed", { harness: payload.harnessId }),
+        errorMessage(error),
+      )
+      return undefined
     }
   }
 
@@ -1014,6 +1062,8 @@ export function AppProvider(props: { children: JSX.Element }) {
     copyBrief,
     claimFor,
     releaseClaim,
+    fetchHarnesses,
+    dispatchTask,
     openEditor,
     copyCommand,
     copyPrompt,

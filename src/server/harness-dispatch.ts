@@ -1,0 +1,1038 @@
+import { execFile, type ChildProcess } from "node:child_process"
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
+import { homedir } from "node:os"
+import { dirname, isAbsolute, join, resolve } from "node:path"
+import { taskDirectory } from "../shared/board.ts"
+import { renderTaskBriefMarkdown } from "../shared/brief.ts"
+import { isHarnessId, VALID_HARNESS_IDS, type HarnessId } from "../shared/mcp-config.ts"
+import type { Board, ExecutionProfile, KanbanMode, Locale, Task } from "../shared/types.ts"
+import {
+  detectHarnesses,
+  findBinaryInPath,
+  type HarnessInstallStatus,
+} from "./harness-setup.ts"
+
+export type DispatchMode = "terminal" | "headless"
+
+export type HarnessAgentOption = {
+  id: string
+  label: string
+  kind: "profile" | "agent" | "model"
+  source: "profile" | "local" | "preset"
+  agent?: string
+  model?: string
+  profileId?: string
+  description?: string
+}
+
+export type HarnessCapabilities = {
+  terminal: boolean
+  headless: boolean
+  supportsAgent: boolean
+  supportsModel: boolean
+}
+
+export type HarnessInfo = {
+  id: HarnessId
+  name: string
+  detected: boolean
+  status: HarnessInstallStatus
+  binaryPath?: string
+  configPath: string
+  capabilities: HarnessCapabilities
+  profiles: HarnessAgentOption[]
+  agents: HarnessAgentOption[]
+  models: HarnessAgentOption[]
+}
+
+export type DiscoverHarnessOptions = {
+  homeDir?: string
+  env?: NodeJS.ProcessEnv
+  platform?: NodeJS.Platform
+  projectRoot?: string
+  profiles?: readonly ExecutionProfile[]
+  cliPath?: string
+  nodeExecPath?: string
+}
+
+export type SpawnCommand = {
+  file: string
+  args: string[]
+  cwd: string
+  detached: boolean
+  windowsHide: boolean
+}
+
+export type SpawnLike = (
+  file: string,
+  args: readonly string[],
+  options: {
+    cwd: string
+    shell: false
+    detached: boolean
+    windowsHide: boolean
+    stdio: "ignore" | ["ignore", "pipe", "pipe"]
+    env: NodeJS.ProcessEnv
+  },
+) => ChildProcess
+
+export type DispatchTaskOptions = {
+  harnessId: string
+  task: Task
+  board?: Board
+  projectRoot: string
+  mode?: DispatchMode
+  kanbanMode?: KanbanMode
+  model?: string
+  agent?: string
+  profileId?: string
+  prompt?: string
+  profiles?: readonly ExecutionProfile[]
+  locale?: Locale
+  dryRun?: boolean
+  homeDir?: string
+  env?: NodeJS.ProcessEnv
+  platform?: NodeJS.Platform
+  cliPath?: string
+  nodeExecPath?: string
+  spawnFn?: SpawnLike
+  onLiveStatus?: (status: "running" | "idle", meta?: { harness: string; model?: string; code?: number | null }) => void
+}
+
+export type DispatchResult = {
+  harnessId: HarnessId
+  harnessName: string
+  mode: DispatchMode
+  command: string
+  args: string[]
+  cwd: string
+  dryRun: boolean
+  pid?: number
+  model?: string
+  agent?: string
+  profileId?: string
+  warning?: string
+}
+
+export type DispatchErrorCode =
+  | "invalid_harness"
+  | "invalid_argument"
+  | "unsupported_mode"
+  | "invalid_cwd"
+  | "not_installed"
+  | "spawn_failed"
+
+export class DispatchError extends Error {
+  readonly code: DispatchErrorCode
+  readonly status: number
+
+  constructor(message: string, code: DispatchErrorCode, status = 400) {
+    super(message)
+    this.name = "DispatchError"
+    this.code = code
+    this.status = status
+  }
+}
+
+export const HARNESS_DISPATCH_ALLOWLIST: readonly HarnessId[] = VALID_HARNESS_IDS
+
+const HARNESS_CAPABILITIES: Record<HarnessId, HarnessCapabilities> = {
+  opencode: { terminal: true, headless: true, supportsAgent: true, supportsModel: true },
+  claude: { terminal: true, headless: true, supportsAgent: true, supportsModel: true },
+  codex: { terminal: true, headless: true, supportsAgent: false, supportsModel: true },
+  gemini: { terminal: true, headless: true, supportsAgent: false, supportsModel: true },
+  cursor: { terminal: true, headless: false, supportsAgent: false, supportsModel: false },
+  antigravity: { terminal: true, headless: false, supportsAgent: false, supportsModel: false },
+}
+
+const HARNESS_BINARIES: Record<HarnessId, readonly string[]> = {
+  opencode: ["opencode"],
+  claude: ["claude"],
+  codex: ["codex"],
+  gemini: ["gemini"],
+  cursor: ["cursor"],
+  antigravity: ["antigravity", "agy"],
+}
+
+const CLAUDE_MODEL_PRESETS: readonly { id: string; label: string }[] = [
+  { id: "opus", label: "opus" },
+  { id: "sonnet", label: "sonnet" },
+  { id: "haiku", label: "haiku" },
+]
+
+const MAX_ARG_LENGTH = 160
+const MAX_PROMPT_LENGTH = 32 * 1024
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+}
+
+function normalizeHarnessAlias(raw: string): HarnessId | undefined {
+  const value = raw.trim().toLowerCase()
+  if (!value) return undefined
+  if (isHarnessId(value)) return value
+  if (value === "claude-code" || value === "claudecode") return "claude"
+  if (value === "codex-cli" || value === "openai-codex") return "codex"
+  if (value === "gemini-cli" || value === "google-gemini") return "gemini"
+  if (value === "agy" || value === "anti-gravity") return "antigravity"
+  if (value === "open-code") return "opencode"
+  return undefined
+}
+
+function validateSafeToken(value: string, label: string): string {
+  const trimmed = value.trim()
+  if (!trimmed) {
+    throw new DispatchError(`${label} cannot be empty.`, "invalid_argument", 400)
+  }
+  if (trimmed.length > MAX_ARG_LENGTH) {
+    throw new DispatchError(`${label} exceeds maximum length of ${MAX_ARG_LENGTH} characters.`, "invalid_argument", 400)
+  }
+  if (/[\0\r\n]/.test(trimmed)) {
+    throw new DispatchError(`${label} contains invalid control characters.`, "invalid_argument", 400)
+  }
+  if (trimmed.startsWith("-")) {
+    throw new DispatchError(`${label} cannot start with "-".`, "invalid_argument", 400)
+  }
+  return trimmed
+}
+
+function readJsonFileSafe(filePath: string): Record<string, unknown> | undefined {
+  try {
+    if (!existsSync(filePath)) return undefined
+    const raw = readFileSync(filePath, "utf8")
+    if (!raw.trim()) return undefined
+    const parsed: unknown = JSON.parse(raw)
+    return isPlainObject(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function readTextFileSafe(filePath: string): string | undefined {
+  try {
+    if (!existsSync(filePath)) return undefined
+    return readFileSync(filePath, "utf8")
+  } catch {
+    return undefined
+  }
+}
+
+function isDir(dirPath: string): boolean {
+  try {
+    return statSync(dirPath).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+function isFile(filePath: string): boolean {
+  try {
+    return statSync(filePath).isFile()
+  } catch {
+    return false
+  }
+}
+
+function stripTomlQuotes(raw: string): string | undefined {
+  const trimmed = raw.trim()
+  if (trimmed.length < 2) return undefined
+  if (trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
+    return trimmed
+      .slice(1, -1)
+      .replace(/\\"/g, "\"")
+      .replace(/\\\\/g, "\\")
+  }
+  if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    return trimmed.slice(1, -1)
+  }
+  return undefined
+}
+
+function stripTomlComment(line: string): string {
+  let inDouble = false
+  let inSingle = false
+  let escaped = false
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]!
+    if (inDouble) {
+      if (escaped) escaped = false
+      else if (ch === "\\") escaped = true
+      else if (ch === "\"") inDouble = false
+    } else if (inSingle) {
+      if (ch === "'") inSingle = false
+    } else if (ch === "\"") {
+      inDouble = true
+    } else if (ch === "'") {
+      inSingle = true
+    } else if (ch === "#") {
+      return line.slice(0, i)
+    }
+  }
+  return line
+}
+
+function parseMarkdownFrontmatter(content: string): { name?: string; description?: string } {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content)
+  if (!match) return {}
+  let name: string | undefined
+  let description: string | undefined
+  for (const line of match[1]!.split(/\r?\n/)) {
+    const kv = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(line.trim())
+    if (!kv) continue
+    const key = kv[1]!.toLowerCase()
+    const rawVal = kv[2]!.trim().replace(/^["']|["']$/g, "")
+    if (!rawVal) continue
+    if (key === "name") name = rawVal
+    else if (key === "description") description = rawVal
+  }
+  return { name, description }
+}
+
+function scanMarkdownAgents(dir: string): HarnessAgentOption[] {
+  if (!isDir(dir)) return []
+  let entries: string[]
+  try {
+    entries = readdirSync(dir)
+  } catch {
+    return []
+  }
+  const results: HarnessAgentOption[] = []
+  for (const entry of entries.sort()) {
+    if (!entry.toLowerCase().endsWith(".md")) continue
+    const filePath = join(dir, entry)
+    if (!isFile(filePath)) continue
+    const stem = entry.slice(0, -3).trim()
+    if (!stem || stem.startsWith("-")) continue
+    const content = readTextFileSafe(filePath)
+    const meta = content ? parseMarkdownFrontmatter(content) : {}
+    results.push({
+      id: stem,
+      label: meta.name || stem,
+      kind: "agent",
+      source: "local",
+      agent: stem,
+      ...(meta.description ? { description: meta.description } : {}),
+    })
+  }
+  return results
+}
+
+function dedupeOptions(options: readonly HarnessAgentOption[]): HarnessAgentOption[] {
+  const seen = new Set<string>()
+  const result: HarnessAgentOption[] = []
+  for (const item of options) {
+    const key = `${item.kind}:${item.id}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(item)
+  }
+  return result
+}
+
+function discoverOpenCode(
+  configPath: string,
+  projectRoot?: string,
+): { agents: HarnessAgentOption[]; models: HarnessAgentOption[] } {
+  const agents: HarnessAgentOption[] = []
+  const models: HarnessAgentOption[] = []
+
+  const configs: Record<string, unknown>[] = []
+  const globalCfg = readJsonFileSafe(configPath)
+  if (globalCfg) configs.push(globalCfg)
+  if (projectRoot) {
+    const projectCfg = readJsonFileSafe(join(projectRoot, "opencode.json"))
+    if (projectCfg) configs.push(projectCfg)
+  }
+
+  for (const cfg of configs) {
+    if (typeof cfg.model === "string" && cfg.model.trim()) {
+      const modelId = cfg.model.trim()
+      models.push({
+        id: modelId,
+        label: modelId,
+        kind: "model",
+        source: "local",
+        model: modelId,
+        description: "default",
+      })
+    }
+
+    if (isPlainObject(cfg.provider)) {
+      for (const [providerID, providerVal] of Object.entries(cfg.provider)) {
+        if (!isPlainObject(providerVal) || !isPlainObject(providerVal.models)) continue
+        for (const [modelKey, modelVal] of Object.entries(providerVal.models)) {
+          const fullId = modelKey.includes("/") ? modelKey : `${providerID}/${modelKey}`
+          const displayName =
+            isPlainObject(modelVal) && typeof modelVal.name === "string" && modelVal.name.trim()
+              ? modelVal.name.trim()
+              : fullId
+          models.push({
+            id: fullId,
+            label: displayName === fullId ? fullId : `${displayName} (${fullId})`,
+            kind: "model",
+            source: "local",
+            model: fullId,
+          })
+        }
+      }
+    }
+
+    if (isPlainObject(cfg.agent)) {
+      for (const [agentName, agentVal] of Object.entries(cfg.agent)) {
+        if (!agentName.trim() || agentName.startsWith("-")) continue
+        const description =
+          isPlainObject(agentVal) && typeof agentVal.description === "string" && agentVal.description.trim()
+            ? agentVal.description.trim()
+            : undefined
+        const agentModel =
+          isPlainObject(agentVal) && typeof agentVal.model === "string" && agentVal.model.trim()
+            ? agentVal.model.trim()
+            : undefined
+        agents.push({
+          id: agentName,
+          label: agentName,
+          kind: "agent",
+          source: "local",
+          agent: agentName,
+          ...(agentModel ? { model: agentModel } : {}),
+          ...(description ? { description } : {}),
+        })
+      }
+    }
+  }
+
+  // Also scan optional markdown agent directories
+  agents.push(...scanMarkdownAgents(join(dirname(configPath), "agent")))
+  agents.push(...scanMarkdownAgents(join(dirname(configPath), "agents")))
+  if (projectRoot) {
+    agents.push(...scanMarkdownAgents(join(projectRoot, ".opencode", "agent")))
+    agents.push(...scanMarkdownAgents(join(projectRoot, ".opencode", "agents")))
+  }
+
+  return {
+    agents: dedupeOptions(agents),
+    models: dedupeOptions(models),
+  }
+}
+
+function discoverClaude(
+  homeDir: string,
+  projectRoot?: string,
+): { agents: HarnessAgentOption[]; models: HarnessAgentOption[] } {
+  const agents: HarnessAgentOption[] = []
+  const models: HarnessAgentOption[] = []
+
+  const settingsPaths = [
+    join(homeDir, ".claude", "settings.json"),
+    ...(projectRoot ? [join(projectRoot, ".claude", "settings.json")] : []),
+  ]
+  for (const settingsPath of settingsPaths) {
+    const cfg = readJsonFileSafe(settingsPath)
+    if (!cfg) continue
+    if (typeof cfg.model === "string" && cfg.model.trim()) {
+      const modelId = cfg.model.trim()
+      models.push({
+        id: modelId,
+        label: modelId,
+        kind: "model",
+        source: "local",
+        model: modelId,
+        description: "default",
+      })
+    }
+  }
+
+  agents.push(...scanMarkdownAgents(join(homeDir, ".claude", "agents")))
+  if (projectRoot) {
+    agents.push(...scanMarkdownAgents(join(projectRoot, ".claude", "agents")))
+  }
+
+  for (const preset of CLAUDE_MODEL_PRESETS) {
+    models.push({
+      id: preset.id,
+      label: preset.label,
+      kind: "model",
+      source: "preset",
+      model: preset.id,
+    })
+  }
+
+  return {
+    agents: dedupeOptions(agents),
+    models: dedupeOptions(models),
+  }
+}
+
+function discoverCodex(
+  configPath: string,
+): { agents: HarnessAgentOption[]; models: HarnessAgentOption[] } {
+  const models: HarnessAgentOption[] = []
+  const agents: HarnessAgentOption[] = []
+
+  const raw = readTextFileSafe(configPath)
+  if (!raw) return { agents, models }
+
+  let currentSection = ""
+  const profileModels = new Map<string, string>()
+
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = stripTomlComment(rawLine).trim()
+    if (!line) continue
+    if (line.startsWith("[") && line.endsWith("]") && !line.startsWith("[[")) {
+      currentSection = line.slice(1, -1).trim()
+      const profileMatch = /^profiles\.(.+)$/.exec(currentSection)
+      if (profileMatch) {
+        const rawName = profileMatch[1]!.trim()
+        const name = stripTomlQuotes(rawName) ?? rawName
+        if (name && !profileModels.has(name)) {
+          profileModels.set(name, "")
+        }
+      }
+      continue
+    }
+
+    const eq = line.indexOf("=")
+    if (eq <= 0) continue
+    const key = line.slice(0, eq).trim()
+    const val = stripTomlQuotes(line.slice(eq + 1))
+    if (!val) continue
+
+    if (currentSection === "" && key === "model") {
+      models.push({
+        id: val,
+        label: val,
+        kind: "model",
+        source: "local",
+        model: val,
+        description: "default",
+      })
+    } else if (currentSection.startsWith("profiles.") && key === "model") {
+      const rawName = currentSection.slice("profiles.".length).trim()
+      const name = stripTomlQuotes(rawName) ?? rawName
+      if (name) profileModels.set(name, val)
+    }
+  }
+
+  for (const [profileName, modelVal] of profileModels.entries()) {
+    agents.push({
+      id: profileName,
+      label: profileName,
+      kind: "agent",
+      source: "local",
+      agent: profileName,
+      ...(modelVal ? { model: modelVal, description: modelVal } : {}),
+    })
+    if (modelVal) {
+      models.push({
+        id: modelVal,
+        label: modelVal,
+        kind: "model",
+        source: "local",
+        model: modelVal,
+      })
+    }
+  }
+
+  return {
+    agents: dedupeOptions(agents),
+    models: dedupeOptions(models),
+  }
+}
+
+function discoverGemini(
+  configPath: string,
+  projectRoot?: string,
+): { agents: HarnessAgentOption[]; models: HarnessAgentOption[] } {
+  const models: HarnessAgentOption[] = []
+  const settingsPaths = [
+    configPath,
+    ...(projectRoot ? [join(projectRoot, ".gemini", "settings.json")] : []),
+  ]
+  for (const settingsPath of settingsPaths) {
+    const cfg = readJsonFileSafe(settingsPath)
+    if (!cfg) continue
+    if (typeof cfg.model === "string" && cfg.model.trim()) {
+      const modelId = cfg.model.trim()
+      models.push({
+        id: modelId,
+        label: modelId,
+        kind: "model",
+        source: "local",
+        model: modelId,
+        description: "default",
+      })
+    } else if (isPlainObject(cfg.model) && typeof cfg.model.name === "string" && cfg.model.name.trim()) {
+      const modelId = cfg.model.name.trim()
+      models.push({
+        id: modelId,
+        label: modelId,
+        kind: "model",
+        source: "local",
+        model: modelId,
+        description: "default",
+      })
+    }
+  }
+  return { agents: [], models: dedupeOptions(models) }
+}
+
+/**
+ * Discovers installed harnesses via `detectHarnesses` and enriches each one with:
+ * 1. Saved `ExecutionProfile[]` presets (top of each harness)
+ * 2. Read-only local config discovery (opencode.json, ~/.claude/settings.json & agents, ~/.codex/config.toml, ~/.gemini/settings.json)
+ * (Layer 3 custom model prompt is handled in the UI and validated on dispatch.)
+ */
+export async function discoverHarnessAgents(
+  options: DiscoverHarnessOptions = {},
+): Promise<HarnessInfo[]> {
+  const homeDir = resolve(options.homeDir ?? homedir())
+  const env = options.env ?? process.env
+  const platform = options.platform ?? process.platform
+  const projectRoot = options.projectRoot ? resolve(options.projectRoot) : undefined
+  const savedProfiles = options.profiles ?? []
+
+  const detections = await detectHarnesses({
+    homeDir,
+    env,
+    platform,
+    cliPath: options.cliPath,
+    nodeExecPath: options.nodeExecPath,
+  })
+
+  const results: HarnessInfo[] = []
+  for (const detection of detections) {
+    const id = detection.id
+    const capabilities = HARNESS_CAPABILITIES[id]
+
+    const profiles: HarnessAgentOption[] = []
+    for (const profile of savedProfiles) {
+      if (normalizeHarnessAlias(profile.harness) !== id) continue
+      profiles.push({
+        id: profile.id,
+        label: profile.name,
+        kind: "profile",
+        source: "profile",
+        profileId: profile.id,
+        ...(profile.model ? { model: profile.model, description: profile.model } : {}),
+      })
+    }
+
+    let discovered: { agents: HarnessAgentOption[]; models: HarnessAgentOption[] } = {
+      agents: [],
+      models: [],
+    }
+    if (id === "opencode") {
+      discovered = discoverOpenCode(detection.configPath, projectRoot)
+    } else if (id === "claude") {
+      discovered = discoverClaude(homeDir, projectRoot)
+    } else if (id === "codex") {
+      discovered = discoverCodex(detection.configPath)
+    } else if (id === "gemini") {
+      discovered = discoverGemini(detection.configPath, projectRoot)
+    }
+
+    results.push({
+      id,
+      name: detection.name,
+      detected: detection.detected,
+      status: detection.status,
+      ...(detection.binaryPath ? { binaryPath: detection.binaryPath } : {}),
+      configPath: detection.configPath,
+      capabilities,
+      profiles,
+      agents: discovered.agents,
+      models: discovered.models,
+    })
+  }
+
+  return results
+}
+
+function buildPrompt(options: DispatchTaskOptions): string {
+  if (options.prompt !== undefined && options.prompt.trim()) {
+    return options.prompt.trim().slice(0, MAX_PROMPT_LENGTH)
+  }
+  if (options.task.prompt?.trim()) {
+    return options.task.prompt.trim().slice(0, MAX_PROMPT_LENGTH)
+  }
+  if (options.board) {
+    return renderTaskBriefMarkdown(options.board, options.task, {
+      locale: options.locale ?? "en",
+      mode: options.kanbanMode ?? "full",
+    })
+      .trim()
+      .slice(0, MAX_PROMPT_LENGTH)
+  }
+  const parts = [options.task.title]
+  if (options.task.notes?.trim()) parts.push(options.task.notes.trim())
+  return parts.join("\n\n").slice(0, MAX_PROMPT_LENGTH)
+}
+
+function buildHarnessArgs(
+  harnessId: HarnessId,
+  mode: DispatchMode,
+  opts: {
+    cwd: string
+    model?: string
+    agent?: string
+    prompt: string
+  },
+): string[] {
+  const { cwd, model, agent, prompt } = opts
+  switch (harnessId) {
+    case "opencode": {
+      if (mode === "headless") {
+        const args = ["run"]
+        if (model) args.push("--model", model)
+        if (agent) args.push("--agent", agent)
+        args.push("--", prompt)
+        return args
+      }
+      const args: string[] = []
+      if (model) args.push("--model", model)
+      if (agent) args.push("--agent", agent)
+      args.push("--", cwd)
+      return args
+    }
+    case "claude": {
+      if (mode === "headless") {
+        const args = ["-p"]
+        if (model) args.push("--model", model)
+        if (agent) args.push("--agent", agent)
+        args.push("--", prompt)
+        return args
+      }
+      const args: string[] = []
+      if (model) args.push("--model", model)
+      if (agent) args.push("--agent", agent)
+      if (prompt) args.push("--", prompt)
+      return args
+    }
+    case "codex": {
+      if (mode === "headless") {
+        const args = ["exec"]
+        if (model) args.push("--model", model)
+        args.push("--", prompt)
+        return args
+      }
+      const args: string[] = []
+      if (model) args.push("--model", model)
+      if (prompt) args.push("--", prompt)
+      return args
+    }
+    case "gemini": {
+      if (mode === "headless") {
+        const args = ["-p", prompt]
+        if (model) args.push("--model", model)
+        return args
+      }
+      const args: string[] = []
+      if (model) args.push("--model", model)
+      return args
+    }
+    case "cursor":
+    case "antigravity":
+      return ["--", cwd]
+  }
+}
+
+/**
+ * Resolves a Windows npm `.cmd`/`.bat` shim to `[process.execPath, scriptPath]`
+ * without invoking cmd.exe or any shell. Returns undefined if not safely resolvable.
+ */
+function resolveWindowsShimWithoutShell(
+  binaryPath: string,
+  nodeExecPath: string,
+): { file: string; prefixArgs: string[] } | undefined {
+  if (!/\.(cmd|bat)$/i.test(binaryPath)) return undefined
+  const content = readTextFileSafe(binaryPath)
+  if (!content) return undefined
+  const shimDir = dirname(binaryPath)
+
+  // Match standard npm shim target: "%_prog%" "%dp0%\node_modules\...\bin.js" %*
+  // or "%~dp0\node_modules\...\bin.js" %* or "%dp0%\something.exe" %*
+  const patterns = [
+    /"%(?:~dp0|dp0%)[\\/]([^"\r\n]+?\.(?:[cm]?js))"/i,
+    /"%(?:~dp0|dp0%)[\\/]([^"\r\n]+?\.exe)"/i,
+  ]
+  for (let i = 0; i < patterns.length; i += 1) {
+    const match = patterns[i]!.exec(content)
+    if (!match) continue
+    const relTarget = match[1]!.replaceAll("\\", "/")
+    const candidate = resolve(shimDir, relTarget)
+    if (!isAbsolute(candidate) || !isFile(candidate)) continue
+    if (i === 0) {
+      return { file: nodeExecPath, prefixArgs: [candidate] }
+    }
+    return { file: candidate, prefixArgs: [] }
+  }
+  return undefined
+}
+
+function wrapTerminalCommand(
+  binary: string,
+  harnessArgs: string[],
+  cwd: string,
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+): { file: string; args: string[]; warning?: string } {
+  if (platform === "win32") {
+    const wt = findBinaryInPath("wt.exe", { env, platform }) ?? findBinaryInPath("wt", { env, platform })
+    if (wt) {
+      return {
+        file: wt,
+        args: ["-d", cwd, "--", binary, ...harnessArgs],
+      }
+    }
+    return {
+      file: binary,
+      args: harnessArgs,
+      warning: "Windows Terminal (wt.exe) not found; launching executable directly without shell.",
+    }
+  }
+
+  if (platform === "darwin") {
+    return {
+      file: "open",
+      args: ["-a", "Terminal", cwd],
+      warning: "Opened Terminal at task directory; pass command manually if needed.",
+    }
+  }
+
+  // Linux: probe common terminal emulators (no shell used)
+  const terminals: readonly { bin: string; build: (cwd: string, cmd: string, args: string[]) => string[] }[] = [
+    { bin: "gnome-terminal", build: (d, c, a) => ["--working-directory", d, "--", c, ...a] },
+    { bin: "konsole", build: (d, c, a) => ["--workdir", d, "-e", c, ...a] },
+    { bin: "kitty", build: (d, c, a) => ["--directory", d, c, ...a] },
+    { bin: "alacritty", build: (d, c, a) => ["--working-directory", d, "-e", c, ...a] },
+    { bin: "wezterm", build: (d, c, a) => ["start", "--cwd", d, "--", c, ...a] },
+    { bin: "x-terminal-emulator", build: (_d, c, a) => ["-e", c, ...a] },
+    { bin: "xterm", build: (_d, c, a) => ["-e", c, ...a] },
+  ]
+  for (const term of terminals) {
+    const found = findBinaryInPath(term.bin, { env, platform })
+    if (found) {
+      return {
+        file: found,
+        args: term.build(cwd, binary, harnessArgs),
+      }
+    }
+  }
+  return {
+    file: binary,
+    args: harnessArgs,
+    warning: "No supported terminal emulator found; launching executable directly.",
+  }
+}
+
+const defaultSpawnFn: SpawnLike = (file, args, options) => {
+  const child = execFile(file, [...args], {
+    cwd: options.cwd,
+    shell: false,
+    windowsHide: options.windowsHide,
+    env: options.env,
+  })
+  // Drain stdio so long-running headless agents never stall on a full pipe.
+  child.stdout?.resume()
+  child.stderr?.resume()
+  return child
+}
+
+/**
+ * Safely dispatches a task to an allowlisted coding harness using `execFile`
+ * with `shell: false` (never invokes a shell).
+ */
+export async function dispatchTaskToHarness(
+  options: DispatchTaskOptions,
+): Promise<DispatchResult> {
+  const rawHarness = typeof options.harnessId === "string" ? options.harnessId.trim().toLowerCase() : ""
+  if (!isHarnessId(rawHarness)) {
+    throw new DispatchError(
+      `Invalid harness "${String(options.harnessId)}". Allowed harnesses: ${HARNESS_DISPATCH_ALLOWLIST.join(", ")}.`,
+      "invalid_harness",
+      400,
+    )
+  }
+  const harnessId: HarnessId = rawHarness
+  const capabilities = HARNESS_CAPABILITIES[harnessId]
+
+  const mode: DispatchMode = options.mode === "headless" ? "headless" : options.mode === "terminal" ? "terminal" : capabilities.headless ? "headless" : "terminal"
+  if (mode === "headless" && !capabilities.headless) {
+    throw new DispatchError(
+      `Harness "${harnessId}" does not support headless mode. Use mode "terminal".`,
+      "unsupported_mode",
+      400,
+    )
+  }
+
+  let model = options.model !== undefined && options.model.trim() ? validateSafeToken(options.model, "model") : undefined
+  let agent = options.agent !== undefined && options.agent.trim() ? validateSafeToken(options.agent, "agent") : undefined
+  let profileId: string | undefined
+
+  if (options.profileId !== undefined && options.profileId.trim()) {
+    const requestedProfileId = validateSafeToken(options.profileId, "profileId")
+    const profile = (options.profiles ?? []).find((item) => item.id === requestedProfileId)
+    if (!profile) {
+      throw new DispatchError(`Execution profile "${requestedProfileId}" was not found.`, "invalid_argument", 400)
+    }
+    if (normalizeHarnessAlias(profile.harness) !== harnessId) {
+      throw new DispatchError(
+        `Execution profile "${profile.name}" belongs to harness "${profile.harness}", not "${harnessId}".`,
+        "invalid_argument",
+        400,
+      )
+    }
+    profileId = profile.id
+    if (!model && profile.model?.trim()) {
+      model = validateSafeToken(profile.model, "model")
+    }
+  }
+
+  const rawCwd = taskDirectory(options.task) || options.projectRoot
+  if (!rawCwd || /[\0\r\n]/.test(rawCwd)) {
+    throw new DispatchError("Task working directory is invalid.", "invalid_cwd", 400)
+  }
+  const cwd = resolve(rawCwd)
+  if (!options.dryRun && !isDir(cwd)) {
+    throw new DispatchError(`Working directory does not exist: ${cwd}`, "invalid_cwd", 400)
+  }
+
+  const env = options.env ?? process.env
+  const platform = options.platform ?? process.platform
+  const nodeExecPath = options.nodeExecPath ?? process.execPath
+  const prompt = buildPrompt(options)
+
+  // Locate binary
+  let binaryPath: string | undefined
+  for (const binName of HARNESS_BINARIES[harnessId]) {
+    binaryPath = findBinaryInPath(binName, { env, platform })
+    if (binaryPath) break
+  }
+
+  if (!binaryPath && !options.dryRun) {
+    throw new DispatchError(
+      `Harness "${harnessId}" binary was not found on PATH.`,
+      "not_installed",
+      400,
+    )
+  }
+
+  const effectiveBinary = binaryPath ?? HARNESS_BINARIES[harnessId][0]!
+  const harnessName =
+    harnessId === "opencode"
+      ? "OpenCode"
+      : harnessId === "claude"
+        ? "Claude Code"
+        : harnessId === "codex"
+          ? "Codex CLI"
+          : harnessId === "gemini"
+            ? "Gemini CLI"
+            : harnessId === "cursor"
+              ? "Cursor"
+              : "Antigravity"
+
+  let resolvedFile = effectiveBinary
+  let resolvedPrefixArgs: string[] = []
+  if (platform === "win32" && binaryPath && /\.(cmd|bat)$/i.test(binaryPath)) {
+    const shim = resolveWindowsShimWithoutShell(binaryPath, nodeExecPath)
+    if (shim) {
+      resolvedFile = shim.file
+      resolvedPrefixArgs = shim.prefixArgs
+    } else if (!options.dryRun) {
+      throw new DispatchError(
+        `Cannot safely execute Windows shim "${binaryPath}" without a shell.`,
+        "spawn_failed",
+        500,
+      )
+    }
+  }
+
+  const harnessArgs = buildHarnessArgs(harnessId, mode, {
+    cwd,
+    model: capabilities.supportsModel ? model : undefined,
+    agent: capabilities.supportsAgent ? agent : undefined,
+    prompt,
+  })
+
+  let spawnFile = resolvedFile
+  let spawnArgs = [...resolvedPrefixArgs, ...harnessArgs]
+  let warning: string | undefined
+
+  const isGuiHarness = harnessId === "cursor" || harnessId === "antigravity"
+  if (mode === "terminal" && !isGuiHarness) {
+    const wrapped = wrapTerminalCommand(resolvedFile, spawnArgs, cwd, platform, env)
+    spawnFile = wrapped.file
+    spawnArgs = wrapped.args
+    warning = wrapped.warning
+  }
+
+  if (options.dryRun) {
+    return {
+      harnessId,
+      harnessName,
+      mode,
+      command: spawnFile,
+      args: spawnArgs,
+      cwd,
+      dryRun: true,
+      ...(model ? { model } : {}),
+      ...(agent ? { agent } : {}),
+      ...(profileId ? { profileId } : {}),
+      ...(warning ? { warning } : {}),
+    }
+  }
+
+  const spawnFn = options.spawnFn ?? defaultSpawnFn
+  const meta = { harness: harnessId, ...(model ? { model } : {}) }
+
+  let child: ChildProcess
+  try {
+    child = spawnFn(spawnFile, spawnArgs, {
+      cwd,
+      shell: false,
+      detached: mode === "terminal",
+      windowsHide: mode === "headless",
+      stdio: mode === "terminal" ? "ignore" : ["ignore", "pipe", "pipe"],
+      env: {
+        ...env,
+        KANBAN_AGENT_TASK_ID: options.task.id,
+        KANBAN_AGENT_PROJECT_ID: options.task.projectID,
+      },
+    })
+  } catch (error) {
+    throw new DispatchError(
+      `Failed to launch ${harnessName}: ${error instanceof Error ? error.message : String(error)}`,
+      "spawn_failed",
+      500,
+    )
+  }
+
+  if (mode === "headless") {
+    options.onLiveStatus?.("running", meta)
+    let settled = false
+    const finish = (code: number | null) => {
+      if (settled) return
+      settled = true
+      options.onLiveStatus?.("idle", { ...meta, code })
+    }
+    child.once("exit", (code) => finish(code))
+    child.once("error", () => finish(null))
+  } else {
+    child.unref?.()
+  }
+
+  return {
+    harnessId,
+    harnessName,
+    mode,
+    command: spawnFile,
+    args: spawnArgs,
+    cwd,
+    dryRun: false,
+    ...(typeof child.pid === "number" ? { pid: child.pid } : {}),
+    ...(model ? { model } : {}),
+    ...(agent ? { agent } : {}),
+    ...(profileId ? { profileId } : {}),
+    ...(warning ? { warning } : {}),
+  }
+}

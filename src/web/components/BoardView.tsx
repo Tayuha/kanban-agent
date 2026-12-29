@@ -1,4 +1,4 @@
-import { For, Show, createSignal } from "solid-js"
+import { For, Show, createEffect, createSignal, onCleanup } from "solid-js"
 import { applyAutomations } from "../../shared/automations.ts"
 import {
   COLORS,
@@ -18,6 +18,7 @@ import { baseName, daysInStage, formatCost } from "../../shared/format.ts"
 import { statusLabelKey, visibleTasks } from "../../shared/select.ts"
 import { normalizeTodos } from "../../shared/todo.ts"
 import type { Board, LiveTask, Task, TaskStatus, TodoSummary } from "../../shared/types.ts"
+import type { DispatchMode, HarnessInfo } from "../api-client.ts"
 import { useApp } from "../context.tsx"
 import { Icon } from "../ui/icons.tsx"
 import { Button, Menu } from "../ui/primitives.tsx"
@@ -43,6 +44,163 @@ export function BoardView(props: BoardViewProps) {
   const isSimple = () => app.kanbanMode(props.projectID) === "simple"
   const [dragging, setDragging] = createSignal<string | undefined>()
   const [over, setOver] = createSignal<string | undefined>()
+
+  type ContextMenuState = {
+    task: Task
+    x: number
+    y: number
+  }
+  const [ctxMenu, setCtxMenu] = createSignal<ContextMenuState | undefined>()
+  const [ctxSub, setCtxSub] = createSignal<"harness" | "move" | undefined>()
+  const [ctxHarnessId, setCtxHarnessId] = createSignal<string | undefined>()
+  const [ctxMode, setCtxMode] = createSignal<DispatchMode>("terminal")
+  const [harnesses, setHarnesses] = createSignal<HarnessInfo[]>([])
+  const [harnessesLoading, setHarnessesLoading] = createSignal(false)
+  const [harnessesError, setHarnessesError] = createSignal<string | undefined>()
+  const [ctxPos, setCtxPos] = createSignal<{ left: number; top: number; flipX: boolean }>({
+    left: 0,
+    top: 0,
+    flipX: false,
+  })
+  let ctxMenuRef: HTMLDivElement | undefined
+
+  const closeCtxMenu = () => {
+    setCtxMenu(undefined)
+    setCtxSub(undefined)
+    setCtxHarnessId(undefined)
+  }
+
+  const loadHarnesses = async () => {
+    setHarnessesLoading(true)
+    setHarnessesError(undefined)
+    try {
+      const list = await app.fetchHarnesses(props.projectID)
+      setHarnesses(list)
+    } catch (error) {
+      setHarnessesError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setHarnessesLoading(false)
+    }
+  }
+
+  const openCtxMenu = (event: MouseEvent, task: Task) => {
+    event.preventDefault()
+    event.stopPropagation()
+    props.onSelect(task.id)
+    const menuWidth = 228
+    const approxHeight = 290
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    const left = Math.max(8, Math.min(event.clientX, vw - menuWidth - 8))
+    const top = Math.max(8, Math.min(event.clientY, vh - approxHeight - 8))
+    const flipX = left + menuWidth + 240 > vw
+    setCtxPos({ left, top, flipX })
+    setCtxSub(undefined)
+    setCtxHarnessId(undefined)
+    setCtxMenu({ task, x: event.clientX, y: event.clientY })
+    void loadHarnesses()
+  }
+
+  createEffect(() => {
+    const state = ctxMenu()
+    if (!state) return
+    queueMicrotask(() => {
+      if (!ctxMenuRef) return
+      const rect = ctxMenuRef.getBoundingClientRect()
+      const vw = window.innerWidth
+      const vh = window.innerHeight
+      const left = Math.max(8, Math.min(state.x, vw - rect.width - 8))
+      const top = Math.max(8, Math.min(state.y, vh - rect.height - 8))
+      const flipX = left + rect.width + 250 > vw
+      setCtxPos({ left, top, flipX })
+    })
+    const onPointerDown = (event: MouseEvent) => {
+      if (ctxMenuRef && !ctxMenuRef.contains(event.target as Node)) closeCtxMenu()
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation()
+        event.preventDefault()
+        closeCtxMenu()
+      }
+    }
+    const onResize = () => closeCtxMenu()
+    document.addEventListener("mousedown", onPointerDown, true)
+    document.addEventListener("keydown", onKey, true)
+    window.addEventListener("resize", onResize)
+    onCleanup(() => {
+      document.removeEventListener("mousedown", onPointerDown, true)
+      document.removeEventListener("keydown", onKey, true)
+      window.removeEventListener("resize", onResize)
+    })
+  })
+
+  const dispatchWith = (
+    task: Task,
+    harness: HarnessInfo,
+    opts?: { model?: string; agent?: string; profileId?: string; mode?: DispatchMode },
+  ) => {
+    const chosenMode: DispatchMode = harness.capabilities.headless
+      ? (opts?.mode ?? ctxMode())
+      : "terminal"
+    closeCtxMenu()
+    void app.dispatchTask(task, {
+      harnessId: harness.id,
+      mode: chosenMode,
+      ...(opts?.model ? { model: opts.model } : {}),
+      ...(opts?.agent ? { agent: opts.agent } : {}),
+      ...(opts?.profileId ? { profileId: opts.profileId } : {}),
+    })
+  }
+
+  const promptOtherModel = async (task: Task, harness: HarnessInfo) => {
+    const chosenMode = harness.capabilities.headless ? ctxMode() : "terminal"
+    closeCtxMenu()
+    const customModel = await app.prompt({
+      title: app.t("dispatch.otherModel.prompt", { harness: harness.name }),
+      value: task.model ?? "",
+      submitLabel: app.t("dispatch.menu"),
+    })
+    if (!customModel?.trim()) return
+    void app.dispatchTask(task, {
+      harnessId: harness.id,
+      mode: chosenMode,
+      model: customModel.trim(),
+    })
+  }
+
+  const moveCardToColumn = (task: Task, categoryID: string) => {
+    if (task.categoryID === categoryID) {
+      closeCtxMenu()
+      return
+    }
+    const current = board()
+    let next = moveTask(
+      current,
+      task.id,
+      categoryID,
+      tasksFor(current, props.projectID, categoryID, false).length,
+    )
+    let automationApplied = false
+    const auto = applyAutomations(next, {
+      kind: "moved_to_category",
+      taskID: task.id,
+      toCategoryID: categoryID,
+    })
+    if (auto.appliedRuleIDs.length > 0) {
+      next = auto.board
+      automationApplied = true
+    }
+    closeCtxMenu()
+    void app.saveBoard(props.projectID, next).then((ok) => {
+      if (ok && automationApplied) {
+        app.toast("success", app.t("toast.automationApplied"))
+      }
+    })
+  }
+
+  const detectedHarnesses = () => harnesses().filter((item) => item.detected)
+  const activeHarness = () => detectedHarnesses().find((item) => item.id === ctxHarnessId())
 
   const save = (next: Board) => void app.saveBoard(props.projectID, next)
   const liveOf = (task: Task): LiveTask | undefined => app.live(props.projectID)?.tasks[task.id]
@@ -329,6 +487,7 @@ export function BoardView(props: BoardViewProps) {
                             drop(event, category.id, at < 0 ? full.length : at)
                           }}
                           onClick={() => props.onSelect(task.id)}
+                          onContextMenu={(event) => openCtxMenu(event, task)}
                           onDblClick={() => {
                             props.onSelect(task.id)
                             if (isSimple()) props.onOpenDetail(task)
@@ -555,6 +714,346 @@ export function BoardView(props: BoardViewProps) {
           }}
         </For>
       </div>
+
+      <Show when={ctxMenu()}>
+        {(state) => {
+          const task = () => state().task
+          return (
+            <div
+              ref={ctxMenuRef}
+              class="kb-ctx-menu"
+              role="menu"
+              aria-label={task().title}
+              data-flip-x={ctxPos().flipX ? "true" : undefined}
+              style={{
+                left: `${ctxPos().left}px`,
+                top: `${ctxPos().top}px`,
+              }}
+              onClick={(event) => event.stopPropagation()}
+              onContextMenu={(event) => event.preventDefault()}
+            >
+              <div class="kb-ctx-sub-wrap" onMouseEnter={() => setCtxSub("harness")}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="kb-menu-item kb-ctx-trigger"
+                  aria-haspopup="menu"
+                  aria-expanded={ctxSub() === "harness"}
+                  data-active={ctxSub() === "harness" ? "true" : undefined}
+                  onClick={() => setCtxSub((prev) => (prev === "harness" ? undefined : "harness"))}
+                >
+                  <Icon name="terminal" size="small" />
+                  <span class="kb-ctx-label">{app.t("dispatch.menu")}</span>
+                  <span class="kb-ctx-caret" aria-hidden="true">▸</span>
+                </button>
+
+                <Show when={ctxSub() === "harness"}>
+                  <div class="kb-ctx-sub" role="menu" aria-label={app.t("dispatch.menu")}>
+                    <div class="kb-ctx-mode-row">
+                      <span class="kb-ctx-mode-label">{app.t("dispatch.mode.label")}</span>
+                      <div class="kb-ctx-mode-toggle" role="group" aria-label={app.t("dispatch.mode.label")}>
+                        <button
+                          type="button"
+                          class="kb-ctx-mode-btn"
+                          data-active={ctxMode() === "terminal" ? "true" : undefined}
+                          aria-pressed={ctxMode() === "terminal"}
+                          onClick={() => setCtxMode("terminal")}
+                        >
+                          {app.t("dispatch.mode.terminal")}
+                        </button>
+                        <button
+                          type="button"
+                          class="kb-ctx-mode-btn"
+                          data-active={ctxMode() === "headless" ? "true" : undefined}
+                          aria-pressed={ctxMode() === "headless"}
+                          onClick={() => setCtxMode("headless")}
+                        >
+                          {app.t("dispatch.mode.headless")}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div class="kb-menu-sep" role="separator" />
+
+                    <Show when={harnessesLoading()}>
+                      <div class="kb-ctx-empty">{app.t("dispatch.loading")}</div>
+                    </Show>
+
+                    <Show when={!harnessesLoading() && harnessesError()}>
+                      <div class="kb-ctx-empty kb-tone-danger">{harnessesError()}</div>
+                    </Show>
+
+                    <Show when={!harnessesLoading() && !harnessesError() && detectedHarnesses().length === 0}>
+                      <div class="kb-ctx-empty">{app.t("dispatch.empty")}</div>
+                    </Show>
+
+                    <Show when={!harnessesLoading() && !harnessesError() && detectedHarnesses().length > 0}>
+                      <For each={detectedHarnesses()}>
+                        {(harness) => (
+                          <div
+                            class="kb-ctx-harness-row"
+                            onMouseEnter={() => setCtxHarnessId(harness.id)}
+                          >
+                            <button
+                              type="button"
+                              role="menuitem"
+                              class="kb-menu-item kb-ctx-trigger"
+                              data-active={ctxHarnessId() === harness.id ? "true" : undefined}
+                              aria-haspopup="menu"
+                              aria-expanded={ctxHarnessId() === harness.id}
+                              onClick={() => setCtxHarnessId(harness.id)}
+                            >
+                              <span
+                                class="kb-ctx-status-dot"
+                                data-status={harness.status}
+                                title={app.t(`dispatch.status.${harness.status}`)}
+                                aria-hidden="true"
+                              />
+                              <span class="kb-ctx-label">{harness.name}</span>
+                              <span class="kb-ctx-caret" aria-hidden="true">▸</span>
+                            </button>
+                          </div>
+                        )}
+                      </For>
+                    </Show>
+
+                    <Show when={activeHarness()}>
+                      {(harness) => (
+                        <div class="kb-ctx-sub kb-ctx-sub-deep" role="menu" aria-label={harness().name}>
+                          <div class="kb-ctx-sub-header">
+                            <span>{harness().name}</span>
+                            <span class="kb-badge" data-status={harness().status}>
+                              {app.t(`dispatch.status.${harness().status}`)}
+                            </span>
+                          </div>
+
+                          <Show when={harness().profiles.length > 0}>
+                            <div class="kb-ctx-group-label">{app.t("dispatch.group.profiles")}</div>
+                            <For each={harness().profiles}>
+                              {(opt) => (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  class="kb-menu-item kb-ctx-option"
+                                  title={opt.description}
+                                  onClick={() =>
+                                    dispatchWith(task(), harness(), {
+                                      profileId: opt.profileId,
+                                      model: opt.model,
+                                    })
+                                  }
+                                >
+                                  <span class="kb-ctx-label">{opt.label}</span>
+                                  <Show when={opt.model}>
+                                    <span class="kb-ctx-meta">{opt.model}</span>
+                                  </Show>
+                                </button>
+                              )}
+                            </For>
+                            <div class="kb-menu-sep" role="separator" />
+                          </Show>
+
+                          <Show when={harness().agents.length > 0}>
+                            <div class="kb-ctx-group-label">{app.t("dispatch.group.agents")}</div>
+                            <For each={harness().agents}>
+                              {(opt) => (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  class="kb-menu-item kb-ctx-option"
+                                  title={opt.description}
+                                  onClick={() =>
+                                    dispatchWith(task(), harness(), {
+                                      agent: opt.agent,
+                                      model: opt.model,
+                                    })
+                                  }
+                                >
+                                  <span class="kb-ctx-label">{opt.label}</span>
+                                  <Show when={opt.model}>
+                                    <span class="kb-ctx-meta">{opt.model}</span>
+                                  </Show>
+                                </button>
+                              )}
+                            </For>
+                            <div class="kb-menu-sep" role="separator" />
+                          </Show>
+
+                          <Show when={harness().models.length > 0}>
+                            <div class="kb-ctx-group-label">{app.t("dispatch.group.models")}</div>
+                            <For each={harness().models}>
+                              {(opt) => (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  class="kb-menu-item kb-ctx-option"
+                                  title={opt.description}
+                                  onClick={() => dispatchWith(task(), harness(), { model: opt.model })}
+                                >
+                                  <span class="kb-ctx-label">{opt.label}</span>
+                                  <Show when={opt.source === "preset"}>
+                                    <span class="kb-ctx-meta">preset</span>
+                                  </Show>
+                                </button>
+                              )}
+                            </For>
+                            <div class="kb-menu-sep" role="separator" />
+                          </Show>
+
+                          <button
+                            type="button"
+                            role="menuitem"
+                            class="kb-menu-item"
+                            onClick={() => dispatchWith(task(), harness())}
+                          >
+                            <Icon name={harness().capabilities.headless ? "terminal" : "folder"} size="small" />
+                            <span>
+                              {harness().capabilities.headless
+                                ? app.t("dispatch.default")
+                                : app.t("dispatch.openFolder")}
+                            </span>
+                          </button>
+
+                          <Show when={harness().capabilities.supportsModel}>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              class="kb-menu-item"
+                              onClick={() => void promptOtherModel(task(), harness())}
+                            >
+                              <Icon name="edit" size="small" />
+                              <span>{app.t("dispatch.otherModel")}</span>
+                            </button>
+                          </Show>
+                        </div>
+                      )}
+                    </Show>
+                  </div>
+                </Show>
+              </div>
+
+              <div class="kb-menu-sep" role="separator" />
+
+              <div class="kb-ctx-sub-wrap" onMouseEnter={() => setCtxSub("move")}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="kb-menu-item kb-ctx-trigger"
+                  aria-haspopup="menu"
+                  aria-expanded={ctxSub() === "move"}
+                  data-active={ctxSub() === "move" ? "true" : undefined}
+                  onClick={() => setCtxSub((prev) => (prev === "move" ? undefined : "move"))}
+                >
+                  <Icon name="arrow-left" size="small" />
+                  <span class="kb-ctx-label">{app.t("dispatch.moveToColumn")}</span>
+                  <span class="kb-ctx-caret" aria-hidden="true">▸</span>
+                </button>
+
+                <Show when={ctxSub() === "move"}>
+                  <div class="kb-ctx-sub" role="menu" aria-label={app.t("dispatch.moveToColumn")}>
+                    <For each={columns()}>
+                      {(col) => (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          class="kb-menu-item"
+                          disabled={col.id === task().categoryID}
+                          onClick={() => moveCardToColumn(task(), col.id)}
+                        >
+                          <span
+                            class="kb-col-dot"
+                            style={{ background: col.color }}
+                            aria-hidden="true"
+                          />
+                          <span class="kb-ctx-label">{col.name}</span>
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                </Show>
+              </div>
+
+              <button
+                type="button"
+                role="menuitem"
+                class="kb-menu-item"
+                onMouseEnter={() => setCtxSub(undefined)}
+                onClick={() => {
+                  const current = task()
+                  closeCtxMenu()
+                  void app.copyBrief(current)
+                }}
+              >
+                <Icon name="file-text" size="small" />
+                <span>{app.t("action.copyBrief")}</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                class="kb-menu-item"
+                onMouseEnter={() => setCtxSub(undefined)}
+                onClick={() => {
+                  const current = task()
+                  closeCtxMenu()
+                  props.onOpenDetail(current)
+                }}
+              >
+                <Icon name="expand" size="small" />
+                <span>{app.t("view.detail")}</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                class="kb-menu-item"
+                onMouseEnter={() => setCtxSub(undefined)}
+                onClick={() => {
+                  const current = task()
+                  closeCtxMenu()
+                  props.onEdit(current)
+                }}
+              >
+                <Icon name="edit" size="small" />
+                <span>{app.t("action.edit")}</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                class="kb-menu-item"
+                onMouseEnter={() => setCtxSub(undefined)}
+                onClick={() => {
+                  const current = task()
+                  closeCtxMenu()
+                  void app.archiveTask(current)
+                }}
+              >
+                <Icon name="archive" size="small" />
+                <span>{app.t("action.archive")}</span>
+              </button>
+
+              <div class="kb-menu-sep" role="separator" />
+
+              <button
+                type="button"
+                role="menuitem"
+                class="kb-menu-item"
+                data-danger="true"
+                onMouseEnter={() => setCtxSub(undefined)}
+                onClick={() => {
+                  const current = task()
+                  closeCtxMenu()
+                  void removeTask(current)
+                }}
+              >
+                <Icon name="trash" size="small" />
+                <span>{app.t("action.delete")}</span>
+              </button>
+            </div>
+          )
+        }}
+      </Show>
     </Show>
   )
 }
