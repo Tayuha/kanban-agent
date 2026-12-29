@@ -2801,6 +2801,49 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--kb-tag) 22%, transpa
   justify-content: flex-end;
 }
 
+.kb-webhook-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.kb-webhook-events {
+  min-width: 0;
+}
+
+.kb-webhook-event-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding-top: 2px;
+}
+
+.kb-webhook-event {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--kb-muted);
+  cursor: pointer;
+}
+
+.kb-webhook-event input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--kb-info);
+  cursor: pointer;
+}
+
+.kb-webhook-error {
+  grid-column: 1 / -1;
+  color: var(--kb-danger);
+}
+
+.kb-webhook-form-actions {
+  gap: 8px;
+  align-items: center;
+}
+
 /* Release v1.4: Model Metrics Dialog, Run History, Declarative Automations */
 .kb-metrics {
   display: flex;

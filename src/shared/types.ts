@@ -352,6 +352,19 @@ export type TaskClaim = {
   expiresAt: number
 }
 
+export type WebhookKind = "generic" | "discord" | "slack"
+
+export type WebhookEvent = "agent_idle" | "moved_to_qa" | "task_completed"
+
+export type WebhookTarget = {
+  id: string
+  name: string
+  url: string
+  kind: WebhookKind
+  events: readonly WebhookEvent[]
+  enabled: boolean
+}
+
 export type Prefs = {
   view: BoardView
   groupBy?: BoardGroupBy
@@ -377,6 +390,8 @@ export type Prefs = {
   discoveredOpenCode?: OpenCodeDiscovery
   /** Reusable brand identities saved across projects (capped at 20). */
   brandPresets?: readonly BrandPreset[]
+  /** Optional outbound webhook targets (capped at 10, strict URL validation). */
+  webhooks?: readonly WebhookTarget[]
   worktreeBaseDir?: string
   /** Optional local folder mirrored by a cloud drive (Drive, OneDrive, Dropbox, Syncthing). */
   syncDir?: string
