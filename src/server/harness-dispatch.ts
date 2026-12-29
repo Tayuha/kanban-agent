@@ -713,10 +713,9 @@ function buildHarnessArgs(
         args.push("--", prompt)
         return args
       }
-      // Interactive terminal mode: open the full OpenCode TUI with the card prompt pre-loaded
+      // Interactive terminal mode: open the full OpenCode TUI in cwd (already set by terminal/execFile)
       const args: string[] = []
       if (prompt) args.push("--prompt", prompt)
-      args.push("--", cwd)
       return args
     }
     case "claude": {
