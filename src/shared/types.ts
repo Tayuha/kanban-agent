@@ -254,6 +254,17 @@ export type SavedFilterPreset = {
   assignee?: string
 }
 
+export type MeetingSnapshot = {
+  id: string
+  date: string
+  label?: string
+  completedTaskIDs: readonly string[]
+  blockedTaskIDs: readonly string[]
+  totalTasks: number
+  checklistDone: number
+  checklistTotal: number
+}
+
 export type Board = {
   version: number
   /** Optional board presentation mode ("full" git+agents or "simple" engineering/architecture). */
@@ -272,6 +283,8 @@ export type Board = {
   taskTemplates?: readonly TaskTemplate[]
   /** Optional saved filter presets (capped at 20 per board). */
   savedFilters?: readonly SavedFilterPreset[]
+  /** Optional lightweight meeting milestones for progress diffing (capped at 20 per board). */
+  meetingSnapshots?: readonly MeetingSnapshot[]
   /** Optional customizable brand identity for client-facing summaries and PDF reports. */
   brandProfile?: BrandProfile
   tasks: readonly Task[]

@@ -1,7 +1,25 @@
 import { describe, expect, it } from "vitest"
-import { addTag, archiveTask, createTask, defaultBoard, presetCategories, setBrandProfile, updateTag } from "./board.ts"
-import { buildClientSummary, renderClientSummaryMarkdown, summaryFileName } from "./summary.ts"
-import type { Board } from "./types.ts"
+import {
+  addMeetingSnapshot,
+  addTag,
+  archiveTask,
+  createTask,
+  defaultBoard,
+  deleteMeetingSnapshot,
+  normalizeBoard,
+  normalizeMeetingSnapshots,
+  presetCategories,
+  setBrandProfile,
+  updateTag,
+} from "./board.ts"
+import {
+  buildClientSummary,
+  buildMeetingSnapshot,
+  diffMeetingSnapshot,
+  renderClientSummaryMarkdown,
+  summaryFileName,
+} from "./summary.ts"
+import type { Board, MeetingSnapshot } from "./types.ts"
 
 const PROJECT_ID = "proj_alpha"
 const PROJECT_ROOT = "/workspace/casa-jardim"
@@ -463,5 +481,110 @@ describe("client summary", () => {
     // t1 falls back to arq, plus t4 = 2 under arq
     expect(arqAfterHide.totalTasks).toBe(2)
     expect(fallbackReport.disciplines.some((d) => d.tagID === tagIds.est)).toBe(false)
+  })
+
+  it("builds meeting snapshots and diffs progress against a previous snapshot", () => {
+    const { board } = makeArchitectureBoard()
+    const report = buildClientSummary(board, PROJECT_ID, {
+      projectName: PROJECT_NAME,
+      mode: "simple",
+      locale: "pt-BR",
+      now: FIXED_NOW,
+    })
+
+    const current = buildMeetingSnapshot(report, { id: "mtg_current", label: "Reunião 15/05" })
+    expect(current).toEqual({
+      id: "mtg_current",
+      date: "2026-05-15",
+      label: "Reunião 15/05",
+      completedTaskIDs: ["t4"],
+      blockedTaskIDs: ["t2"],
+      totalTasks: 4,
+      checklistDone: 5,
+      checklistTotal: 7,
+    })
+
+    const previous: MeetingSnapshot = {
+      id: "mtg_prev",
+      date: "2026-05-01",
+      label: "Reunião 01/05",
+      completedTaskIDs: ["t3"],
+      blockedTaskIDs: ["t1", "t2"],
+      totalTasks: 3,
+      checklistDone: 2,
+      checklistTotal: 6,
+    }
+    const diff = diffMeetingSnapshot(report, previous)
+    expect(diff.newlyCompletedTasks).toEqual(["t4"])
+    expect(diff.newlyBlockedTasks).toEqual([])
+    expect(diff.resolvedBlockers).toEqual(["t1"])
+    expect(diff.checklistPercentDelta).toBe(38)
+    expect(diff.totalTasksDelta).toBe(1)
+
+    const withNewBlocker = diffMeetingSnapshot(report, { ...previous, blockedTaskIDs: [] })
+    expect(withNewBlocker.newlyBlockedTasks).toEqual(["t2"])
+    expect(withNewBlocker.resolvedBlockers).toEqual([])
+
+    const md = renderClientSummaryMarkdown(report, { previousSnapshot: previous })
+    expect(md).toContain("## Evolução desde a última reunião")
+    expect(md).toContain("Comparado com o marco: Reunião 01/05 · 2026-05-01")
+    expect(md).toContain("- **Concluídas desde a última reunião:** As Built aprovado")
+    expect(md).toContain("- **Novos bloqueios:** Nenhum")
+    expect(md).toContain("- **Bloqueios resolvidos:** Levantamento topográfico")
+    expect(md).toContain("- **Evolução do checklist:** +38%")
+    expect(md).toContain("- **Variação no total de tarefas:** +1")
+
+    const mdEn = renderClientSummaryMarkdown(
+      buildClientSummary(board, PROJECT_ID, {
+        projectName: PROJECT_NAME,
+        mode: "simple",
+        locale: "en",
+        now: FIXED_NOW,
+      }),
+      { previousSnapshot: previous },
+    )
+    expect(mdEn).toContain("## Progress since last meeting")
+    expect(mdEn).toContain("- **Completed since last meeting:** As Built aprovado")
+    expect(mdEn).toContain("- **Resolved blockers:** Levantamento topográfico")
+  })
+
+  it("normalizes, caps at 20, and deletes meeting snapshots on the board", () => {
+    let board: Board = { ...defaultBoard(), mode: "simple" }
+    expect("meetingSnapshots" in normalizeBoard(board)).toBe(false)
+
+    const makeSnapshot = (index: number) => ({
+      id: `mtg_${index}`,
+      date: `2026-05-${String((index % 28) + 1).padStart(2, "0")}`,
+      label: `Meeting ${index}`,
+      completedTaskIDs: ["t1", "t1", " t2 "],
+      blockedTaskIDs: ["t3"],
+      totalTasks: index,
+      checklistDone: 2,
+      checklistTotal: 4,
+    })
+
+    board = addMeetingSnapshot(board, makeSnapshot(0))
+    expect(board.meetingSnapshots).toHaveLength(1)
+    expect(board.meetingSnapshots?.[0]?.completedTaskIDs).toEqual(["t1", "t2"])
+    expect(normalizeBoard(board).meetingSnapshots).toEqual(board.meetingSnapshots)
+
+    for (let index = 1; index < 20; index += 1) {
+      board = addMeetingSnapshot(board, makeSnapshot(index))
+    }
+    expect(board.meetingSnapshots).toHaveLength(20)
+    // Adding beyond the cap is a no-op
+    expect(addMeetingSnapshot(board, makeSnapshot(20))).toBe(board)
+    expect(normalizeMeetingSnapshots([...Array.from({ length: 25 }, (_, i) => makeSnapshot(i))])).toHaveLength(20)
+
+    // Invalid entries are dropped; no snapshots omits the field entirely
+    expect(normalizeMeetingSnapshots([{ id: "", date: "2026-05-01" }, { id: "x", date: "bad-date" }])).toBeUndefined()
+
+    const removed = deleteMeetingSnapshot(board, "mtg_0")
+    expect(removed.meetingSnapshots).toHaveLength(19)
+    let cleared: Board = board
+    for (const snapshot of [...(board.meetingSnapshots ?? [])]) {
+      cleared = deleteMeetingSnapshot(cleared, snapshot.id)
+    }
+    expect("meetingSnapshots" in cleared).toBe(false)
   })
 })

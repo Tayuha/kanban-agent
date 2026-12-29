@@ -10,6 +10,7 @@ import type {
   Category,
   KanbanMode,
   Locale,
+  MeetingSnapshot,
   Prefs,
   RegisteredProject,
   SavedFilterPreset,
@@ -32,6 +33,7 @@ export const MAX_TASK_ACTIVITY = 30
 export const MAX_BOARD_AUTOMATIONS = 50
 export const MAX_TASK_TEMPLATES = 50
 export const MAX_SAVED_FILTERS = 20
+export const MAX_MEETING_SNAPSHOTS = 20
 
 export const COLORS = [
   "#5b8def",
@@ -690,6 +692,100 @@ export function deleteSavedFilter(board: Board, presetID: string): Board {
     return rest
   }
   return { ...board, savedFilters: next }
+}
+
+function normalizeSnapshotTaskIDs(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const ids: string[] = []
+  const seen = new Set<string>()
+  for (const raw of value) {
+    if (typeof raw !== "string") continue
+    const id = raw.trim()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    ids.push(id)
+    if (ids.length >= 500) break
+  }
+  return ids
+}
+
+export function normalizeMeetingSnapshot(raw: unknown): MeetingSnapshot | undefined {
+  if (!isRecord(raw)) return undefined
+  if (typeof raw.id !== "string") return undefined
+  const id = raw.id.trim()
+  if (!id) return undefined
+  const date = normalizeDueDate(raw.date)
+  if (!date) return undefined
+  const label = typeof raw.label === "string" && raw.label.trim() ? raw.label.trim().slice(0, 80) : undefined
+  const totalTasks =
+    typeof raw.totalTasks === "number" && Number.isFinite(raw.totalTasks) && raw.totalTasks >= 0
+      ? Math.floor(raw.totalTasks)
+      : undefined
+  const checklistDone =
+    typeof raw.checklistDone === "number" && Number.isFinite(raw.checklistDone) && raw.checklistDone >= 0
+      ? Math.floor(raw.checklistDone)
+      : undefined
+  const checklistTotal =
+    typeof raw.checklistTotal === "number" && Number.isFinite(raw.checklistTotal) && raw.checklistTotal >= 0
+      ? Math.floor(raw.checklistTotal)
+      : undefined
+  if (totalTasks === undefined || checklistDone === undefined || checklistTotal === undefined) return undefined
+  return {
+    id,
+    date,
+    ...(label ? { label } : {}),
+    completedTaskIDs: normalizeSnapshotTaskIDs(raw.completedTaskIDs),
+    blockedTaskIDs: normalizeSnapshotTaskIDs(raw.blockedTaskIDs),
+    totalTasks,
+    checklistDone: Math.min(checklistDone, checklistTotal),
+    checklistTotal,
+  }
+}
+
+export function normalizeMeetingSnapshots(value: unknown): MeetingSnapshot[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const snapshots: MeetingSnapshot[] = []
+  const seen = new Set<string>()
+  for (const raw of value) {
+    const snapshot = normalizeMeetingSnapshot(raw)
+    if (!snapshot || seen.has(snapshot.id)) continue
+    seen.add(snapshot.id)
+    snapshots.push(snapshot)
+    if (snapshots.length >= MAX_MEETING_SNAPSHOTS) break
+  }
+  return snapshots.length > 0 ? snapshots : undefined
+}
+
+/** Adds a meeting snapshot to the board (capped at MAX_MEETING_SNAPSHOTS). */
+export function addMeetingSnapshot(
+  board: Board,
+  snapshot: Omit<MeetingSnapshot, "id"> & { id?: string },
+): Board {
+  const current = board.meetingSnapshots ?? []
+  if (current.length >= MAX_MEETING_SNAPSHOTS) return board
+  const candidate = normalizeMeetingSnapshot({
+    ...snapshot,
+    id: snapshot.id?.trim() || newID("mtg"),
+  })
+  if (!candidate) return board
+  if (current.some((item) => item.id === candidate.id)) return board
+  return {
+    ...board,
+    meetingSnapshots: [...current, candidate],
+  }
+}
+
+/** Deletes a meeting snapshot, omitting `board.meetingSnapshots` when none remain. */
+export function deleteMeetingSnapshot(board: Board, snapshotID: string): Board {
+  const current = board.meetingSnapshots
+  if (!current || current.length === 0) return board
+  const next = current.filter((item) => item.id !== snapshotID)
+  if (next.length === current.length) return board
+  if (next.length === 0) {
+    const { meetingSnapshots: _removed, ...rest } = board
+    return rest
+  }
+  return { ...board, meetingSnapshots: next }
 }
 
 export function normalizeKanbanMode(value: unknown): KanbanMode | undefined {
@@ -2348,6 +2444,7 @@ export function normalizeBoard(input: Partial<Board> | undefined): Board {
   const automations = normalizeAutomations(input?.automations)
   const taskTemplates = normalizeTaskTemplates(input?.taskTemplates)
   const savedFilters = normalizeSavedFilters(input?.savedFilters)
+  const meetingSnapshots = normalizeMeetingSnapshots(input?.meetingSnapshots)
   const brandProfile = normalizeBrandProfile(input?.brandProfile)
   return {
     version: BOARD_VERSION,
@@ -2359,6 +2456,7 @@ export function normalizeBoard(input: Partial<Board> | undefined): Board {
     ...(automations ? { automations } : {}),
     ...(taskTemplates ? { taskTemplates } : {}),
     ...(savedFilters ? { savedFilters } : {}),
+    ...(meetingSnapshots ? { meetingSnapshots } : {}),
     ...(brandProfile ? { brandProfile } : {}),
     tasks: renumbered,
   }

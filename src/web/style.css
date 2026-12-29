@@ -1409,6 +1409,49 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--kb-tag) 22%, transpa
   accent-color: var(--kb-accent);
 }
 
+.kb-summary-snapshots {
+  padding: 10px 12px;
+  border: 1px solid var(--kb-border);
+  border-radius: 8px;
+  background: var(--kb-surface);
+}
+.kb-summary-snapshot-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 14px;
+}
+.kb-summary-snapshot-controls .kb-field {
+  min-width: 180px;
+  flex: 1 1 180px;
+}
+.kb-summary-snapshot-controls select {
+  width: 100%;
+}
+.kb-summary-diff-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px;
+}
+.kb-summary-diff-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 11px;
+  border: 1px solid var(--kb-border);
+  border-radius: 8px;
+  background: var(--kb-surface);
+  min-width: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.kb-summary-diff-item[data-diff="completed"] {
+  border-color: color-mix(in oklab, var(--kb-success) 38%, transparent);
+}
+.kb-summary-diff-item[data-diff="blocked"] {
+  border-color: color-mix(in oklab, var(--kb-danger) 38%, transparent);
+}
+
 .kb-summary-printable {
   display: flex;
   flex-direction: column;

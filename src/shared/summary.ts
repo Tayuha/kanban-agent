@@ -1,7 +1,26 @@
-import { blockingTasks, categories, dueDateState, normalizeBrandProfile, slugify, tagsOf, taskTags } from "./board.ts"
+import {
+  blockingTasks,
+  categories,
+  dueDateState,
+  newID,
+  normalizeBrandProfile,
+  slugify,
+  tagsOf,
+  taskTags,
+} from "./board.ts"
 import { t } from "./i18n.ts"
 import { matchesTags } from "./select.ts"
-import type { ApprovalStatus, Board, BrandProfile, KanbanMode, Locale, Tag, Task, TodoItem } from "./types.ts"
+import type {
+  ApprovalStatus,
+  Board,
+  BrandProfile,
+  KanbanMode,
+  Locale,
+  MeetingSnapshot,
+  Tag,
+  Task,
+  TodoItem,
+} from "./types.ts"
 
 export type ClientSummaryOptions = {
   projectName: string
@@ -87,6 +106,17 @@ export type ClientSummaryReport = {
   hiddenDisciplineCount: number
   brandProfile?: BrandProfile
   activeTagNames: string[]
+}
+
+export type MeetingSnapshotDiff = {
+  snapshotID: string
+  snapshotDate: string
+  snapshotLabel?: string
+  newlyCompletedTasks: string[]
+  newlyBlockedTasks: string[]
+  resolvedBlockers: string[]
+  checklistPercentDelta: number
+  totalTasksDelta: number
 }
 
 const UNTAGGED_ID = "__untagged__"
@@ -334,18 +364,133 @@ export function buildClientSummary(
   }
 }
 
+function completedTaskIDsOf(report: ClientSummaryReport): string[] {
+  const ids: string[] = []
+  for (const stage of report.stages) {
+    if (!stage.isFinal) continue
+    for (const task of stage.tasks) ids.push(task.id)
+  }
+  return ids
+}
+
+function blockedTaskIDsOf(report: ClientSummaryReport): string[] {
+  const ids: string[] = []
+  for (const stage of report.stages) {
+    if (stage.isFinal) continue
+    for (const task of stage.tasks) {
+      if (task.blockedByCount > 0) ids.push(task.id)
+    }
+  }
+  return ids
+}
+
+/** Builds a lightweight meeting snapshot from a generated client summary report. */
+export function buildMeetingSnapshot(
+  report: ClientSummaryReport,
+  options?: { id?: string; date?: string; label?: string },
+): MeetingSnapshot {
+  const label = options?.label?.trim().slice(0, 80)
+  return {
+    id: options?.id?.trim() || newID("mtg"),
+    date: options?.date ?? report.generatedDate,
+    ...(label ? { label } : {}),
+    completedTaskIDs: completedTaskIDsOf(report),
+    blockedTaskIDs: blockedTaskIDsOf(report),
+    totalTasks: report.totalTasks,
+    checklistDone: report.checklistDone,
+    checklistTotal: report.checklistTotal,
+  }
+}
+
+/** Computes what progressed between a previous meeting snapshot and the current report. */
+export function diffMeetingSnapshot(
+  report: ClientSummaryReport,
+  previousSnapshot: MeetingSnapshot,
+): MeetingSnapshotDiff {
+  const currentCompleted = new Set(completedTaskIDsOf(report))
+  const previousCompleted = new Set(previousSnapshot.completedTaskIDs)
+  const currentBlocked = new Set(blockedTaskIDsOf(report))
+  const previousBlocked = new Set(previousSnapshot.blockedTaskIDs)
+
+  const newlyCompletedTasks = [...currentCompleted].filter((id) => !previousCompleted.has(id))
+  const newlyBlockedTasks = [...currentBlocked].filter((id) => !previousBlocked.has(id))
+  const resolvedBlockers = [...previousBlocked].filter((id) => !currentBlocked.has(id))
+  const previousChecklistPercent = percent(previousSnapshot.checklistDone, previousSnapshot.checklistTotal)
+
+  return {
+    snapshotID: previousSnapshot.id,
+    snapshotDate: previousSnapshot.date,
+    ...(previousSnapshot.label ? { snapshotLabel: previousSnapshot.label } : {}),
+    newlyCompletedTasks,
+    newlyBlockedTasks,
+    resolvedBlockers,
+    checklistPercentDelta: report.checklistPercent - previousChecklistPercent,
+    totalTasksDelta: report.totalTasks - previousSnapshot.totalTasks,
+  }
+}
+
+function taskTitleLookup(report: ClientSummaryReport): Map<string, string> {
+  const titles = new Map<string, string>()
+  for (const stage of report.stages) {
+    for (const task of stage.tasks) titles.set(task.id, task.title)
+  }
+  return titles
+}
+
+function formatSigned(value: number, suffix = ""): string {
+  const sign = value > 0 ? "+" : ""
+  return `${sign}${value}${suffix}`
+}
+
+function renderMeetingDiffMarkdownLines(
+  report: ClientSummaryReport,
+  snapshot: MeetingSnapshot,
+  titles: Map<string, string>,
+): string[] {
+  const locale = report.locale
+  const diff = diffMeetingSnapshot(report, snapshot)
+  const label = (ids: string[], emptyLabel: string): string => {
+    if (ids.length === 0) return emptyLabel
+    return ids.map((id) => titles.get(id) ?? id).join(", ")
+  }
+  const lines: string[] = []
+  const snapshotLabel = snapshot.label ? `${snapshot.label} · ${snapshot.date}` : snapshot.date
+  lines.push(`## ${t("summary.section.meetingDiff", undefined, locale)}`)
+  lines.push("")
+  lines.push(`_${t("summary.snapshot.basedOn", { snapshot: snapshotLabel }, locale)}_`)
+  lines.push("")
+  lines.push(
+    `- **${t("summary.diff.newlyCompleted", undefined, locale)}:** ${label(diff.newlyCompletedTasks, t("summary.diff.none", undefined, locale))}`,
+  )
+  lines.push(
+    `- **${t("summary.diff.newlyBlocked", undefined, locale)}:** ${label(diff.newlyBlockedTasks, t("summary.diff.none", undefined, locale))}`,
+  )
+  lines.push(
+    `- **${t("summary.diff.resolvedBlockers", undefined, locale)}:** ${label(diff.resolvedBlockers, t("summary.diff.none", undefined, locale))}`,
+  )
+  lines.push(
+    `- **${t("summary.diff.checklistDelta", undefined, locale)}:** ${formatSigned(diff.checklistPercentDelta, "%")}`,
+  )
+  lines.push(
+    `- **${t("summary.diff.totalTasksDelta", undefined, locale)}:** ${formatSigned(diff.totalTasksDelta)}`,
+  )
+  return lines
+}
+
 export function renderClientSummaryMarkdown(
   report: ClientSummaryReport,
   options?: {
     includeEmptyStages?: boolean
     includeNotes?: boolean
     includeChecklistItems?: boolean
+    previousSnapshot?: MeetingSnapshot
   },
 ): string {
   const locale = report.locale
   const includeEmptyStages = options?.includeEmptyStages ?? true
   const includeNotes = options?.includeNotes ?? true
   const includeChecklistItems = options?.includeChecklistItems ?? true
+  const previousSnapshot = options?.previousSnapshot
 
   const lines: string[] = []
   const brand = report.brandProfile
@@ -384,6 +529,11 @@ export function renderClientSummaryMarkdown(
   }
   if (report.blockedCount > 0) {
     lines.push(`- **${t("summary.kpi.blocked", undefined, locale)}:** ${report.blockedCount}`)
+  }
+
+  if (previousSnapshot) {
+    lines.push("")
+    lines.push(...renderMeetingDiffMarkdownLines(report, previousSnapshot, taskTitleLookup(report)))
   }
 
   if (report.disciplines.length > 0) {

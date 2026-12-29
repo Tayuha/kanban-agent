@@ -1,7 +1,16 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js"
-import { normalizeBrandProfile, setBrandProfile, tagsOf, updateTag } from "../../shared/board.ts"
+import {
+  addMeetingSnapshot,
+  deleteMeetingSnapshot,
+  normalizeBrandProfile,
+  setBrandProfile,
+  tagsOf,
+  updateTag,
+} from "../../shared/board.ts"
 import {
   buildClientSummary,
+  buildMeetingSnapshot,
+  diffMeetingSnapshot,
   renderClientSummaryMarkdown,
   summaryFileName,
 } from "../../shared/summary.ts"
@@ -115,11 +124,52 @@ export function ClientSummaryDialog(props: {
     }),
   )
 
+  const [snapshotLabel, setSnapshotLabel] = createSignal("")
+  const [compareSnapshotID, setCompareSnapshotID] = createSignal("")
+  const snapshots = () => currentBoard().meetingSnapshots ?? []
+  const orderedSnapshots = createMemo(() => [...snapshots()].reverse())
+  const selectedSnapshot = createMemo(() => snapshots().find((item) => item.id === compareSnapshotID()))
+  const meetingDiff = createMemo(() => {
+    const previous = selectedSnapshot()
+    return previous ? diffMeetingSnapshot(report(), previous) : undefined
+  })
+  const taskTitles = createMemo(() => {
+    const titles = new Map<string, string>()
+    for (const stage of report().stages) {
+      for (const task of stage.tasks) titles.set(task.id, task.title)
+    }
+    return titles
+  })
+  const diffTaskLabel = (ids: readonly string[]): string => {
+    if (ids.length === 0) return app.t("summary.diff.none")
+    return ids.map((id) => taskTitles().get(id) ?? id).join(", ")
+  }
+  const signed = (value: number, suffix = ""): string => `${value > 0 ? "+" : ""}${value}${suffix}`
+
+  const saveSnapshot = async () => {
+    const board = currentBoard()
+    const next = addMeetingSnapshot(board, buildMeetingSnapshot(report(), { label: snapshotLabel() }))
+    if (next === board) {
+      app.toast("error", app.t("summary.snapshot.capReached"))
+      return
+    }
+    await app.saveBoard(props.projectID, next)
+    setSnapshotLabel("")
+    app.toast("success", app.t("summary.snapshot.saved"))
+  }
+
+  const removeSnapshot = async (snapshotID: string) => {
+    await app.saveBoard(props.projectID, deleteMeetingSnapshot(currentBoard(), snapshotID))
+    if (compareSnapshotID() === snapshotID) setCompareSnapshotID("")
+    app.toast("default", app.t("summary.snapshot.removed"))
+  }
+
   const markdown = createMemo(() =>
     renderClientSummaryMarkdown(report(), {
       includeEmptyStages: includeEmpty(),
       includeNotes: includeNotes(),
       includeChecklistItems: includeChecklist(),
+      previousSnapshot: selectedSnapshot(),
     }),
   )
 
@@ -357,6 +407,57 @@ export function ClientSummaryDialog(props: {
           </section>
         </Show>
 
+        <section class="kb-summary-snapshots" data-summary-snapshots="true">
+          <div class="kb-summary-snapshot-controls">
+            <label class="kb-field">
+              <span>{app.t("summary.snapshot.label")}</span>
+              <input
+                type="text"
+                data-snapshot-label="true"
+                value={snapshotLabel()}
+                onInput={(e) => setSnapshotLabel(e.currentTarget.value)}
+              />
+            </label>
+            <Button
+              variant="contrast"
+              size="small"
+              data-action="save-meeting-snapshot"
+              onClick={() => void saveSnapshot()}
+            >
+              {app.t("summary.snapshot.save")}
+            </Button>
+            <label class="kb-field">
+              <span>{app.t("summary.snapshot.compare")}</span>
+              <select
+                data-snapshot-compare="true"
+                value={compareSnapshotID()}
+                onChange={(e) => setCompareSnapshotID(e.currentTarget.value)}
+              >
+                <option value="">{app.t("summary.snapshot.none")}</option>
+                <For each={orderedSnapshots()}>
+                  {(snapshot) => (
+                    <option value={snapshot.id}>
+                      {snapshot.label ? `${snapshot.label} — ${snapshot.date}` : snapshot.date}
+                    </option>
+                  )}
+                </For>
+              </select>
+            </label>
+            <Show when={selectedSnapshot()}>
+              {(snapshot) => (
+                <Button
+                  variant="ghost"
+                  size="small"
+                  data-action="delete-meeting-snapshot"
+                  onClick={() => void removeSnapshot(snapshot().id)}
+                >
+                  {app.t("summary.snapshot.delete")}
+                </Button>
+              )}
+            </Show>
+          </div>
+        </section>
+
         <Show when={projectTags().length > 0}>
           <div class="kb-summary-tag-vis" data-summary-tag-visibility="true">
             <span class="kb-summary-tag-vis-label">{app.t("summary.tags.visibilityTitle")}:</span>
@@ -470,6 +571,43 @@ export function ClientSummaryDialog(props: {
                 </div>
               </Show>
             </section>
+
+            <Show when={meetingDiff()}>
+              {(diff) => (
+                <section class="kb-summary-section kb-summary-diff" data-summary-meeting-diff="true">
+                  <h4 class="kb-summary-section-title">{app.t("summary.section.meetingDiff")}</h4>
+                  <p class="kb-note">
+                    {app.t("summary.snapshot.basedOn", {
+                      snapshot: diff().snapshotLabel
+                        ? `${diff().snapshotLabel} · ${diff().snapshotDate}`
+                        : diff().snapshotDate,
+                    })}
+                  </p>
+                  <div class="kb-summary-diff-grid">
+                    <div class="kb-summary-diff-item" data-diff="completed">
+                      <span class="kb-summary-kpi-label">{app.t("summary.diff.newlyCompleted")}</span>
+                      <strong>{diffTaskLabel(diff().newlyCompletedTasks)}</strong>
+                    </div>
+                    <div class="kb-summary-diff-item" data-diff="blocked">
+                      <span class="kb-summary-kpi-label">{app.t("summary.diff.newlyBlocked")}</span>
+                      <strong>{diffTaskLabel(diff().newlyBlockedTasks)}</strong>
+                    </div>
+                    <div class="kb-summary-diff-item" data-diff="resolved">
+                      <span class="kb-summary-kpi-label">{app.t("summary.diff.resolvedBlockers")}</span>
+                      <strong>{diffTaskLabel(diff().resolvedBlockers)}</strong>
+                    </div>
+                    <div class="kb-summary-diff-item" data-diff="checklist">
+                      <span class="kb-summary-kpi-label">{app.t("summary.diff.checklistDelta")}</span>
+                      <strong>{signed(diff().checklistPercentDelta, "%")}</strong>
+                    </div>
+                    <div class="kb-summary-diff-item" data-diff="total">
+                      <span class="kb-summary-kpi-label">{app.t("summary.diff.totalTasksDelta")}</span>
+                      <strong>{signed(diff().totalTasksDelta)}</strong>
+                    </div>
+                  </div>
+                </section>
+              )}
+            </Show>
 
             <Show when={report().disciplines.length > 0}>
               <section class="kb-summary-section" data-summary-disciplines="true">
