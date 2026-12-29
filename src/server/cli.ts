@@ -135,7 +135,7 @@ Usage:
   kanban-agent open [--port 4310] [--host 127.0.0.1] [--project <dir>] [--mode <full|simple>] [--preset <default|architecture|engineering|multidisciplinary>] [--no-open]
   kanban-agent serve [--port 4310] [--host 127.0.0.1] [--project <dir>] [--mode <full|simple>] [--preset <default|architecture|engineering|multidisciplinary>] [--no-open]
   kanban-agent mcp
-  kanban-agent setup [--all] [--harness <list>] [--dry-run] [--force] [--use-path] [--with-skill] [--json]
+  kanban-agent setup [--all] [--harness <list>] [--dry-run] [--force] [--use-path] [--no-skill] [--json]
   kanban-agent doctor [--json]
   kanban-agent mcp-config --harness <name> [--use-node-path]
   kanban-agent report --status <running|idle|none> [--task <id>] [--cwd <dir>] [--project <id>]
@@ -721,7 +721,7 @@ async function cmdSetup(flags: Map<string, string | true>): Promise<void> {
     dryRun: flags.has("dry-run"),
     force,
     usePath: flags.has("use-path"),
-    withSkill: flags.has("with-skill"),
+    withSkill: !flags.has("no-skill"),
   })
 
   if (flags.has("json")) {

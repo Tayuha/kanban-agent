@@ -40,6 +40,7 @@ const OTHER_CLI_SNIPPET = 'kanban-agent report --cwd "$PWD" --status running'
 const SKILL_INSTALL_CLAUDE_COMMAND = "kanban-agent skill install --target claude"
 const SKILL_INSTALL_PROJECT_COMMAND = "kanban-agent skill install --target project"
 const SKILL_PRINT_COMMAND = "kanban-agent skill print"
+const SETUP_INTERACTIVE_COMMAND = "kanban-agent setup"
 
 function CopyBlock(props: { label: string; code: string; copyLabel: string; onCopy: () => void }) {
   return (
@@ -204,6 +205,26 @@ export function ServerDialog(props: { onClose(): void }) {
 
         <Show when={tab() === "agents"}>
           <div class="kb-form" role="tabpanel">
+            <div class="kb-section" data-server-workflow="true">
+              <span class="kb-section-title">{app.t("server.agents.workflow.title")}</span>
+              <span class="kb-note">{app.t("server.agents.workflow.body")}</span>
+              <div class="kb-list">
+                <span class="kb-note">{app.t("server.agents.workflow.step1")}</span>
+                <span class="kb-note">{app.t("server.agents.workflow.step2")}</span>
+                <span class="kb-note">{app.t("server.agents.workflow.step3")}</span>
+                <span class="kb-note">{app.t("server.agents.workflow.step4")}</span>
+              </div>
+            </div>
+
+            <CopyBlock
+              label={app.t("server.agents.setup.command")}
+              code={SETUP_INTERACTIVE_COMMAND}
+              copyLabel={app.t("action.copy")}
+              onCopy={() => void app.copy(SETUP_INTERACTIVE_COMMAND, "toast.commandCopied")}
+            />
+
+            <hr class="kb-divider" />
+
             <div class="kb-section">
               <span class="kb-section-title">{app.t("server.agents.opencode.title")}</span>
               <span class="kb-note">{app.t("server.agents.opencode.body")}</span>
