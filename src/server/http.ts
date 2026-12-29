@@ -21,6 +21,7 @@ import {
   sameBoard,
 } from "../shared/board.ts"
 import { resolveLocale } from "../shared/i18n.ts"
+import { matchesTags } from "../shared/select.ts"
 import type {
   AgentEventInput,
   Board,
@@ -30,6 +31,7 @@ import type {
   OverviewProjectRow,
   OverviewSnapshot,
   RegisteredProject,
+  Task,
   WorktreeMode,
 } from "../shared/types.ts"
 import { BOARD_FILE, MAX_BOARD_BYTES, readBoardFile, scopeProjectBoard, writeBoardFile } from "./board-file.ts"
@@ -42,6 +44,8 @@ import {
   dispatchTaskToHarness,
   HeadlessProcessRegistry,
   type DiscoverOpenCodeOptions,
+  normalizeHarnessAlias,
+  resolveDispatchMode,
   type DispatchMode,
   type OpenCodeDiscoveryResult,
 } from "./harness-dispatch.ts"
@@ -897,6 +901,317 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
           return
         }
         sendJson(res, 200, { claimed: true, task: result.task, claim: result.claim })
+        return
+      }
+
+      if (method === "POST" && sub === "/dispatch-wave") {
+        const loaded = await loadProjectBoard(project)
+        if (loaded.error) {
+          sendJson(res, 422, { error: loaded.error, code: loaded.code })
+          return
+        }
+        const body = await readJsonBody<{
+          harnessId?: unknown
+          model?: unknown
+          agent?: unknown
+          mode?: unknown
+          limit?: unknown
+          categoryId?: unknown
+          tagIds?: unknown
+          createWorktrees?: unknown
+          dryRun?: unknown
+        }>(req)
+        if (typeof body.harnessId !== "string" || !body.harnessId.trim()) {
+          sendJson(res, 400, { error: "harnessId is required." })
+          return
+        }
+        const harnessId = normalizeHarnessAlias(body.harnessId)
+        if (!harnessId) {
+          sendJson(res, 400, {
+            error: `Invalid harness "${body.harnessId}". Allowed harnesses: opencode, claude, cursor, codex, gemini, antigravity.`,
+            code: "invalid_harness",
+          })
+          return
+        }
+        const rawLimit = body.limit === undefined ? 1 : body.limit
+        if (
+          typeof rawLimit !== "number" ||
+          !Number.isFinite(rawLimit) ||
+          !Number.isInteger(rawLimit) ||
+          rawLimit < 1 ||
+          rawLimit > 5
+        ) {
+          sendJson(res, 400, { error: "limit must be an integer between 1 and 5." })
+          return
+        }
+        const limit = rawLimit
+        let mode: DispatchMode | undefined
+        if (body.mode !== undefined) {
+          if (body.mode !== "terminal" && body.mode !== "headless") {
+            sendJson(res, 400, { error: "mode must be 'terminal' or 'headless'." })
+            return
+          }
+          mode = body.mode
+        }
+        resolveDispatchMode(harnessId, mode)
+        if (body.model !== undefined && typeof body.model !== "string") {
+          sendJson(res, 400, { error: "model must be a string." })
+          return
+        }
+        if (body.agent !== undefined && typeof body.agent !== "string") {
+          sendJson(res, 400, { error: "agent must be a string." })
+          return
+        }
+        const model = typeof body.model === "string" && body.model.trim() ? body.model.trim() : undefined
+        const agent = typeof body.agent === "string" && body.agent.trim() ? body.agent.trim() : undefined
+        for (const [label, value] of [
+          ["model", model],
+          ["agent", agent],
+        ] as const) {
+          if (value && (value.length > 160 || /[\0\r\n]/.test(value) || value.startsWith("-"))) {
+            sendJson(res, 400, { error: `${label} contains invalid characters.`, code: "invalid_argument" })
+            return
+          }
+        }
+        const categoryID =
+          typeof body.categoryId === "string" && body.categoryId.trim() ? body.categoryId.trim() : undefined
+        const tagIDs = Array.isArray(body.tagIds)
+          ? body.tagIds.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+          : []
+        const createWorktrees = body.createWorktrees === true
+        const dryRun = body.dryRun === true
+        const prefs = registry.getPrefs()
+        const locale = resolveLocale(prefs.locale)
+        const kanbanMode = effectiveKanbanMode(loaded.board, project, prefs)
+        const cols = categories(loaded.board, project.id)
+        const finalCategoryID = cols.length > 1 ? cols[cols.length - 1]!.id : undefined
+        const colByID = new Map(cols.map((category, index) => [category.id, { category, index }]))
+        const colOrder = (categoryID: string): number =>
+          colByID.get(categoryID)?.index ?? Number.MAX_SAFE_INTEGER
+
+        const activeClaims = new Set(claims.list(project.id).map((claim) => claim.taskID))
+        const liveSnapshot = live.snapshot(loaded.board)
+        const activeIDs = new Set<string>()
+        for (const task of loaded.board.tasks) {
+          if (task.projectID !== project.id || task.archived) continue
+          if (
+            activeClaims.has(task.id) ||
+            taskProcesses.hasActive(task.id) ||
+            liveSnapshot.tasks[task.id]?.status === "running"
+          ) {
+            activeIDs.add(task.id)
+          }
+        }
+
+        const eligible = loaded.board.tasks
+          .filter((task) => {
+            if (task.projectID !== project.id || task.archived) return false
+            if (finalCategoryID && task.categoryID === finalCategoryID) return false
+            if (categoryID && task.categoryID !== categoryID) return false
+            if (!matchesTags(task, tagIDs)) return false
+            if (activeIDs.has(task.id)) return false
+            if (blockingTasks(loaded.board, task).length > 0) return false
+            return true
+          })
+          .sort(
+            (a, b) =>
+              colOrder(a.categoryID) - colOrder(b.categoryID) ||
+              a.position - b.position ||
+              a.createdAt - b.createdAt,
+          )
+
+        const selected: Task[] = []
+        const selectedPerColumn = new Map<string, number>()
+        const activePerColumn = new Map<string, number>()
+        for (const task of loaded.board.tasks) {
+          if (task.projectID !== project.id || task.archived || !activeIDs.has(task.id)) continue
+          activePerColumn.set(task.categoryID, (activePerColumn.get(task.categoryID) ?? 0) + 1)
+        }
+        for (const task of eligible) {
+          if (selected.length >= limit) break
+          const category = colByID.get(task.categoryID)?.category
+          if (category?.wipLimit !== undefined && category.wipLimit > 0) {
+            const inFlight = (activePerColumn.get(category.id) ?? 0) + (selectedPerColumn.get(category.id) ?? 0)
+            if (inFlight >= category.wipLimit) continue
+          }
+          selected.push(task)
+          selectedPerColumn.set(task.categoryID, (selectedPerColumn.get(task.categoryID) ?? 0) + 1)
+        }
+
+        type WaveResult = {
+          taskId: string
+          title: string
+          started: boolean
+          worktreePath?: string
+          error?: string
+        }
+
+        if (dryRun) {
+          const results: WaveResult[] = selected.map((task) => ({
+            taskId: task.id,
+            title: task.title,
+            started: false,
+            ...(task.worktreePath ? { worktreePath: task.worktreePath } : {}),
+          }))
+          sendJson(res, 200, { ok: true, dryRun: true, limit, results })
+          return
+        }
+
+        const resultByID = new Map<string, WaveResult>()
+        const prepared: Task[] = []
+        let nextBoard = loaded.board
+        const worktreeAttachments = new Map<
+          string,
+          { worktreePath: string; worktreeMode: WorktreeMode; baseBranch?: string; updatedAt: number }
+        >()
+        const isGit = createWorktrees ? await isGitRepo(project.root) : false
+
+        if (createWorktrees && isGit) {
+          for (const candidate of selected) {
+            let task = candidate
+            if (!task.worktreePath) {
+              if (!task.branch.trim()) {
+                resultByID.set(task.id, {
+                  taskId: task.id,
+                  title: task.title,
+                  started: false,
+                  error: "Task has no branch for a git worktree.",
+                })
+                continue
+              }
+              try {
+                const created = await createWorktree(project.root, {
+                  branch: task.branch,
+                  baseBranch: task.baseBranch,
+                  mode: task.worktreeMode ?? prefs.defaultWorktreeMode,
+                  dataDir: registry.dataDir,
+                  worktreeBaseDir: project.worktreeBaseDir ?? prefs.worktreeBaseDir,
+                  attachExisting: true,
+                })
+                const updatedAt = Date.now()
+                task = {
+                  ...task,
+                  worktreePath: created.worktreePath,
+                  worktreeMode: created.mode,
+                  ...(created.baseBranch ? { baseBranch: created.baseBranch } : {}),
+                  updatedAt,
+                }
+                worktreeAttachments.set(task.id, {
+                  worktreePath: created.worktreePath,
+                  worktreeMode: created.mode,
+                  ...(created.baseBranch ? { baseBranch: created.baseBranch } : {}),
+                  updatedAt,
+                })
+              } catch (error) {
+                resultByID.set(task.id, {
+                  taskId: task.id,
+                  title: task.title,
+                  started: false,
+                  error: error instanceof Error ? error.message : String(error),
+                })
+                continue
+              }
+            }
+            prepared.push(task)
+          }
+        } else {
+          prepared.push(...selected)
+        }
+
+        if (worktreeAttachments.size > 0) {
+          let persistError: { status: number; error: string; code?: string } | undefined
+          await enqueueProjectWrite(project.id, async () => {
+            try {
+              const latest = await loadProjectBoard(project)
+              if (latest.error) {
+                persistError = { status: 422, error: latest.error, code: latest.code }
+                return
+              }
+              let changed = false
+              const tasks = latest.board.tasks.map((item) => {
+                const attachment = worktreeAttachments.get(item.id)
+                if (!attachment) return item
+                changed = true
+                return { ...item, ...attachment }
+              })
+              if (!changed) return
+              const persisted: Board = { ...latest.board, tasks }
+              const json = JSON.stringify(persisted, null, 2) + "\n"
+              const written = await writeBoardFile(project.root, json, "board")
+              if (!written.ok) {
+                persistError = { status: 500, error: written.message, code: written.code }
+                return
+              }
+              const etag = boardEtag(persisted)
+              watcher.markWritten(project.id, json, etag)
+              broadcast("board.changed", { projectID: project.id, etag, board: persisted, source: "api" })
+              nextBoard = persisted
+            } catch (error) {
+              persistError = { status: 500, error: error instanceof Error ? error.message : String(error) }
+            }
+          })
+          if (persistError) {
+            sendJson(
+              res,
+              persistError.status,
+              persistError.code
+                ? { error: persistError.error, code: persistError.code }
+                : { error: persistError.error },
+            )
+            return
+          }
+        }
+
+        for (const task of prepared) {
+          try {
+            await dispatchTaskToHarness({
+              harnessId,
+              task,
+              board: nextBoard,
+              projectRoot: project.root,
+              mode,
+              kanbanMode,
+              model,
+              agent,
+              profiles: prefs.executionProfiles,
+              locale,
+              dryRun: false,
+              registry: taskProcesses,
+              onLiveStatus: (status, meta) => {
+                live.ingest(
+                  {
+                    status,
+                    taskId: task.id,
+                    projectId: project.id,
+                    harness: meta?.harness ?? harnessId,
+                    model: meta?.model,
+                  },
+                  registry.listProjects(),
+                  new Map([[project.id, nextBoard]]),
+                )
+              },
+            })
+            resultByID.set(task.id, {
+              taskId: task.id,
+              title: task.title,
+              started: true,
+              ...(task.worktreePath ? { worktreePath: task.worktreePath } : {}),
+            })
+          } catch (error) {
+            resultByID.set(task.id, {
+              taskId: task.id,
+              title: task.title,
+              started: false,
+              ...(task.worktreePath ? { worktreePath: task.worktreePath } : {}),
+              error: error instanceof Error ? error.message : String(error),
+            })
+          }
+        }
+
+        const results = selected
+          .map((task) => resultByID.get(task.id))
+          .filter((result): result is WaveResult => Boolean(result))
+        sendJson(res, 200, { ok: true, dryRun: false, limit, results })
         return
       }
 

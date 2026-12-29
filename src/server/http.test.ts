@@ -1,13 +1,13 @@
 import { execFile, type ChildProcess } from "node:child_process"
 import { EventEmitter } from "node:events"
-import { realpathSync } from "node:fs"
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
+import { existsSync, realpathSync } from "node:fs"
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
 import { tmpdir } from "node:os"
 import { delimiter, join, resolve } from "node:path"
 import { promisify } from "node:util"
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
-import { addAutomation, createTask, defaultBoard, tagsOf } from "../shared/board.ts"
+import { addAutomation, createTask, defaultBoard, tagsOf, updateCategory } from "../shared/board.ts"
 import { startKanbanServer, type KanbanServer } from "./http.ts"
 import { LIVE_STATE_FILE, liveStatePath } from "./live.ts"
 
@@ -1845,6 +1845,330 @@ describe("HTTP + SSE server", () => {
     expect(capped.bytes).toBe(200_000)
     expect(Buffer.byteLength(capped.diff, "utf8")).toBe(200_000)
   })
+
+  it("previews dispatch-wave respecting blockedBy, active claims, limit, wipLimit, and dryRun", async () => {
+    const configDir = await makeTempDir("ka-cfg-")
+    const dataDir = await makeTempDir("ka-data-")
+    const folder = await makeTempDir("ka-wave-")
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
+    servers.push(server)
+    const authHeaders = {
+      Authorization: `Bearer ${server.token}`,
+      "Content-Type": "application/json",
+    }
+
+    const addRes = await fetch(`${server.url}/api/projects`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: folder, kanbanMode: "full" }),
+    })
+    const { project } = (await addRes.json()) as { project: { id: string; root: string; name: string } }
+
+    let board = updateCategory(defaultBoard(), project.id, "in-progress", { wipLimit: 1 })
+    board = createTask(board, {
+      id: "wave_in_progress_1",
+      title: "First in progress",
+      branch: "feat/wave-1",
+      projectID: project.id,
+      projectRoot: project.root,
+      projectName: project.name,
+      categoryID: "in-progress",
+      now: 1,
+    })
+    board = createTask(board, {
+      id: "wave_in_progress_2",
+      title: "Second in progress beyond WIP",
+      branch: "feat/wave-2",
+      projectID: project.id,
+      projectRoot: project.root,
+      projectName: project.name,
+      categoryID: "in-progress",
+      now: 2,
+    })
+    board = createTask(board, {
+      id: "wave_blocked",
+      title: "Blocked by first",
+      branch: "feat/wave-blocked",
+      projectID: project.id,
+      projectRoot: project.root,
+      projectName: project.name,
+      categoryID: "in-progress",
+      blockedBy: ["wave_in_progress_1"],
+      now: 3,
+    })
+    board = createTask(board, {
+      id: "wave_claimed",
+      title: "Already claimed",
+      branch: "feat/wave-claimed",
+      projectID: project.id,
+      projectRoot: project.root,
+      projectName: project.name,
+      categoryID: "todo",
+      now: 4,
+    })
+    board = createTask(board, {
+      id: "wave_ready",
+      title: "Ready queued work",
+      branch: "feat/wave-ready",
+      projectID: project.id,
+      projectRoot: project.root,
+      projectName: project.name,
+      categoryID: "todo",
+      now: 5,
+    })
+    board = {
+      ...board,
+      tasks: [
+        ...board.tasks,
+        {
+          id: "wave_archived",
+          title: "Archived card",
+          branch: "feat/wave-archived",
+          projectID: project.id,
+          projectRoot: project.root,
+          projectName: project.name,
+          categoryID: "todo",
+          position: 99,
+          createdAt: 6,
+          updatedAt: 6,
+          archived: true,
+        },
+      ],
+    }
+    board = createTask(board, {
+      id: "wave_done",
+      title: "Already done",
+      branch: "feat/wave-done",
+      projectID: project.id,
+      projectRoot: project.root,
+      projectName: project.name,
+      categoryID: "done",
+      now: 7,
+    })
+    const saveRes = await fetch(`${server.url}/api/projects/${project.id}/board`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ board }),
+    })
+    expect(saveRes.status).toBe(200)
+
+    // Claim one todo card so the wave must skip it.
+    const claimRes = await fetch(`${server.url}/api/projects/${project.id}/claims/next`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ owner: "agent-1", categoryId: "todo" }),
+    })
+    expect(claimRes.status).toBe(200)
+    const claimed = (await claimRes.json()) as { task: { id: string } | null }
+    expect(claimed.task?.id).toBe("wave_claimed")
+
+    const waveUrl = `${server.url}/api/projects/${project.id}/dispatch-wave`
+    const unauth = await fetch(waveUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ harnessId: "opencode", mode: "headless", limit: 5, dryRun: true }),
+    })
+    expect(unauth.status).toBe(401)
+
+    const badHarness = await fetch(waveUrl, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ harnessId: "bash", mode: "headless", limit: 1, dryRun: true }),
+    })
+    expect(badHarness.status).toBe(400)
+
+    const badLimit = await fetch(waveUrl, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ harnessId: "opencode", mode: "headless", limit: 6, dryRun: true }),
+    })
+    expect(badLimit.status).toBe(400)
+
+    for (const harnessId of ["cursor", "antigravity"]) {
+      const unsupportedMode = await fetch(waveUrl, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ harnessId, mode: "headless", limit: 1, dryRun: true }),
+      })
+      expect(unsupportedMode.status).toBe(400)
+      expect((await unsupportedMode.json()) as { code?: string }).toMatchObject({ code: "unsupported_mode" })
+    }
+
+    const terminalPreview = await fetch(waveUrl, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ harnessId: "cursor", mode: "terminal", limit: 1, dryRun: true }),
+    })
+    expect(terminalPreview.status).toBe(200)
+
+    const previewRes = await fetch(waveUrl, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        harnessId: "opencode",
+        mode: "headless",
+        limit: 5,
+        createWorktrees: true,
+        dryRun: true,
+      }),
+    })
+    expect(previewRes.status).toBe(200)
+    const preview = (await previewRes.json()) as {
+      ok: boolean
+      dryRun: boolean
+      results: Array<{ taskId: string; started: boolean; worktreePath?: string }>
+    }
+    expect(preview.ok).toBe(true)
+    expect(preview.dryRun).toBe(true)
+    expect(preview.results.map((item) => item.taskId)).toEqual(["wave_ready", "wave_in_progress_1"])
+    expect(preview.results.every((item) => item.started === false)).toBe(true)
+    expect(preview.results.every((item) => item.worktreePath === undefined)).toBe(true)
+
+    const limitedRes = await fetch(waveUrl, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ harnessId: "opencode", mode: "headless", limit: 1, dryRun: true }),
+    })
+    const limited = (await limitedRes.json()) as { results: Array<{ taskId: string }> }
+    expect(limited.results.map((item) => item.taskId)).toEqual(["wave_ready"])
+
+    const categoryRes = await fetch(waveUrl, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        harnessId: "opencode",
+        mode: "headless",
+        limit: 5,
+        categoryId: "todo",
+        dryRun: true,
+      }),
+    })
+    const category = (await categoryRes.json()) as { results: Array<{ taskId: string }> }
+    expect(category.results.map((item) => item.taskId)).toEqual(["wave_ready"])
+
+    // Dry run must not mutate the persisted board.
+    const boardRes = await fetch(`${server.url}/api/projects/${project.id}/board`, { headers: authHeaders })
+    const afterBoard = (await boardRes.json()) as { board: typeof board }
+    expect(afterBoard.board.tasks.find((task) => task.id === "wave_ready")?.worktreePath).toBeUndefined()
+  })
+
+  it("creates isolated worktrees for dispatch-wave only when not a dry run", async () => {
+    const configDir = await makeTempDir("ka-cfg-")
+    const dataDir = await makeTempDir("ka-data-")
+    const repo = await makeTempDir("ka-wave-repo-")
+    await execFileAsync("git", ["init", "-b", "main"], { cwd: repo })
+    await execFileAsync("git", ["config", "user.email", "t@example.com"], { cwd: repo })
+    await execFileAsync("git", ["config", "user.name", "Test"], { cwd: repo })
+    await writeFile(join(repo, "README.md"), "wave worktree test\n", "utf8")
+    await execFileAsync("git", ["add", "README.md"], { cwd: repo })
+    await execFileAsync("git", ["commit", "-m", "init"], { cwd: repo })
+
+    const binDir = await makeTempDir("ka-wave-bin-")
+    if (process.platform === "win32") {
+      const pkgDir = join(binDir, "node_modules", "opencode-fake")
+      await mkdir(pkgDir, { recursive: true })
+      await writeFile(join(pkgDir, "cli.js"), "process.exit(0)\n", "utf8")
+      await writeFile(
+        join(binDir, "opencode.cmd"),
+        '@ECHO off\r\n"%_prog%" "%dp0%\\node_modules\\opencode-fake\\cli.js" %*\r\n',
+        "utf8",
+      )
+    } else {
+      await writeFile(join(binDir, "opencode"), "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+    }
+    const originalPath = process.env.PATH
+    const originalPathExt = process.env.PATHEXT
+    process.env.PATH = `${binDir}${delimiter}${originalPath ?? ""}`
+    if (process.platform === "win32") {
+      process.env.PATHEXT = `${originalPathExt ?? ".CMD;.EXE"};.CMD;.EXE`
+    }
+
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
+    servers.push(server)
+    try {
+      const authHeaders = {
+        Authorization: `Bearer ${server.token}`,
+        "Content-Type": "application/json",
+      }
+      const addRes = await fetch(`${server.url}/api/projects`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ path: repo, kanbanMode: "full" }),
+      })
+      const { project } = (await addRes.json()) as { project: { id: string; root: string; name: string } }
+      const board = createTask(defaultBoard(), {
+        id: "wave_worktree_task",
+        title: "Worktree task",
+        branch: "feat/wave-worktree",
+        projectID: project.id,
+        projectRoot: project.root,
+        projectName: project.name,
+        categoryID: "todo",
+        prompt: "Do wave task",
+        now: 1,
+      })
+      const saveRes = await fetch(`${server.url}/api/projects/${project.id}/board`, {
+        method: "PUT",
+        headers: authHeaders,
+        body: JSON.stringify({ board }),
+      })
+      expect(saveRes.status).toBe(200)
+
+      const waveUrl = `${server.url}/api/projects/${project.id}/dispatch-wave`
+      const dryRes = await fetch(waveUrl, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          harnessId: "opencode",
+          mode: "headless",
+          limit: 1,
+          createWorktrees: true,
+          dryRun: true,
+        }),
+      })
+      expect(dryRes.status).toBe(200)
+      const dry = (await dryRes.json()) as { results: Array<{ taskId: string; started: boolean }> }
+      expect(dry.results).toEqual([
+        { taskId: "wave_worktree_task", title: "Worktree task", started: false },
+      ])
+
+      const runRes = await fetch(waveUrl, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          harnessId: "opencode",
+          mode: "headless",
+          limit: 1,
+          createWorktrees: true,
+        }),
+      })
+      expect(runRes.status).toBe(200)
+      const run = (await runRes.json()) as {
+        ok: boolean
+        results: Array<{ taskId: string; started: boolean; worktreePath?: string; error?: string }>
+      }
+      expect(run.ok).toBe(true)
+      expect(run.results[0]).toMatchObject({ taskId: "wave_worktree_task", started: true })
+      const worktreePath = run.results[0]?.worktreePath
+      expect(worktreePath).toBeTruthy()
+      expect(existsSync(worktreePath!)).toBe(true)
+
+      const boardRes = await fetch(`${server.url}/api/projects/${project.id}/board`, { headers: authHeaders })
+      const saved = (await boardRes.json()) as { board: typeof board }
+      const savedTasks = saved.board.tasks as typeof board.tasks
+      const updated = savedTasks.find((task) => task.id === "wave_worktree_task") as
+        | (typeof savedTasks)[number] & { updatedAt?: number }
+        | undefined
+      expect(updated?.worktreePath).toBe(worktreePath)
+      expect(updated?.updatedAt).toBeGreaterThan(1)
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH
+      else process.env.PATH = originalPath
+      if (originalPathExt === undefined) delete process.env.PATHEXT
+      else process.env.PATHEXT = originalPathExt
+    }
+  })
 })
+
 
 

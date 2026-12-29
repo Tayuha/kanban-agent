@@ -63,6 +63,8 @@ import {
   type ConnectionState,
   type DispatchResult,
   type DispatchTaskPayload,
+  type DispatchWavePayload,
+  type DispatchWaveResult,
   type HarnessInfo,
 } from "./api-client.ts"
 import { Button, Dialog, TextInput } from "./ui/primitives.tsx"
@@ -215,6 +217,7 @@ type AppContextValue = {
   fetchHarnesses(projectID?: string): Promise<HarnessInfo[]>
   discoverOpenCode(projectID?: string): Promise<OpenCodeDiscovery>
   dispatchTask(task: Task, payload: DispatchTaskPayload): Promise<DispatchResult | undefined>
+  dispatchWave(projectID: string, payload: DispatchWavePayload): Promise<DispatchWaveResult | undefined>
   taskLogs(projectID: string, taskID: string): TaskLogsSnapshot | undefined
   refreshTaskLogs(projectID: string, taskID: string): Promise<void>
   stopTask(task: Task): Promise<boolean>
@@ -521,6 +524,38 @@ export function AppProvider(props: { children: JSX.Element }) {
     const result = await api.discoverOpenCode(projectID)
     setPrefs((prev) => ({ ...prev, discoveredOpenCode: result }))
     return result
+  }
+
+  const dispatchWave = async (
+    projectID: string,
+    payload: DispatchWavePayload,
+  ): Promise<DispatchWaveResult | undefined> => {
+    try {
+      const result = await api.dispatchWave(projectID, payload)
+      if (!payload.dryRun) {
+        const started = result.results.filter((item) => item.started).length
+        const failed = result.results.length - started
+        if (started > 0 && failed > 0) {
+          toast(
+            "default",
+            t("wave.toast.partial", { started, failed }),
+          )
+        } else if (started > 0) {
+          toast("success", t("wave.toast.started", { count: started }))
+        } else if (failed > 0) {
+          toast("error", t("wave.toast.failed", { count: failed }))
+        } else {
+          toast("default", t("wave.toast.none"))
+        }
+        void loadBoard(projectID)
+        void refreshLive(projectID)
+        void refreshClaims(projectID)
+      }
+      return result
+    } catch (error) {
+      toast("error", t("toast.error"), errorMessage(error))
+      return undefined
+    }
   }
 
   const setActiveProjectID = (id: string) => {
@@ -1195,6 +1230,7 @@ export function AppProvider(props: { children: JSX.Element }) {
     fetchHarnesses,
     discoverOpenCode,
     dispatchTask,
+    dispatchWave,
     taskLogs,
     refreshTaskLogs,
     stopTask,
