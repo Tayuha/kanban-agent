@@ -63,6 +63,7 @@ export type DispatchTaskPayload = {
   profileId?: string
   prompt?: string
   dryRun?: boolean
+  allowBlocked?: boolean
 }
 
 export type DispatchResult = {

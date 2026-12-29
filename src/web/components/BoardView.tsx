@@ -93,10 +93,11 @@ export function BoardView(props: BoardViewProps) {
   const [harnesses, setHarnesses] = createSignal<HarnessInfo[]>([])
   const [harnessesLoading, setHarnessesLoading] = createSignal(false)
   const [harnessesError, setHarnessesError] = createSignal<string | undefined>()
-  const [ctxPos, setCtxPos] = createSignal<{ left: number; top: number; flipX: boolean }>({
+  const [ctxPos, setCtxPos] = createSignal<{ left: number; top: number; flipX: boolean; flipDeep: boolean }>({
     left: 0,
     top: 0,
     flipX: false,
+    flipDeep: false,
   })
   let ctxMenuRef: HTMLDivElement | undefined
 
@@ -130,7 +131,8 @@ export function BoardView(props: BoardViewProps) {
     const left = Math.max(8, Math.min(event.clientX, vw - menuWidth - 8))
     const top = Math.max(8, Math.min(event.clientY, vh - approxHeight - 8))
     const flipX = left + menuWidth + 240 > vw
-    setCtxPos({ left, top, flipX })
+    const flipDeep = left + menuWidth + 540 > vw
+    setCtxPos({ left, top, flipX, flipDeep })
     setCtxSub(undefined)
     setCtxHarnessId(undefined)
     setCtxMenu({ task, x: event.clientX, y: event.clientY })
@@ -148,7 +150,8 @@ export function BoardView(props: BoardViewProps) {
       const left = Math.max(8, Math.min(state.x, vw - rect.width - 8))
       const top = Math.max(8, Math.min(state.y, vh - rect.height - 8))
       const flipX = left + rect.width + 250 > vw
-      setCtxPos({ left, top, flipX })
+      const flipDeep = left + rect.width + 540 > vw
+      setCtxPos({ left, top, flipX, flipDeep })
     })
     const onPointerDown = (event: MouseEvent) => {
       if (ctxMenuRef && !ctxMenuRef.contains(event.target as Node)) closeCtxMenu()
@@ -171,7 +174,20 @@ export function BoardView(props: BoardViewProps) {
     })
   })
 
-  const dispatchWith = (
+  const confirmIfBlocked = async (task: Task): Promise<{ ok: boolean; allowBlocked: boolean }> => {
+    const blockers = blockingTasks(board(), task)
+    if (blockers.length === 0) return { ok: true, allowBlocked: false }
+    const names = blockers.map((item) => item.title).join(", ")
+    const ok = await app.confirm({
+      title: app.t("dispatch.blocked.confirmTitle"),
+      description: app.t("dispatch.blocked.confirmBody", { blockers: names }),
+      confirmLabel: app.t("dispatch.blocked.confirmAction"),
+      danger: true,
+    })
+    return { ok, allowBlocked: ok }
+  }
+
+  const dispatchWith = async (
     task: Task,
     harness: HarnessInfo,
     opts?: { model?: string; agent?: string; profileId?: string; mode?: DispatchMode },
@@ -180,9 +196,12 @@ export function BoardView(props: BoardViewProps) {
       ? (opts?.mode ?? ctxMode())
       : "terminal"
     closeCtxMenu()
+    const check = await confirmIfBlocked(task)
+    if (!check.ok) return
     void app.dispatchTask(task, {
       harnessId: harness.id,
       mode: chosenMode,
+      ...(check.allowBlocked ? { allowBlocked: true } : {}),
       ...(opts?.model ? { model: opts.model } : {}),
       ...(opts?.agent ? { agent: opts.agent } : {}),
       ...(opts?.profileId ? { profileId: opts.profileId } : {}),
@@ -192,6 +211,8 @@ export function BoardView(props: BoardViewProps) {
   const promptOtherModel = async (task: Task, harness: HarnessInfo) => {
     const chosenMode = harness.capabilities.headless ? ctxMode() : "terminal"
     closeCtxMenu()
+    const check = await confirmIfBlocked(task)
+    if (!check.ok) return
     const customModel = await app.prompt({
       title: app.t("dispatch.otherModel.prompt", { harness: harness.name }),
       value: task.model ?? "",
@@ -202,6 +223,7 @@ export function BoardView(props: BoardViewProps) {
       harnessId: harness.id,
       mode: chosenMode,
       model: customModel.trim(),
+      ...(check.allowBlocked ? { allowBlocked: true } : {}),
     })
   }
 
@@ -974,6 +996,7 @@ export function BoardView(props: BoardViewProps) {
       <Show when={ctxMenu()}>
         {(state) => {
           const task = () => state().task
+          const ctxBlockers = () => blockingTasks(board(), task())
           return (
             <div
               ref={ctxMenuRef}
@@ -981,6 +1004,7 @@ export function BoardView(props: BoardViewProps) {
               role="menu"
               aria-label={task().title}
               data-flip-x={ctxPos().flipX ? "true" : undefined}
+              data-flip-deep={ctxPos().flipDeep ? "true" : undefined}
               style={{
                 left: `${ctxPos().left}px`,
                 top: `${ctxPos().top}px`,
@@ -1000,11 +1024,23 @@ export function BoardView(props: BoardViewProps) {
                 >
                   <Icon name="terminal" size="small" />
                   <span class="kb-ctx-label">{app.t("dispatch.menu")}</span>
+                  <Show when={ctxBlockers().length > 0}>
+                    <span class="kb-badge kb-badge-blocked">
+                      {app.t("card.blocked", { count: ctxBlockers().length })}
+                    </span>
+                  </Show>
                   <span class="kb-ctx-caret" aria-hidden="true">▸</span>
                 </button>
 
                 <Show when={ctxSub() === "harness"}>
                   <div class="kb-ctx-sub" role="menu" aria-label={app.t("dispatch.menu")}>
+                    <Show when={ctxBlockers().length > 0}>
+                      <div class="kb-ctx-blocked-banner" role="alert">
+                        {app.t("dispatch.blocked.banner", {
+                          blockers: ctxBlockers().map((item) => item.title).join(", "),
+                        })}
+                      </div>
+                    </Show>
                     <div class="kb-ctx-mode-row">
                       <span class="kb-ctx-mode-label">{app.t("dispatch.mode.label")}</span>
                       <div class="kb-ctx-mode-toggle" role="group" aria-label={app.t("dispatch.mode.label")}>

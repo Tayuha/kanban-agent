@@ -875,9 +875,19 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
           profileId?: unknown
           prompt?: unknown
           dryRun?: unknown
+          allowBlocked?: unknown
         }>(req)
         if (typeof body.harnessId !== "string" || !body.harnessId.trim()) {
           sendJson(res, 400, { error: "harnessId is required." })
+          return
+        }
+        const blockers = blockingTasks(loaded.board, task)
+        if (blockers.length > 0 && body.allowBlocked !== true && !body.dryRun) {
+          sendJson(res, 409, {
+            error: `Task is blocked by ${blockers.map((item) => item.title).join(", ")}. Pass allowBlocked: true to override.`,
+            code: "task_blocked",
+            blockers: blockers.map((item) => ({ id: item.id, title: item.title })),
+          })
           return
         }
         const harnessId = body.harnessId
