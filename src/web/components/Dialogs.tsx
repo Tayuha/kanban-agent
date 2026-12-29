@@ -1,4 +1,4 @@
-import { For, Index, Show, createEffect, createSignal, on } from "solid-js"
+import { For, Index, Show, createEffect, createSignal, on, onCleanup } from "solid-js"
 import {
   DEFAULT_CATEGORIES,
   MAX_TASK_LINKS,
@@ -25,18 +25,20 @@ import {
   validateBranch,
   wouldCreateCycle,
 } from "../../shared/board.ts"
+import { normalizeHarnessId, supportedEffortsForModel } from "../../shared/effort.ts"
 import { safeExternalUrl } from "../../shared/handoff.ts"
 import type {
   ApprovalStatus,
   AutomationTrigger,
   BoardAutomationRule,
   BoardPreset,
+  ReasoningEffort,
   Task,
   TaskLink,
   TodoItem,
   WorktreeMode,
 } from "../../shared/types.ts"
-import type { BranchList } from "../api-client.ts"
+import type { BranchList, HarnessInfo } from "../api-client.ts"
 import { useApp } from "../context.tsx"
 import { Button, Dialog, IconButton, Select, Switch, TextInput } from "../ui/primitives.tsx"
 import { Field, SwitchRow } from "./common.tsx"
@@ -73,6 +75,25 @@ export function TaskDialog(props: {
   const [categoryID, setCategoryID] = createSignal(props.task?.categoryID ?? initialCategory())
   const [harness, setHarness] = createSignal(props.task?.harness ?? app.prefs().defaultHarness)
   const [model, setModel] = createSignal(props.task?.model ?? app.prefs().defaultModel)
+  const [effort, setEffort] = createSignal<ReasoningEffort | "">(
+    props.task?.effort ?? app.prefs().defaultEffort ?? "",
+  )
+  const [harnessList, setHarnessList] = createSignal<HarnessInfo[]>([])
+  const effortOptions = (): ReasoningEffort[] => {
+    const harnessId = normalizeHarnessId(harness())
+    const modelId = model().trim()
+    if (!harnessId || !modelId) return []
+    const discovered = harnessList().find((item) => item.id === harnessId)
+    const option = discovered?.models.find((item) => (item.model ?? item.id) === modelId)
+    if (option?.supportedEfforts && option.supportedEfforts.length > 0) {
+      return [...option.supportedEfforts]
+    }
+    return (
+      supportedEffortsForModel(harnessId, modelId, {
+        discoveredOpenCode: app.prefs().discoveredOpenCode,
+      }) ?? []
+    )
+  }
   const [externalUrl, setExternalUrl] = createSignal(props.task?.externalUrl ?? "")
   const [links, setLinks] = createSignal<TaskLink[]>(props.task?.links ? props.task.links.map((item) => ({ ...item })) : [])
   const [newLinkLabel, setNewLinkLabel] = createSignal("")
@@ -102,6 +123,33 @@ export function TaskDialog(props: {
   const isSimple = () => app.kanbanMode(projectID()) === "simple"
   const pt = () => app.locale() === "pt-BR"
   const ui = (en: string, ptBR: string) => (pt() ? ptBR : en)
+
+  createEffect(() => {
+    const options = effortOptions()
+    const current = effort()
+    if (current && !options.includes(current)) setEffort("")
+  })
+
+  createEffect(
+    on(projectID, (id) => {
+      if (isSimple()) {
+        setHarnessList([])
+        return
+      }
+      let cancelled = false
+      void app
+        .fetchHarnesses(id)
+        .then((list) => {
+          if (!cancelled) setHarnessList(list)
+        })
+        .catch(() => {
+          if (!cancelled) setHarnessList([])
+        })
+      onCleanup(() => {
+        cancelled = true
+      })
+    }),
+  )
   const project = () => app.projects().find((row) => row.id === projectID())
   const currentBranch = () => branch().trim() || suggested
   const templates = () => boardFor(projectID()).taskTemplates ?? []
@@ -132,6 +180,7 @@ export function TaskDialog(props: {
     if (!isSimple()) {
       setHarness(tpl.harness ?? app.prefs().defaultHarness)
       setModel(tpl.model ?? app.prefs().defaultModel)
+      setEffort("")
       setPrompt(tpl.prompt ?? app.prefs().initialPrompt)
     }
     app.toast("success", app.t("template.applied", { name: tpl.name }))
@@ -336,6 +385,10 @@ export function TaskDialog(props: {
               prompt: prompt().trim(),
               harness: harness().trim(),
               model: model().trim(),
+              effort:
+                effort() && effortOptions().includes(effort() as ReasoningEffort)
+                  ? (effort() as ReasoningEffort)
+                  : "",
             }),
         revision: revision().trim(),
         dueDate: dueDate().trim(),
@@ -391,6 +444,10 @@ export function TaskDialog(props: {
           prompt: prompt().trim() || undefined,
           harness: harness().trim() || undefined,
           model: isSimple() ? undefined : (model().trim() || undefined),
+          effort:
+            !isSimple() && effort() && effortOptions().includes(effort() as ReasoningEffort)
+              ? (effort() as ReasoningEffort)
+              : undefined,
           externalUrl: externalUrl().trim() || undefined,
           revision: revision().trim() || undefined,
           dueDate: dueDate().trim() || undefined,
@@ -643,6 +700,23 @@ export function TaskDialog(props: {
               />
             </Field>
           </div>
+          <Show when={effortOptions().length > 0}>
+            <Field label={app.t("task.field.effort")} hint={app.t("task.field.effort.hint")}>
+              <Select<string>
+                label={app.t("task.field.effort")}
+                data-field="effort"
+                value={effort()}
+                options={[
+                  { value: "", label: app.t("task.field.effort.default") },
+                  ...effortOptions().map((value) => ({
+                    value,
+                    label: app.t(`effort.${value}`),
+                  })),
+                ]}
+                onChange={(value) => setEffort(value as ReasoningEffort | "")}
+              />
+            </Field>
+          </Show>
         </Show>
 
         <Field label={app.t("task.field.tags")}>

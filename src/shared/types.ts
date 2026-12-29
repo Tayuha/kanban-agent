@@ -39,6 +39,24 @@ export type BrandProfile = {
 
 export type WorktreeMode = "branch" | "detached"
 
+export type ReasoningEffort = "low" | "medium" | "high" | "xhigh" | "max"
+
+export type DiscoveredOpenCodeModel = {
+  id: string
+  supportedEfforts?: readonly ReasoningEffort[]
+}
+
+export type DiscoveredOpenCodeAgent = {
+  id: string
+  description?: string
+}
+
+export type OpenCodeDiscovery = {
+  updatedAt: number
+  models: readonly DiscoveredOpenCodeModel[]
+  agents: readonly DiscoveredOpenCodeAgent[]
+}
+
 export type TodoItem = {
   content: string
   status: "pending" | "in_progress" | "completed"
@@ -161,6 +179,8 @@ export type Task = {
   harness?: string
   /** Optional AI model label (e.g. gemini-helium-high, claude-opus-5-6, qwen-4). */
   model?: string
+  /** Optional reasoning effort supported by the selected model/provider. */
+  effort?: ReasoningEffort
   /** Optional task prompt kept on the card for one-click copy/handoff. */
   prompt?: string
   /** Optional external URL (PR, issue, or remote session link). */
@@ -310,6 +330,7 @@ export type ExecutionProfile = {
   name: string
   harness: string
   model?: string
+  effort?: ReasoningEffort
   commandTemplate?: string
   editor?: HandoffEditor
 }
@@ -340,11 +361,13 @@ export type Prefs = {
   defaultWorktreeMode: WorktreeMode
   defaultHarness: string
   defaultModel: string
+  defaultEffort?: ReasoningEffort
   handoffEditor: HandoffEditor
   handoffCustomUri?: string
   handoffCommandTemplate: string
   defaultHandoffAction: HandoffAction
   executionProfiles?: readonly ExecutionProfile[]
+  discoveredOpenCode?: OpenCodeDiscovery
   worktreeBaseDir?: string
   lastProjectID?: string
   lastBoardKey?: string

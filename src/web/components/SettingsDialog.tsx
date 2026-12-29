@@ -1,5 +1,6 @@
-import { For, Show, createSignal } from "solid-js"
+import { For, Show, createEffect, createSignal } from "solid-js"
 import { categories, newID } from "../../shared/board.ts"
+import { supportedEffortsForModel } from "../../shared/effort.ts"
 import type {
   Alignment,
   Density,
@@ -8,6 +9,7 @@ import type {
   HandoffEditor,
   KanbanMode,
   LocalePref,
+  ReasoningEffort,
   ThemeMode,
   WorktreeMode,
 } from "../../shared/types.ts"
@@ -52,30 +54,85 @@ export function SettingsDialog(props: { onClose(): void }) {
   const [profileName, setProfileName] = createSignal("")
   const [profileHarness, setProfileHarness] = createSignal("")
   const [profileModel, setProfileModel] = createSignal("")
+  const [profileEffort, setProfileEffort] = createSignal<ReasoningEffort | "">("")
   const [profileCommand, setProfileCommand] = createSignal("")
+  const [discovering, setDiscovering] = createSignal(false)
+  const [discoveryError, setDiscoveryError] = createSignal<string | undefined>()
 
   const profiles = () => prefs().executionProfiles ?? []
+  const effortOptionsFor = (harness: string, model: string) =>
+    supportedEffortsForModel(harness, model, { discoveredOpenCode: prefs().discoveredOpenCode }) ?? []
+  const defaultEffortOptions = () => effortOptionsFor(prefs().defaultHarness, prefs().defaultModel)
+  const defaultEffortValue = () => {
+    const current = prefs().defaultEffort
+    return current && defaultEffortOptions().includes(current) ? current : ""
+  }
+  const profileEffortOptions = () => effortOptionsFor(profileHarness(), profileModel())
+
+  createEffect(() => {
+    const options = profileEffortOptions()
+    const current = profileEffort()
+    if (current && !options.includes(current)) setProfileEffort("")
+  })
 
   const addProfile = async () => {
     const name = profileName().trim()
     const harness = profileHarness().trim()
     if (!name || !harness) return
+    const effort = profileEffort()
     const next: ExecutionProfile = {
       id: newID("prof"),
       name,
       harness,
       ...(profileModel().trim() ? { model: profileModel().trim() } : {}),
+      ...(effort && profileEffortOptions().includes(effort) ? { effort } : {}),
       ...(profileCommand().trim() ? { commandTemplate: profileCommand().trim() } : {}),
     }
     await app.updatePrefs({ executionProfiles: [...profiles(), next] })
     setProfileName("")
     setProfileHarness("")
     setProfileModel("")
+    setProfileEffort("")
     setProfileCommand("")
   }
 
   const removeProfile = async (id: string) => {
     await app.updatePrefs({ executionProfiles: profiles().filter((item) => item.id !== id) })
+  }
+
+  const runDiscovery = async () => {
+    if (discovering()) return
+    setDiscovering(true)
+    setDiscoveryError(undefined)
+    try {
+      await app.discoverOpenCode(app.activeProjectID())
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      setDiscoveryError(message || app.t("settings.opencodeDiscovery.error"))
+      app.toast("error", app.t("settings.opencodeDiscovery.error"), message)
+    } finally {
+      setDiscovering(false)
+    }
+  }
+
+  const discovery = () => prefs().discoveredOpenCode
+  const formatUpdated = (ts: number) => {
+    const date = new Date(ts)
+    if (Number.isNaN(date.getTime())) return ""
+    try {
+      return date.toLocaleString(app.locale() === "pt-BR" ? "pt-BR" : "en-US")
+    } catch {
+      return date.toISOString()
+    }
+  }
+  const discoverySummary = () => {
+    const cache = discovery()
+    if (!cache) return ""
+    return app.t("settings.opencodeDiscovery.summary", {
+      models: cache.models.length,
+      agents: cache.agents.length,
+      date: formatUpdated(cache.updatedAt),
+    })
   }
 
   const requestNotifications = async () => {
@@ -276,6 +333,30 @@ export function SettingsDialog(props: { onClose(): void }) {
               onInput={(defaultModel) => void app.updatePrefs({ defaultModel })}
             />
           </SettingsRow>
+          <Show when={defaultEffortOptions().length > 0}>
+            <SettingsRow
+              title={app.t("settings.defaultEffort")}
+              description={app.t("settings.defaultEffort.description")}
+            >
+              <Select<string>
+                label={app.t("settings.defaultEffort")}
+                data-field="default-effort"
+                options={[
+                  { value: "", label: app.t("task.field.effort.default") },
+                  ...defaultEffortOptions().map((effort) => ({
+                    value: effort,
+                    label: app.t(`effort.${effort}`),
+                  })),
+                ]}
+                value={defaultEffortValue()}
+                onChange={(value) =>
+                  void app.updatePrefs({
+                    defaultEffort: value ? (value as ReasoningEffort) : undefined,
+                  })
+                }
+              />
+            </SettingsRow>
+          </Show>
           <SettingsRow title={app.t("settings.prompt")} description={app.t("settings.prompt.description")}>
             <TextInput
               label={app.t("settings.prompt")}
@@ -302,6 +383,7 @@ export function SettingsDialog(props: { onClose(): void }) {
                         <span class="kb-profile-meta kb-mono">
                           {profile.harness}
                           <Show when={profile.model}> · {profile.model}</Show>
+                          <Show when={profile.effort}> · {profile.effort}</Show>
                           <Show when={profile.commandTemplate}> · {profile.commandTemplate}</Show>
                         </span>
                       </div>
@@ -346,6 +428,21 @@ export function SettingsDialog(props: { onClose(): void }) {
                 placeholder={app.t("task.field.model.placeholder")}
                 onInput={setProfileModel}
               />
+              <Show when={profileEffortOptions().length > 0}>
+                <Select<string>
+                  label={app.t("task.field.effort")}
+                  data-field="profile-effort"
+                  value={profileEffort()}
+                  options={[
+                    { value: "", label: app.t("task.field.effort.default") },
+                    ...profileEffortOptions().map((effort) => ({
+                      value: effort,
+                      label: app.t(`effort.${effort}`),
+                    })),
+                  ]}
+                  onChange={(value) => setProfileEffort(value as ReasoningEffort | "")}
+                />
+              </Show>
               <TextInput
                 label={app.t("settings.profiles.command")}
                 data-field="profile-command"
@@ -400,6 +497,35 @@ export function SettingsDialog(props: { onClose(): void }) {
 
         <Show when={app.kanbanMode() === "full"}>
           <SettingsSection title={app.t("settings.section.agents")}>
+            <SettingsRow
+              title={app.t("settings.opencodeDiscovery.title")}
+              description={app.t("settings.opencodeDiscovery.description")}
+            >
+              <div class="kb-field-row" data-discovery-controls="true">
+                <Button
+                  variant="neutral"
+                  size="small"
+                  busy={discovering()}
+                  data-action="discover-opencode"
+                  onClick={() => void runDiscovery()}
+                >
+                  {app.t("settings.opencodeDiscovery")}
+                </Button>
+              </div>
+              <Show when={discovering()}>
+                <span class="kb-note">{app.t("settings.opencodeDiscovery.running")}</span>
+              </Show>
+              <Show when={!discovering() && discoveryError()}>
+                <span class="kb-note kb-tone-danger" data-discovery-error="true">
+                  {discoveryError()}
+                </span>
+              </Show>
+              <Show when={!discovering() && !discoveryError() && discoverySummary()}>
+                <span class="kb-note" data-discovery-summary="true">
+                  {discoverySummary()}
+                </span>
+              </Show>
+            </SettingsRow>
             <div class="kb-section">
               <div class="kb-section-head">
                 <span class="kb-switch-label">{app.t("settings.mcpSnippet")}</span>

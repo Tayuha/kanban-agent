@@ -1342,4 +1342,135 @@ describe("HTTP + SSE server", () => {
     expect(resClear.status).toBe(200)
     expect(((await resClear.json()) as { groupBy?: string }).groupBy).toBe("none")
   })
+
+  it("persists and sanitizes effort, profiles effort, and discoveredOpenCode cache in prefs", async () => {
+    const configDir = await makeTempDir("ka-cfg-effort-")
+    const dataDir = await makeTempDir("ka-data-effort-")
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
+    servers.push(server)
+    const authHeaders = {
+      Authorization: `Bearer ${server.token}`,
+      "Content-Type": "application/json",
+    }
+
+    const putRes = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({
+        defaultEffort: "  xhigh  ",
+        executionProfiles: [
+          { id: "p1", name: "Opus high", harness: "opencode", model: "anthropic/claude-sonnet-4", effort: " HIGH " },
+          { id: "p2", name: "Bad effort", harness: "codex", effort: "turbo" },
+        ],
+        discoveredOpenCode: {
+          updatedAt: 123456,
+          models: [
+            { id: "anthropic/claude-sonnet-4", supportedEfforts: ["max", "low", "max", "bogus"] },
+            { id: " " },
+            { id: "deepseek/deepseek-chat" },
+          ],
+          agents: [
+            { id: "reviewer", description: "  Reviews code  " },
+            { id: "reviewer", description: "Duplicate" },
+            { id: "   " },
+          ],
+        },
+      }),
+    })
+    expect(putRes.status).toBe(200)
+    const updated = (await putRes.json()) as {
+      defaultEffort?: string
+      executionProfiles?: Array<Record<string, unknown>>
+      discoveredOpenCode?: {
+        updatedAt: number
+        models: { id: string; supportedEfforts?: string[] }[]
+        agents: { id: string; description?: string }[]
+      }
+    }
+    expect(updated.defaultEffort).toBe("xhigh")
+    expect(updated.executionProfiles).toEqual([
+      {
+        id: "p1",
+        name: "Opus high",
+        harness: "opencode",
+        model: "anthropic/claude-sonnet-4",
+        effort: "high",
+      },
+      { id: "p2", name: "Bad effort", harness: "codex" },
+    ])
+    expect(updated.discoveredOpenCode).toEqual({
+      updatedAt: 123456,
+      models: [
+        { id: "anthropic/claude-sonnet-4", supportedEfforts: ["low", "max"] },
+        { id: "deepseek/deepseek-chat" },
+      ],
+      agents: [{ id: "reviewer", description: "Reviews code" }],
+    })
+
+    // Invalid defaultEffort preserves the previous valid value; null clears it.
+    const badEffort = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ defaultEffort: "super" }),
+    })
+    expect(((await badEffort.json()) as { defaultEffort?: string }).defaultEffort).toBe("xhigh")
+    const clearEffort = await fetch(`${server.url}/api/prefs`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ defaultEffort: null }),
+    })
+    expect(((await clearEffort.json()) as { defaultEffort?: string }).defaultEffort).toBeUndefined()
+
+    const fetched = await fetch(`${server.url}/api/prefs`, { headers: authHeaders })
+    const prefs = (await fetched.json()) as {
+      discoveredOpenCode?: { updatedAt: number; models: unknown[]; agents: unknown[] }
+    }
+    expect(prefs.discoveredOpenCode?.updatedAt).toBe(123456)
+    expect(prefs.discoveredOpenCode?.models).toHaveLength(2)
+    expect(prefs.discoveredOpenCode?.agents).toHaveLength(1)
+  })
+
+  it("runs POST /api/harnesses/opencode/discover and updates the persisted cache", async () => {
+    const configDir = await makeTempDir("ka-cfg-disc-")
+    const dataDir = await makeTempDir("ka-data-disc-")
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
+    servers.push(server)
+    const authHeaders = {
+      Authorization: `Bearer ${server.token}`,
+      "Content-Type": "application/json",
+    }
+
+    const unauthorized = await fetch(`${server.url}/api/harnesses/opencode/discover`, { method: "POST" })
+    expect(unauthorized.status).toBe(401)
+
+    const unknownProject = await fetch(`${server.url}/api/harnesses/opencode/discover`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ projectId: "missing-project" }),
+    })
+    expect(unknownProject.status).toBe(404)
+
+    const discoverRes = await fetch(`${server.url}/api/harnesses/opencode/discover`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({}),
+    })
+    expect(discoverRes.status).toBe(200)
+    const body = (await discoverRes.json()) as {
+      updatedAt: number
+      models: { id: string; supportedEfforts?: string[] }[]
+      agents: { id: string; description?: string }[]
+    }
+    expect(typeof body.updatedAt).toBe("number")
+    expect(Array.isArray(body.models)).toBe(true)
+    expect(Array.isArray(body.agents)).toBe(true)
+
+    const prefsRes = await fetch(`${server.url}/api/prefs`, { headers: authHeaders })
+    const prefs = (await prefsRes.json()) as {
+      discoveredOpenCode?: { updatedAt: number; models: unknown[]; agents: unknown[] }
+    }
+    expect(prefs.discoveredOpenCode?.updatedAt).toBe(body.updatedAt)
+    expect(prefs.discoveredOpenCode?.models).toHaveLength(body.models.length)
+    expect(prefs.discoveredOpenCode?.agents).toHaveLength(body.agents.length)
+  })
 })

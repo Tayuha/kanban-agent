@@ -15,6 +15,7 @@ import {
   tasksFor,
   updateCategory,
 } from "../../shared/board.ts"
+import { normalizeHarnessId, supportedEffortsForModel } from "../../shared/effort.ts"
 import { baseName, daysInStage, formatCost } from "../../shared/format.ts"
 import {
   hasQuickFilters,
@@ -23,7 +24,15 @@ import {
   type TaskFilterOptions,
 } from "../../shared/select.ts"
 import { normalizeTodos } from "../../shared/todo.ts"
-import type { Board, BoardGroupBy, LiveTask, Task, TaskStatus, TodoSummary } from "../../shared/types.ts"
+import type {
+  Board,
+  BoardGroupBy,
+  LiveTask,
+  ReasoningEffort,
+  Task,
+  TaskStatus,
+  TodoSummary,
+} from "../../shared/types.ts"
 import type { DispatchMode, HarnessInfo } from "../api-client.ts"
 import { useApp } from "../context.tsx"
 import { Icon } from "../ui/icons.tsx"
@@ -89,6 +98,8 @@ export function BoardView(props: BoardViewProps) {
   const [ctxMenu, setCtxMenu] = createSignal<ContextMenuState | undefined>()
   const [ctxSub, setCtxSub] = createSignal<"harness" | "move" | undefined>()
   const [ctxHarnessId, setCtxHarnessId] = createSignal<string | undefined>()
+  const [ctxModel, setCtxModel] = createSignal<string | undefined>()
+  const [ctxEffort, setCtxEffort] = createSignal<ReasoningEffort | undefined>()
   const [ctxMode, setCtxMode] = createSignal<DispatchMode>("terminal")
   const [harnesses, setHarnesses] = createSignal<HarnessInfo[]>([])
   const [harnessesLoading, setHarnessesLoading] = createSignal(false)
@@ -105,6 +116,8 @@ export function BoardView(props: BoardViewProps) {
     setCtxMenu(undefined)
     setCtxSub(undefined)
     setCtxHarnessId(undefined)
+    setCtxModel(undefined)
+    setCtxEffort(undefined)
   }
 
   const loadHarnesses = async () => {
@@ -135,6 +148,8 @@ export function BoardView(props: BoardViewProps) {
     setCtxPos({ left, top, flipX, flipDeep })
     setCtxSub(undefined)
     setCtxHarnessId(undefined)
+    setCtxModel(undefined)
+    setCtxEffort(undefined)
     setCtxMenu({ task, x: event.clientX, y: event.clientY })
     void loadHarnesses()
   }
@@ -190,7 +205,13 @@ export function BoardView(props: BoardViewProps) {
   const dispatchWith = async (
     task: Task,
     harness: HarnessInfo,
-    opts?: { model?: string; agent?: string; profileId?: string; mode?: DispatchMode },
+    opts?: {
+      model?: string
+      effort?: ReasoningEffort
+      agent?: string
+      profileId?: string
+      mode?: DispatchMode
+    },
   ) => {
     const chosenMode: DispatchMode = harness.capabilities.headless
       ? (opts?.mode ?? ctxMode())
@@ -203,6 +224,7 @@ export function BoardView(props: BoardViewProps) {
       mode: chosenMode,
       ...(check.allowBlocked ? { allowBlocked: true } : {}),
       ...(opts?.model ? { model: opts.model } : {}),
+      ...(opts?.effort ? { effort: opts.effort } : {}),
       ...(opts?.agent ? { agent: opts.agent } : {}),
       ...(opts?.profileId ? { profileId: opts.profileId } : {}),
     })
@@ -259,6 +281,59 @@ export function BoardView(props: BoardViewProps) {
 
   const detectedHarnesses = () => harnesses().filter((item) => item.detected)
   const activeHarness = () => detectedHarnesses().find((item) => item.id === ctxHarnessId())
+
+  const supportedEffortsFor = (
+    harness: HarnessInfo | undefined,
+    modelId: string | undefined,
+    explicit?: readonly ReasoningEffort[],
+  ): ReasoningEffort[] => {
+    if (explicit && explicit.length > 0) return [...explicit]
+    if (!harness || !modelId) return []
+    return (
+      supportedEffortsForModel(harness.id, modelId, {
+        discoveredOpenCode: prefs().discoveredOpenCode,
+      }) ?? []
+    )
+  }
+  const ctxSelectedModel = () => {
+    const harness = activeHarness()
+    if (!harness) return undefined
+    if (ctxModel()) return ctxModel()
+    const task = ctxMenu()?.task
+    if (!task) return undefined
+    const taskHarness = normalizeHarnessId(task.harness ?? prefs().defaultHarness ?? "")
+    return taskHarness === harness.id ? task.model : undefined
+  }
+  const ctxEffortOptions = (): ReasoningEffort[] => {
+    const harness = activeHarness()
+    const modelId = ctxSelectedModel()
+    if (!harness || !modelId) return []
+    const modelOption = harness.models.find((opt) => (opt.model ?? opt.id) === modelId)
+    return supportedEffortsFor(harness, modelId, modelOption?.supportedEfforts)
+  }
+  const ctxEffortForModel = (
+    modelId?: string,
+    explicit?: readonly ReasoningEffort[],
+  ): ReasoningEffort | undefined => {
+    const selected = ctxEffort()
+    if (!selected) return undefined
+    return supportedEffortsFor(activeHarness(), modelId, explicit).includes(selected)
+      ? selected
+      : undefined
+  }
+  const selectCtxModel = (modelId: string, explicit?: readonly ReasoningEffort[]) => {
+    setCtxModel(modelId)
+    const selected = ctxEffort()
+    if (selected && !supportedEffortsFor(activeHarness(), modelId, explicit).includes(selected)) {
+      setCtxEffort(undefined)
+    }
+  }
+
+  createEffect(() => {
+    const options = ctxEffortOptions()
+    const selected = ctxEffort()
+    if (selected && !options.includes(selected)) setCtxEffort(undefined)
+  })
 
   const save = (next: Board) => void app.saveBoard(props.projectID, next)
   const liveOf = (task: Task): LiveTask | undefined => app.live(props.projectID)?.tasks[task.id]
@@ -693,6 +768,9 @@ export function BoardView(props: BoardViewProps) {
             <Show when={!isSimple() && modelLabel()}>
               <span class="kb-badge kb-badge-model" data-badge="model">{modelLabel()}</span>
             </Show>
+            <Show when={!isSimple() && task.effort}>
+              <span class="kb-badge kb-badge-effort" data-badge="effort">{task.effort}</span>
+            </Show>
             <Show when={claim()}>
               {(activeClaim) => (
                 <span class="kb-badge kb-badge-claim" data-badge="claim">
@@ -1065,6 +1143,34 @@ export function BoardView(props: BoardViewProps) {
                       </div>
                     </div>
 
+                    <Show when={activeHarness() && ctxEffortOptions().length > 1}>
+                      <div class="kb-ctx-mode-row" data-ctx-effort="true">
+                        <span class="kb-ctx-mode-label">{app.t("dispatch.group.effort")}</span>
+                        <div
+                          class="kb-ctx-mode-toggle"
+                          role="group"
+                          aria-label={app.t("dispatch.group.effort")}
+                        >
+                          <For each={ctxEffortOptions()}>
+                            {(effort) => (
+                              <button
+                                type="button"
+                                class="kb-ctx-mode-btn"
+                                data-effort={effort}
+                                data-active={ctxEffort() === effort ? "true" : undefined}
+                                aria-pressed={ctxEffort() === effort}
+                                onClick={() =>
+                                  setCtxEffort((prev) => (prev === effort ? undefined : effort))
+                                }
+                              >
+                                {app.t(`effort.${effort}`)}
+                              </button>
+                            )}
+                          </For>
+                        </div>
+                      </div>
+                    </Show>
+
                     <div class="kb-menu-sep" role="separator" />
 
                     <Show when={harnessesLoading()}>
@@ -1084,7 +1190,13 @@ export function BoardView(props: BoardViewProps) {
                         {(harness) => (
                           <div
                             class="kb-ctx-harness-row"
-                            onMouseEnter={() => setCtxHarnessId(harness.id)}
+                            onMouseEnter={() => {
+                              if (ctxHarnessId() !== harness.id) {
+                                setCtxModel(undefined)
+                                setCtxEffort(undefined)
+                              }
+                              setCtxHarnessId(harness.id)
+                            }}
                           >
                             <button
                               type="button"
@@ -1093,7 +1205,13 @@ export function BoardView(props: BoardViewProps) {
                               data-active={ctxHarnessId() === harness.id ? "true" : undefined}
                               aria-haspopup="menu"
                               aria-expanded={ctxHarnessId() === harness.id}
-                              onClick={() => setCtxHarnessId(harness.id)}
+                              onClick={() => {
+                                if (ctxHarnessId() !== harness.id) {
+                                  setCtxModel(undefined)
+                                  setCtxEffort(undefined)
+                                }
+                                setCtxHarnessId(harness.id)
+                              }}
                             >
                               <span
                                 class="kb-ctx-status-dot"
@@ -1132,6 +1250,12 @@ export function BoardView(props: BoardViewProps) {
                                     dispatchWith(task(), harness(), {
                                       profileId: opt.profileId,
                                       model: opt.model,
+                                      effort:
+                                        opt.effort ??
+                                        ctxEffortForModel(
+                                          opt.model ?? ctxSelectedModel(),
+                                          opt.supportedEfforts,
+                                        ),
                                     })
                                   }
                                 >
@@ -1158,6 +1282,10 @@ export function BoardView(props: BoardViewProps) {
                                     dispatchWith(task(), harness(), {
                                       agent: opt.agent,
                                       model: opt.model,
+                                      effort: ctxEffortForModel(
+                                        opt.model ?? ctxSelectedModel(),
+                                        opt.supportedEfforts,
+                                      ),
                                     })
                                   }
                                 >
@@ -1180,7 +1308,19 @@ export function BoardView(props: BoardViewProps) {
                                   role="menuitem"
                                   class="kb-menu-item kb-ctx-option"
                                   title={opt.description}
-                                  onClick={() => dispatchWith(task(), harness(), { model: opt.model })}
+                                  data-model={opt.model}
+                                  onMouseEnter={() => {
+                                    if (opt.model) selectCtxModel(opt.model, opt.supportedEfforts)
+                                  }}
+                                  onFocus={() => {
+                                    if (opt.model) selectCtxModel(opt.model, opt.supportedEfforts)
+                                  }}
+                                  onClick={() =>
+                                    dispatchWith(task(), harness(), {
+                                      model: opt.model,
+                                      effort: ctxEffortForModel(opt.model, opt.supportedEfforts),
+                                    })
+                                  }
                                 >
                                   <span class="kb-ctx-label">{opt.label}</span>
                                   <Show when={opt.source === "preset"}>
@@ -1196,7 +1336,11 @@ export function BoardView(props: BoardViewProps) {
                             type="button"
                             role="menuitem"
                             class="kb-menu-item"
-                            onClick={() => dispatchWith(task(), harness())}
+                            onClick={() =>
+                              dispatchWith(task(), harness(), {
+                                effort: ctxEffortForModel(ctxSelectedModel(), undefined),
+                              })
+                            }
                           >
                             <Icon name={harness().capabilities.headless ? "terminal" : "folder"} size="small" />
                             <span>
