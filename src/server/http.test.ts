@@ -1,11 +1,12 @@
-import { execFile } from "node:child_process"
+import { execFile, type ChildProcess } from "node:child_process"
+import { EventEmitter } from "node:events"
 import { realpathSync } from "node:fs"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { request as httpRequest } from "node:http"
 import { tmpdir } from "node:os"
 import { delimiter, join, resolve } from "node:path"
 import { promisify } from "node:util"
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 import { addAutomation, createTask, defaultBoard, tagsOf } from "../shared/board.ts"
 import { startKanbanServer, type KanbanServer } from "./http.ts"
 
@@ -1077,6 +1078,226 @@ describe("HTTP + SSE server", () => {
       blockedCount: 1,
       stageName: "In progress",
     })
+  })
+
+  it("serves live task logs, broadcasts task.log/task.run_state SSE events, and stops active processes", async () => {
+    const configDir = await makeTempDir("ka-cfg-")
+    const dataDir = await makeTempDir("ka-data-")
+    const folder = await makeTempDir("ka-logs-")
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
+    servers.push(server)
+    const authHeaders = {
+      Authorization: `Bearer ${server.token}`,
+      "Content-Type": "application/json",
+    }
+
+    const addRes = await fetch(`${server.url}/api/projects`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: folder, kanbanMode: "full" }),
+    })
+    const { project } = (await addRes.json()) as { project: { id: string; root: string; name: string } }
+
+    let board = createTask(defaultBoard(), {
+      id: "task_logs_1",
+      title: "Log task",
+      branch: "feature/logs",
+      projectID: project.id,
+      projectRoot: project.root,
+      projectName: project.name,
+      categoryID: "todo",
+      now: 1,
+    })
+    board = createTask(board, {
+      id: "task_logs_2",
+      title: "Second log task",
+      branch: "feature/logs-2",
+      projectID: project.id,
+      projectRoot: project.root,
+      projectName: project.name,
+      categoryID: "todo",
+      now: 2,
+    })
+    const saveRes = await fetch(`${server.url}/api/projects/${project.id}/board`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ board }),
+    })
+    expect(saveRes.status).toBe(200)
+
+    // Requires auth; unknown project/task are 404
+    const unauth = await fetch(`${server.url}/api/projects/${project.id}/tasks/task_logs_1/logs`)
+    expect(unauth.status).toBe(401)
+    const badProject = await fetch(`${server.url}/api/projects/missing/tasks/task_logs_1/logs`, { headers: authHeaders })
+    expect(badProject.status).toBe(404)
+    const badTask = await fetch(`${server.url}/api/projects/${project.id}/tasks/missing/logs`, { headers: authHeaders })
+    expect(badTask.status).toBe(404)
+
+    const initialRes = await fetch(`${server.url}/api/projects/${project.id}/tasks/task_logs_1/logs`, {
+      headers: authHeaders,
+    })
+    expect(initialRes.status).toBe(200)
+    expect(await initialRes.json()).toEqual({
+      projectId: project.id,
+      taskId: "task_logs_1",
+      lines: [],
+      lastRun: null,
+      active: false,
+    })
+
+    const sseAbort = new AbortController()
+    const sseRes = await fetch(`${server.url}/api/events`, {
+      headers: { Authorization: `Bearer ${server.token}` },
+      signal: sseAbort.signal,
+    })
+    const reader = sseRes.body!.getReader()
+    const decoder = new TextDecoder()
+    let sseBuffer = ""
+    const readUntil = async (needle: string) => {
+      const deadline = Date.now() + 3000
+      while (!sseBuffer.includes(needle) && Date.now() < deadline) {
+        const { value, done } = await reader.read()
+        if (done) break
+        sseBuffer += decoder.decode(value, { stream: true })
+      }
+      return sseBuffer
+    }
+
+    const makeChild = (pid: number) => {
+      const child = new EventEmitter() as ChildProcess & EventEmitter
+      Object.defineProperty(child, "pid", { value: pid, configurable: true })
+      const stdout = new EventEmitter()
+      const stderr = new EventEmitter()
+      Object.defineProperty(child, "stdout", { value: stdout, configurable: true })
+      Object.defineProperty(child, "stderr", { value: stderr, configurable: true })
+      const kill = vi.fn(() => true)
+      Object.defineProperty(child, "kill", { value: kill, configurable: true })
+      child.unref = vi.fn() as unknown as ChildProcess["unref"]
+      return { child, stdout, stderr, kill }
+    }
+
+    const run1 = makeChild(4321)
+    server.taskProcesses.track({
+      taskId: "task_logs_1",
+      projectId: project.id,
+      child: run1.child,
+      harnessId: "claude",
+      model: "sonnet",
+      agent: "reviewer",
+    })
+    run1.stdout.emit("data", Buffer.from("first line\nsecond line\n"))
+    run1.stderr.emit("data", Buffer.from("stderr line\n"))
+
+    const logStream = await readUntil('"line":"second line"')
+    expect(logStream).toContain("event: task.run_state")
+    expect(logStream).toContain('"state":"running"')
+    expect(logStream).toContain("event: task.log")
+    expect(logStream).toContain('"stream":"stdout"')
+    expect(logStream).toContain('"stream":"stderr"')
+
+    const runningRes = await fetch(`${server.url}/api/projects/${project.id}/tasks/task_logs_1/logs`, {
+      headers: authHeaders,
+    })
+    const running = (await runningRes.json()) as {
+      lines: Array<{ stream: string; line: string; ts: number }>
+      lastRun: {
+        harnessId: string
+        model?: string
+        agent?: string
+        state: string
+        exitCode?: number | null
+        startedAt: number
+      }
+      active: boolean
+    }
+    expect(running.active).toBe(true)
+    expect(running.lines.map((line) => `${line.stream}:${line.line}`)).toEqual([
+      "stdout:first line",
+      "stdout:second line",
+      "stderr:stderr line",
+    ])
+    expect(running.lastRun).toMatchObject({
+      harnessId: "claude",
+      model: "sonnet",
+      agent: "reviewer",
+      state: "running",
+    })
+    expect(typeof running.lastRun.startedAt).toBe("number")
+
+    const stopRes = await fetch(`${server.url}/api/projects/${project.id}/tasks/task_logs_1/stop`, {
+      method: "POST",
+      headers: authHeaders,
+    })
+    expect(stopRes.status).toBe(200)
+    expect(await stopRes.json()).toEqual({ ok: true, taskId: "task_logs_1", stopped: true })
+    expect(run1.kill).toHaveBeenCalledWith("SIGTERM")
+
+    run1.child.emit("exit", null)
+    const cancelledStream = await readUntil('"state":"cancelled"')
+    expect(cancelledStream).toContain("event: task.run_state")
+
+    const cancelledRes = await fetch(`${server.url}/api/projects/${project.id}/tasks/task_logs_1/logs`, {
+      headers: authHeaders,
+    })
+    const cancelled = (await cancelledRes.json()) as {
+      lines: unknown[]
+      lastRun: { state: string; exitCode?: number | null; finishedAt?: number }
+      active: boolean
+    }
+    expect(cancelled.active).toBe(false)
+    expect(cancelled.lines).toHaveLength(3)
+    expect(cancelled.lastRun).toMatchObject({ state: "cancelled", exitCode: null })
+    expect(typeof cancelled.lastRun.finishedAt).toBe("number")
+
+    const stopAgainRes = await fetch(`${server.url}/api/projects/${project.id}/tasks/task_logs_1/stop`, {
+      method: "POST",
+      headers: authHeaders,
+    })
+    expect(await stopAgainRes.json()).toEqual({ ok: true, taskId: "task_logs_1", stopped: false })
+
+    // A new run resets the buffer and records failed vs succeeded states.
+    const run2 = makeChild(4322)
+    server.taskProcesses.track({
+      taskId: "task_logs_1",
+      projectId: project.id,
+      child: run2.child,
+      harnessId: "codex",
+      model: "o3",
+    })
+    run2.stdout.emit("data", Buffer.from("boom\n"))
+    run2.child.emit("exit", 3)
+    await readUntil('"state":"failed"')
+
+    const failedRes = await fetch(`${server.url}/api/projects/${project.id}/tasks/task_logs_1/logs`, {
+      headers: authHeaders,
+    })
+    const failed = (await failedRes.json()) as {
+      lines: Array<{ line: string }>
+      lastRun: { harnessId: string; model?: string; state: string; exitCode?: number | null }
+    }
+    expect(failed.lines.map((line) => line.line)).toEqual(["boom"])
+    expect(failed.lastRun).toMatchObject({ harnessId: "codex", model: "o3", state: "failed", exitCode: 3 })
+
+    const run3 = makeChild(4323)
+    server.taskProcesses.track({
+      taskId: "task_logs_2",
+      projectId: project.id,
+      child: run3.child,
+      harnessId: "opencode",
+    })
+    run3.stdout.emit("data", Buffer.from("all good\n"))
+    run3.child.emit("exit", 0)
+    await readUntil('"state":"succeeded"')
+
+    const succeededRes = await fetch(`${server.url}/api/projects/${project.id}/tasks/task_logs_2/logs`, {
+      headers: authHeaders,
+    })
+    const succeeded = (await succeededRes.json()) as {
+      lastRun: { harnessId: string; state: string; exitCode?: number | null }
+    }
+    expect(succeeded.lastRun).toMatchObject({ harnessId: "opencode", state: "succeeded", exitCode: 0 })
+
+    sseAbort.abort()
   })
 
   it("persists and sanitizes groupBy preference via PUT /api/prefs", async () => {

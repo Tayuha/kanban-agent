@@ -83,6 +83,46 @@ export type TaskRunRecord = {
   outcome: "idle" | "expired"
 }
 
+export type TaskRunState = "running" | "succeeded" | "failed" | "cancelled"
+
+export type TaskLogStream = "stdout" | "stderr"
+
+export type TaskLogLine = {
+  stream: TaskLogStream
+  line: string
+  ts: number
+}
+
+export type TaskLastRun = {
+  harnessId: string
+  model?: string
+  agent?: string
+  state: TaskRunState
+  exitCode?: number | null
+  startedAt: number
+  finishedAt?: number
+}
+
+export type TaskLogsSnapshot = {
+  lines: TaskLogLine[]
+  lastRun: TaskLastRun | null
+}
+
+export type TaskLogEvent = {
+  projectId: string
+  taskId: string
+  stream: TaskLogStream
+  line: string
+  ts: number
+}
+
+export type TaskRunStateEvent = {
+  projectId: string
+  taskId: string
+  state: TaskRunState
+  exitCode?: number | null
+}
+
 export type AutomationTrigger =
   | "agent_idle_all_todos_done"
   | "all_manual_todos_done"

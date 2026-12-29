@@ -6,11 +6,13 @@ import { delimiter, join, resolve } from "node:path"
 import type { ChildProcess } from "node:child_process"
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 import { createTask, defaultBoard } from "../shared/board.ts"
-import type { ExecutionProfile, Task } from "../shared/types.ts"
+import type { ExecutionProfile, Task, TaskLogEvent, TaskRunStateEvent } from "../shared/types.ts"
 import {
   discoverHarnessAgents,
   dispatchTaskToHarness,
   HARNESS_DISPATCH_ALLOWLIST,
+  HeadlessProcessRegistry,
+  MAX_LOG_LINES,
   type SpawnLike,
 } from "./harness-dispatch.ts"
 import { startKanbanServer, type KanbanServer } from "./http.ts"
@@ -76,6 +78,19 @@ function createFakeChild(pid = 4242): ChildProcess & EventEmitter {
   Object.defineProperty(emitter, "pid", { value: pid, configurable: true })
   emitter.unref = vi.fn() as unknown as ChildProcess["unref"]
   return emitter
+}
+
+function createStreamChild(pid = 5555) {
+  const child = new EventEmitter() as ChildProcess & EventEmitter
+  Object.defineProperty(child, "pid", { value: pid, configurable: true })
+  const stdout = new EventEmitter()
+  const stderr = new EventEmitter()
+  Object.defineProperty(child, "stdout", { value: stdout, configurable: true })
+  Object.defineProperty(child, "stderr", { value: stderr, configurable: true })
+  const kill = vi.fn(() => true)
+  Object.defineProperty(child, "kill", { value: kill, configurable: true })
+  child.unref = vi.fn() as unknown as ChildProcess["unref"]
+  return { child, stdout, stderr, kill }
 }
 
 describe("discoverHarnessAgents", () => {
@@ -400,6 +415,82 @@ describe("dispatchTaskToHarness", () => {
     expect(events).toEqual(["running", "idle"])
   })
 
+  it("tracks headless stdout/stderr and run state through the registry", async () => {
+    const binDir = await makeTempDir("ka-disp-reg-bin-")
+    const projectRoot = await makeTempDir("ka-disp-reg-proj-")
+    const task = makeTask(projectRoot, { prompt: "Track me" })
+
+    let env: NodeJS.ProcessEnv
+    if (process.platform === "win32") {
+      const pkgDir = join(binDir, "node_modules", "opencode-fake")
+      await mkdir(pkgDir, { recursive: true })
+      await writeFile(join(pkgDir, "cli.js"), "process.exit(0)\n", "utf8")
+      await writeFile(
+        join(binDir, "opencode.cmd"),
+        `@ECHO off\r\n"%_prog%" "%dp0%\\node_modules\\opencode-fake\\cli.js" %*\r\n`,
+        "utf8",
+      )
+      env = { PATH: binDir, PATHEXT: ".CMD;.EXE" }
+    } else {
+      const fakeBin = join(binDir, "opencode")
+      await writeFile(fakeBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 })
+      env = { PATH: binDir }
+    }
+
+    const { child, stdout, stderr } = createStreamChild(7654)
+    const logs: TaskLogEvent[] = []
+    const states: TaskRunStateEvent[] = []
+    const registry = new HeadlessProcessRegistry({
+      onLog: (event) => logs.push(event),
+      onState: (event) => states.push(event),
+    })
+    const spawnFn: SpawnLike = () => child
+
+    const result = await dispatchTaskToHarness({
+      harnessId: "opencode",
+      task,
+      projectRoot,
+      mode: "headless",
+      model: "deepseek/deepseek-chat",
+      agent: "build",
+      env,
+      platform: process.platform,
+      spawnFn,
+      registry,
+    })
+
+    expect(result.pid).toBe(7654)
+    expect(registry.hasActive(task.id)).toBe(true)
+    expect(states).toEqual([{ projectId: "proj-1", taskId: "task-1", state: "running" }])
+    expect(registry.getLogs(task.id).lastRun).toMatchObject({
+      harnessId: "opencode",
+      model: "deepseek/deepseek-chat",
+      agent: "build",
+      state: "running",
+    })
+
+    stdout.emit("data", Buffer.from("hello "))
+    stdout.emit("data", Buffer.from("world\nsecond line\n"))
+    stderr.emit("data", Buffer.from("warn\n"))
+    expect(registry.getLogs(task.id).lines.map((line) => `${line.stream}:${line.line}`)).toEqual([
+      "stdout:hello world",
+      "stdout:second line",
+      "stderr:warn",
+    ])
+    expect(logs.map((event) => event.line)).toEqual(["hello world", "second line", "warn"])
+
+    child.emit("exit", 0)
+    expect(registry.hasActive(task.id)).toBe(false)
+    expect(states.map((event) => event.state)).toEqual(["running", "succeeded"])
+    expect(registry.getLogs(task.id).lastRun).toMatchObject({
+      harnessId: "opencode",
+      model: "deepseek/deepseek-chat",
+      agent: "build",
+      state: "succeeded",
+      exitCode: 0,
+    })
+  })
+
   it("resolves Windows npm .cmd shims to node + script without invoking a shell", async () => {
     const binDir = await makeTempDir("ka-disp-win-")
     const pkgDir = join(binDir, "node_modules", "fake-cli", "bin")
@@ -429,6 +520,113 @@ describe("dispatchTaskToHarness", () => {
     expect(result.command).toBe("C:\\Program Files\\nodejs\\node.exe")
     expect(result.args[0]).toBe(resolve(scriptPath))
     expect(result.args.slice(1)).toEqual(["-p", "--", "Hello Windows"])
+  })
+})
+
+describe("HeadlessProcessRegistry", () => {
+  it("keeps a 500-line ring buffer combining stdout and stderr", () => {
+    const logs: TaskLogEvent[] = []
+    const registry = new HeadlessProcessRegistry({ onLog: (event) => logs.push(event) })
+    const { child, stdout, stderr } = createStreamChild()
+    registry.track({
+      taskId: "task-ring",
+      projectId: "proj-1",
+      child,
+      harnessId: "opencode",
+      model: "deepseek/deepseek-chat",
+      startedAt: 1000,
+    })
+
+    for (let i = 0; i < 600; i += 1) {
+      stdout.emit("data", Buffer.from(`line-${i}\n`))
+    }
+    for (let i = 0; i < 5; i += 1) {
+      stderr.emit("data", Buffer.from(`err-${i}\n`))
+    }
+
+    const snapshot = registry.getLogs("task-ring")
+    expect(MAX_LOG_LINES).toBe(500)
+    expect(snapshot.lines).toHaveLength(500)
+    expect(snapshot.lines[0]).toMatchObject({ stream: "stdout", line: "line-105" })
+    expect(snapshot.lines.at(-1)).toMatchObject({ stream: "stderr", line: "err-4" })
+    expect(logs).toHaveLength(605)
+    expect(logs[0]).toMatchObject({
+      projectId: "proj-1",
+      taskId: "task-ring",
+      stream: "stdout",
+      line: "line-0",
+    })
+    expect(typeof logs[0]!.ts).toBe("number")
+
+    // Final partial line is flushed on exit and state becomes succeeded.
+    stdout.emit("data", Buffer.from("tail-without-newline"))
+    child.emit("exit", 0)
+    expect(registry.getLogs("task-ring").lines.at(-1)).toMatchObject({
+      stream: "stdout",
+      line: "tail-without-newline",
+    })
+    expect(registry.getLogs("task-ring").lastRun).toMatchObject({
+      harnessId: "opencode",
+      model: "deepseek/deepseek-chat",
+      state: "succeeded",
+      exitCode: 0,
+      startedAt: 1000,
+    })
+  })
+
+  it("classifies succeeded, failed, and cancelled outcomes", () => {
+    const states: TaskRunStateEvent[] = []
+    const registry = new HeadlessProcessRegistry({ onState: (event) => states.push(event) })
+
+    const ok = createStreamChild(1)
+    registry.track({ taskId: "task-ok", projectId: "proj-1", child: ok.child, harnessId: "claude", model: "sonnet" })
+    ok.child.emit("exit", 0)
+    expect(registry.getLogs("task-ok").lastRun).toMatchObject({ state: "succeeded", exitCode: 0 })
+
+    const fail = createStreamChild(2)
+    registry.track({ taskId: "task-fail", projectId: "proj-1", child: fail.child, harnessId: "claude" })
+    fail.child.emit("exit", 7)
+    expect(registry.getLogs("task-fail").lastRun).toMatchObject({ state: "failed", exitCode: 7 })
+
+    const cancel = createStreamChild(3)
+    registry.track({ taskId: "task-cancel", projectId: "proj-1", child: cancel.child, harnessId: "codex" })
+    expect(registry.stop("task-cancel")).toBe(true)
+    cancel.child.emit("exit", null)
+    expect(registry.getLogs("task-cancel").lastRun).toMatchObject({ state: "cancelled", exitCode: null })
+
+    expect(states.filter((event) => event.taskId === "task-ok").map((event) => event.state)).toEqual([
+      "running",
+      "succeeded",
+    ])
+    expect(states.filter((event) => event.taskId === "task-fail").map((event) => event.state)).toEqual([
+      "running",
+      "failed",
+    ])
+    expect(states.filter((event) => event.taskId === "task-cancel").map((event) => event.state)).toEqual([
+      "running",
+      "cancelled",
+    ])
+  })
+
+  it("stops active processes with SIGTERM and escalates to SIGKILL after the grace period", async () => {
+    const registry = new HeadlessProcessRegistry({ stopGraceMs: 20 })
+    const { child, stdout, kill } = createStreamChild(99)
+    registry.track({ taskId: "task-stop", projectId: "proj-1", child, harnessId: "opencode" })
+
+    stdout.emit("data", Buffer.from("working\npartial"))
+    expect(registry.stop("task-stop")).toBe(true)
+    expect(kill).toHaveBeenCalledTimes(1)
+    expect(kill).toHaveBeenCalledWith("SIGTERM")
+    expect(registry.stop("task-missing")).toBe(false)
+
+    await new Promise((resolve) => setTimeout(resolve, 35))
+    expect(kill).toHaveBeenCalledWith("SIGKILL")
+    expect(kill).toHaveBeenCalledTimes(2)
+
+    child.emit("exit", null)
+    const snapshot = registry.getLogs("task-stop")
+    expect(snapshot.lines.map((line) => line.line)).toEqual(["working", "partial"])
+    expect(snapshot.lastRun).toMatchObject({ state: "cancelled", exitCode: null })
   })
 })
 

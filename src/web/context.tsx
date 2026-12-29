@@ -44,6 +44,11 @@ import type {
   RegisteredProject,
   Task,
   TaskClaim,
+  TaskLastRun,
+  TaskLogEvent,
+  TaskLogLine,
+  TaskLogsSnapshot,
+  TaskRunStateEvent,
   TodoItem,
   VcsSummary,
   WorktreeMode,
@@ -205,6 +210,9 @@ type AppContextValue = {
   releaseClaim(projectID: string, taskID: string): Promise<void>
   fetchHarnesses(projectID?: string): Promise<HarnessInfo[]>
   dispatchTask(task: Task, payload: DispatchTaskPayload): Promise<DispatchResult | undefined>
+  taskLogs(projectID: string, taskID: string): TaskLogsSnapshot | undefined
+  refreshTaskLogs(projectID: string, taskID: string): Promise<void>
+  stopTask(task: Task): Promise<boolean>
   openEditor(task: Task): void
   copyCommand(task: Task): Promise<void>
   copyPrompt(task: Task): Promise<void>
@@ -229,6 +237,7 @@ export function AppProvider(props: { children: JSX.Element }) {
   const [conflictProjectID, setConflictProjectID] = createSignal<string | undefined>()
   const [liveMap, setLiveMap] = createSignal<Record<string, LiveSnapshot>>({})
   const [claimsMap, setClaimsMap] = createSignal<Record<string, TaskClaim[]>>({})
+  const [taskLogsMap, setTaskLogsMap] = createSignal<Record<string, TaskLogsSnapshot>>({})
   const [prefs, setPrefs] = createSignal<Prefs>({ ...DEFAULT_PREFS })
   const [connection, setConnection] = createSignal<ConnectionState>("reconnecting")
   const [selectedTaskID, setSelectedTaskID] = createSignal<string | undefined>()
@@ -369,6 +378,102 @@ export function AppProvider(props: { children: JSX.Element }) {
     return res.harnesses
   }
 
+  const taskLogKey = (projectID: string, taskID: string) => `${projectID}:${taskID}`
+
+  const taskLogs = (projectID: string, taskID: string): TaskLogsSnapshot | undefined =>
+    taskLogsMap()[taskLogKey(projectID, taskID)]
+
+  const refreshTaskLogs = async (projectID: string, taskID: string): Promise<void> => {
+    try {
+      const res = await api.getTaskLogs(projectID, taskID)
+      const key = taskLogKey(projectID, taskID)
+      setTaskLogsMap((prev) => {
+        const current = prev[key]
+        const isNewRun = Boolean(
+          res.lastRun &&
+            current?.lastRun &&
+            (res.lastRun.startedAt > current.lastRun.startedAt ||
+              (res.lastRun.state === "running" && current.lastRun.state !== "running")),
+        )
+        let lines = res.lines
+        if (!isNewRun && current && current.lines.length > 0) {
+          const seen = new Set<string>()
+          const merged: TaskLogLine[] = []
+          for (const line of [...res.lines, ...current.lines]) {
+            const id = `${line.ts}\u0000${line.stream}\u0000${line.line}`
+            if (seen.has(id)) continue
+            seen.add(id)
+            merged.push(line)
+          }
+          lines = merged.length > 500 ? merged.slice(-500) : merged
+        }
+        return { ...prev, [key]: { lines, lastRun: res.lastRun } }
+      })
+    } catch {
+      // Keep last good logs snapshot
+    }
+  }
+
+  const appendTaskLog = (payload: TaskLogEvent) => {
+    const key = taskLogKey(payload.projectId, payload.taskId)
+    setTaskLogsMap((prev) => {
+      const current = prev[key] ?? { lines: [], lastRun: null }
+      const lines = [...current.lines, { stream: payload.stream, line: payload.line, ts: payload.ts }]
+      if (lines.length > 500) lines.splice(0, lines.length - 500)
+      return { ...prev, [key]: { ...current, lines } }
+    })
+  }
+
+  const applyTaskRunState = (payload: TaskRunStateEvent) => {
+    const key = taskLogKey(payload.projectId, payload.taskId)
+    setTaskLogsMap((prev) => {
+      const current = prev[key] ?? { lines: [], lastRun: null }
+      if (payload.state === "running") {
+        const isNewRun = current.lastRun?.state !== "running"
+        return {
+          ...prev,
+          [key]: {
+            lines: isNewRun ? [] : current.lines,
+            lastRun: {
+              harnessId: current.lastRun?.harnessId ?? "",
+              ...(current.lastRun?.model ? { model: current.lastRun.model } : {}),
+              ...(current.lastRun?.agent ? { agent: current.lastRun.agent } : {}),
+              state: "running",
+              exitCode: null,
+              startedAt: isNewRun ? Date.now() : current.lastRun?.startedAt ?? Date.now(),
+            },
+          },
+        }
+      }
+      const lastRun: TaskLastRun = {
+        harnessId: current.lastRun?.harnessId ?? "",
+        ...(current.lastRun?.model ? { model: current.lastRun.model } : {}),
+        ...(current.lastRun?.agent ? { agent: current.lastRun.agent } : {}),
+        state: payload.state,
+        exitCode: payload.exitCode ?? null,
+        startedAt: current.lastRun?.startedAt ?? Date.now(),
+        finishedAt: Date.now(),
+      }
+      return { ...prev, [key]: { ...current, lastRun } }
+    })
+    if (payload.state !== "running") {
+      void refreshTaskLogs(payload.projectId, payload.taskId)
+    }
+  }
+
+  const stopTask = async (task: Task): Promise<boolean> => {
+    try {
+      const res = await api.stopTask(task.projectID, task.id)
+      if (res.stopped) {
+        toast("default", t("toast.stopRequested"))
+      }
+      return res.stopped
+    } catch (error) {
+      toast("error", t("toast.error"), errorMessage(error))
+      return false
+    }
+  }
+
   const dispatchTask = async (
     task: Task,
     payload: DispatchTaskPayload,
@@ -389,6 +494,7 @@ export function AppProvider(props: { children: JSX.Element }) {
       )
       if (result.mode === "headless") {
         void refreshLive(task.projectID)
+        void refreshTaskLogs(task.projectID, task.id)
       }
       return result
     } catch (error) {
@@ -1007,6 +1113,8 @@ export function AppProvider(props: { children: JSX.Element }) {
         onClaimsUpdated: (payload) => {
           setClaimsMap((prev) => ({ ...prev, [payload.projectID]: payload.claims }))
         },
+        onTaskLog: appendTaskLog,
+        onTaskRunState: applyTaskRunState,
       })
     })()
 
@@ -1064,6 +1172,9 @@ export function AppProvider(props: { children: JSX.Element }) {
     releaseClaim,
     fetchHarnesses,
     dispatchTask,
+    taskLogs,
+    refreshTaskLogs,
+    stopTask,
     openEditor,
     copyCommand,
     copyPrompt,

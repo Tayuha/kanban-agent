@@ -39,6 +39,7 @@ import {
   DispatchError,
   discoverHarnessAgents,
   dispatchTaskToHarness,
+  HeadlessProcessRegistry,
   type DispatchMode,
 } from "./harness-dispatch.ts"
 import { LiveAggregator } from "./live.ts"
@@ -92,6 +93,7 @@ export type KanbanServer = {
   readonly registry: ProjectRegistry
   readonly live: LiveAggregator
   readonly claims: ClaimManager
+  readonly taskProcesses: HeadlessProcessRegistry
   close(): Promise<void>
 }
 
@@ -220,6 +222,11 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
       res.write(chunk)
     }
   }
+
+  const taskProcesses = new HeadlessProcessRegistry({
+    onLog: (event) => broadcast("task.log", event),
+    onState: (event) => broadcast("task.run_state", event),
+  })
 
   const watcher = new BoardWatcher((change) => {
     broadcast("board.changed", {
@@ -915,6 +922,7 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
           profiles: prefs.executionProfiles,
           locale,
           dryRun: Boolean(body.dryRun),
+          registry: taskProcesses,
           onLiveStatus: (status, meta) => {
             live.ingest(
               {
@@ -945,6 +953,48 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
         const owner = typeof body.owner === "string" && body.owner.trim() ? body.owner.trim() : undefined
         const released = claims.release(taskId, owner)
         sendJson(res, 200, { released })
+        return
+      }
+
+      const taskLogsMatch = /^\/tasks\/([^/]+)\/logs$/.exec(sub)
+      if (method === "GET" && taskLogsMatch) {
+        const taskId = decodeURIComponent(taskLogsMatch[1]!)
+        const loaded = await loadProjectBoard(project)
+        if (loaded.error) {
+          sendJson(res, 422, { error: loaded.error, code: loaded.code })
+          return
+        }
+        const task = loaded.board.tasks.find((item) => item.id === taskId)
+        if (!task) {
+          sendJson(res, 404, { error: "Task not found." })
+          return
+        }
+        const snapshot = taskProcesses.getLogs(taskId)
+        sendJson(res, 200, {
+          projectId: project.id,
+          taskId,
+          lines: snapshot.lines,
+          lastRun: snapshot.lastRun,
+          active: taskProcesses.hasActive(taskId),
+        })
+        return
+      }
+
+      const taskStopMatch = /^\/tasks\/([^/]+)\/stop$/.exec(sub)
+      if (method === "POST" && taskStopMatch) {
+        const taskId = decodeURIComponent(taskStopMatch[1]!)
+        const loaded = await loadProjectBoard(project)
+        if (loaded.error) {
+          sendJson(res, 422, { error: loaded.error, code: loaded.code })
+          return
+        }
+        const task = loaded.board.tasks.find((item) => item.id === taskId)
+        if (!task) {
+          sendJson(res, 404, { error: "Task not found." })
+          return
+        }
+        const stopped = taskProcesses.stop(taskId)
+        sendJson(res, 200, { ok: true, taskId, stopped })
         return
       }
     }
@@ -1105,6 +1155,7 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
     registry,
     live,
     claims,
+    taskProcesses,
     async close() {
       clearInterval(heartbeat)
       for (const client of sseClients) client.end()
@@ -1112,6 +1163,7 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
       watcher.close()
       live.dispose()
       claims.dispose()
+      taskProcesses.dispose()
       await Promise.allSettled([...projectWriteChains.values()])
       if (options.writeRuntimeFile !== false) {
         await removeServerInfo(registry.configDir)

@@ -36,7 +36,10 @@ export function DetailView(props: DetailViewProps) {
   const [changesLoading, setChangesLoading] = createSignal(false)
   const [changesError, setChangesError] = createSignal(false)
   const [newTodo, setNewTodo] = createSignal("")
+  const [autoScroll, setAutoScroll] = createSignal(true)
+  const [stopping, setStopping] = createSignal(false)
   let request = 0
+  let logViewerEl: HTMLDivElement | undefined
 
   const isSimple = () => Boolean(props.task && app.kanbanMode(props.task.projectID) === "simple")
 
@@ -89,6 +92,72 @@ export function DetailView(props: DetailViewProps) {
   const links = () => (props.task ? taskLinks(props.task) : [])
   const pt = () => app.locale() === "pt-BR"
   const ui = (en: string, ptBR: string) => (pt() ? ptBR : en)
+
+  const taskLogsSnapshot = () => {
+    const task = props.task
+    return task ? app.taskLogs(task.projectID, task.id) : undefined
+  }
+  const logLines = () => taskLogsSnapshot()?.lines ?? []
+  const lastRun = () => taskLogsSnapshot()?.lastRun ?? null
+  const canRetryLogs = () => {
+    const run = lastRun()
+    if (!run) return false
+    return run.state === "cancelled" || (run.state === "failed" && run.exitCode !== 0)
+  }
+  const formatLogTime = (ts: number) => {
+    const date = new Date(ts)
+    const pad = (value: number) => String(value).padStart(2, "0")
+    return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+  }
+  const copyLogs = () => {
+    const lines = logLines()
+    if (lines.length === 0) return
+    const text = lines
+      .map((line) => (line.stream === "stderr" ? `[stderr] ${line.line}` : line.line))
+      .join("\n")
+    void app.copy(text, "toast.logCopied")
+  }
+  const stopExecution = async (task: Task) => {
+    if (stopping()) return
+    setStopping(true)
+    try {
+      await app.stopTask(task)
+    } finally {
+      setStopping(false)
+    }
+  }
+  const retryExecution = (task: Task) => {
+    const run = lastRun()
+    if (!run) return
+    if (!(run.state === "cancelled" || (run.state === "failed" && run.exitCode !== 0))) return
+    const harnessId = run.harnessId || task.harness
+    if (!harnessId) return
+    void app.dispatchTask(task, {
+      harnessId,
+      mode: "headless",
+      ...(run.model ? { model: run.model } : {}),
+      ...(run.agent ? { agent: run.agent } : {}),
+    })
+  }
+
+  createEffect(
+    on(
+      () => [props.task?.projectID, props.task?.id] as const,
+      ([projectID, taskID]) => {
+        if (!projectID || !taskID) return
+        void app.refreshTaskLogs(projectID, taskID)
+      },
+    ),
+  )
+
+  createEffect(() => {
+    const count = logLines().length
+    const enabled = autoScroll()
+    if (!enabled || count === 0) return
+    queueMicrotask(() => {
+      if (logViewerEl && enabled) logViewerEl.scrollTop = logViewerEl.scrollHeight
+    })
+  })
   const columnName = (categoryID: string | undefined) => {
     if (!categoryID) return "—"
     const cols = categories(board(), props.task?.projectID)
@@ -668,6 +737,99 @@ export function DetailView(props: DetailViewProps) {
                 <pre class="kb-code-block">{task().prompt}</pre>
               </div>
             </Show>
+
+            <div class="kb-section kb-logs-section" data-detail="logs">
+              <div class="kb-section-head">
+                <span class="kb-section-title">{app.t("detail.logs")}</span>
+                <Show when={lastRun()}>
+                  {(run) => (
+                    <span class="kb-badge kb-run-state" data-state={run().state}>
+                      {app.t(`detail.logs.state.${run().state}`)}
+                    </span>
+                  )}
+                </Show>
+                <Show when={lastRun()?.exitCode !== undefined && lastRun()?.exitCode !== null}>
+                  <span class="kb-section-detail kb-mono">
+                    {app.t("detail.logs.exit", { code: lastRun()!.exitCode! })}
+                  </span>
+                </Show>
+                <span class="kb-foot-grow" />
+                <label class="kb-log-toggle">
+                  <input
+                    type="checkbox"
+                    checked={autoScroll()}
+                    onChange={(event) => setAutoScroll(event.currentTarget.checked)}
+                  />
+                  <span>{app.t("detail.logs.autoScroll")}</span>
+                </label>
+                <Button
+                  variant="ghost"
+                  size="small"
+                  icon="copy"
+                  data-action="copy-log"
+                  disabled={logLines().length === 0}
+                  onClick={copyLogs}
+                >
+                  {app.t("detail.logs.copy")}
+                </Button>
+                <Show when={lastRun()?.state === "running"}>
+                  <Button
+                    variant="danger"
+                    size="small"
+                    data-action="stop-execution"
+                    busy={stopping()}
+                    onClick={() => void stopExecution(task())}
+                  >
+                    {app.t("action.stopExecution")}
+                  </Button>
+                </Show>
+                <Show when={canRetryLogs()}>
+                  <Button
+                    variant="neutral"
+                    size="small"
+                    icon="refresh"
+                    data-action="retry-execution"
+                    onClick={() => retryExecution(task())}
+                  >
+                    {app.t("action.retry")}
+                  </Button>
+                </Show>
+              </div>
+              <Show when={lastRun()}>
+                {(run) => (
+                  <div class="kb-log-meta kb-mono">
+                    <span>{run().harnessId || "—"}</span>
+                    <Show when={run().model}>
+                      <span>· {run().model}</span>
+                    </Show>
+                    <Show when={run().agent}>
+                      <span>· {run().agent}</span>
+                    </Show>
+                  </div>
+                )}
+              </Show>
+              <div
+                class="kb-log-viewer"
+                ref={logViewerEl}
+                role="log"
+                aria-live="polite"
+                data-state={lastRun()?.state ?? "idle"}
+              >
+                <Show
+                  when={logLines().length > 0}
+                  fallback={<div class="kb-log-empty">{app.t("detail.logs.empty")}</div>}
+                >
+                  <For each={logLines()}>
+                    {(line) => (
+                      <div class="kb-log-line" data-stream={line.stream}>
+                        <span class="kb-log-time">{formatLogTime(line.ts)}</span>
+                        <span class="kb-log-text">{line.line}</span>
+                      </div>
+                    )}
+                  </For>
+                </Show>
+              </div>
+            </div>
 
             <Show when={task().notes}>
               <div class="kb-section">

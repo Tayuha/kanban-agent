@@ -7,6 +7,10 @@ import type {
   Prefs,
   RegisteredProject,
   TaskClaim,
+  TaskLastRun,
+  TaskLogEvent,
+  TaskLogLine,
+  TaskRunStateEvent,
   VcsSummary,
   WorktreeMode,
 } from "../shared/types.ts"
@@ -75,6 +79,20 @@ export type DispatchResult = {
   agent?: string
   profileId?: string
   warning?: string
+}
+
+export type TaskLogsResponse = {
+  projectId: string
+  taskId: string
+  lines: TaskLogLine[]
+  lastRun: TaskLastRun | null
+  active?: boolean
+}
+
+export type StopTaskResult = {
+  ok: boolean
+  taskId: string
+  stopped: boolean
 }
 
 export class ApiError extends Error {
@@ -245,6 +263,17 @@ export const api = {
         body: JSON.stringify(payload),
       },
     ),
+
+  getTaskLogs: (projectID: string, taskId: string) =>
+    requestJson<TaskLogsResponse>(
+      `/api/projects/${encodeURIComponent(projectID)}/tasks/${encodeURIComponent(taskId)}/logs`,
+    ),
+
+  stopTask: (projectID: string, taskId: string) =>
+    requestJson<StopTaskResult>(
+      `/api/projects/${encodeURIComponent(projectID)}/tasks/${encodeURIComponent(taskId)}/stop`,
+      { method: "POST" },
+    ),
 }
 
 export type ConnectionState = "connected" | "reconnecting" | "offline"
@@ -264,6 +293,8 @@ export type SseHandlers = {
   onProjectsChanged(payload: { projects: RegisteredProject[] }): void
   onPrefsChanged(prefs: Prefs): void
   onClaimsUpdated?: (payload: { projectID: string; claims: TaskClaim[] }) => void
+  onTaskLog?: (payload: TaskLogEvent) => void
+  onTaskRunState?: (payload: TaskRunStateEvent) => void
 }
 
 export function subscribeEvents(handlers: SseHandlers): () => void {
@@ -319,6 +350,20 @@ export function subscribeEvents(handlers: SseHandlers): () => void {
     source.addEventListener("claims.updated", (event) => {
       try {
         handlers.onClaimsUpdated?.(JSON.parse((event as MessageEvent<string>).data))
+      } catch {
+        // Ignore malformed payloads
+      }
+    })
+    source.addEventListener("task.log", (event) => {
+      try {
+        handlers.onTaskLog?.(JSON.parse((event as MessageEvent<string>).data))
+      } catch {
+        // Ignore malformed payloads
+      }
+    })
+    source.addEventListener("task.run_state", (event) => {
+      try {
+        handlers.onTaskRunState?.(JSON.parse((event as MessageEvent<string>).data))
       } catch {
         // Ignore malformed payloads
       }

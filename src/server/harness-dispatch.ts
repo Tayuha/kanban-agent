@@ -5,7 +5,20 @@ import { dirname, isAbsolute, join, resolve } from "node:path"
 import { taskDirectory } from "../shared/board.ts"
 import { renderTaskBriefMarkdown } from "../shared/brief.ts"
 import { isHarnessId, VALID_HARNESS_IDS, type HarnessId } from "../shared/mcp-config.ts"
-import type { Board, ExecutionProfile, KanbanMode, Locale, Task } from "../shared/types.ts"
+import type {
+  Board,
+  ExecutionProfile,
+  KanbanMode,
+  Locale,
+  Task,
+  TaskLastRun,
+  TaskLogEvent,
+  TaskLogLine,
+  TaskLogsSnapshot,
+  TaskLogStream,
+  TaskRunState,
+  TaskRunStateEvent,
+} from "../shared/types.ts"
 import {
   detectHarnesses,
   findBinaryInPath,
@@ -96,6 +109,7 @@ export type DispatchTaskOptions = {
   cliPath?: string
   nodeExecPath?: string
   spawnFn?: SpawnLike
+  registry?: HeadlessProcessRegistry
   onLiveStatus?: (status: "running" | "idle", meta?: { harness: string; model?: string; code?: number | null }) => void
 }
 
@@ -834,16 +848,264 @@ function wrapTerminalCommand(
 }
 
 const defaultSpawnFn: SpawnLike = (file, args, options) => {
-  const child = execFile(file, [...args], {
+  return execFile(file, [...args], {
     cwd: options.cwd,
     shell: false,
     windowsHide: options.windowsHide,
     env: options.env,
   })
-  // Drain stdio so long-running headless agents never stall on a full pipe.
-  child.stdout?.resume()
-  child.stderr?.resume()
-  return child
+}
+
+/** Maximum number of stdout/stderr lines kept per task in memory. */
+export const MAX_LOG_LINES = 500
+
+/** Grace period before escalating a cancelled headless process to SIGKILL. */
+export const DEFAULT_STOP_GRACE_MS = 1_500
+
+export type HeadlessProcessRegistryOptions = {
+  stopGraceMs?: number
+  onLog?: (event: TaskLogEvent) => void
+  onState?: (event: TaskRunStateEvent) => void
+}
+
+export type TrackHeadlessProcessInput = {
+  taskId: string
+  projectId: string
+  child: ChildProcess
+  harnessId: string
+  model?: string
+  agent?: string
+  startedAt?: number
+}
+
+type ActiveHeadlessProcess = {
+  taskId: string
+  projectId: string
+  child: ChildProcess
+  pid?: number
+  harnessId: string
+  model?: string
+  agent?: string
+  startedAt: number
+  exitCode: number | null
+  cancelled: boolean
+  finished: boolean
+  stopTimer?: ReturnType<typeof setTimeout>
+  buffers: Record<TaskLogStream, { text: string }>
+}
+
+/**
+ * In-memory registry of headless harness processes keyed by `taskId`.
+ * Keeps a 500-line ring buffer per task, emits live log/run-state callbacks,
+ * and supports safe cancellation with SIGTERM -> SIGKILL escalation.
+ */
+export class HeadlessProcessRegistry {
+  private readonly active = new Map<string, ActiveHeadlessProcess>()
+  private readonly logs = new Map<string, TaskLogLine[]>()
+  private readonly lastRuns = new Map<string, TaskLastRun>()
+  private readonly stopGraceMs: number
+  private readonly onLog?: (event: TaskLogEvent) => void
+  private readonly onState?: (event: TaskRunStateEvent) => void
+
+  constructor(options: HeadlessProcessRegistryOptions = {}) {
+    const grace = options.stopGraceMs
+    this.stopGraceMs =
+      typeof grace === "number" && Number.isFinite(grace) && grace >= 0 ? grace : DEFAULT_STOP_GRACE_MS
+    this.onLog = options.onLog
+    this.onState = options.onState
+  }
+
+  track(input: TrackHeadlessProcessInput): void {
+    const startedAt = input.startedAt ?? Date.now()
+    const record: ActiveHeadlessProcess = {
+      taskId: input.taskId,
+      projectId: input.projectId,
+      child: input.child,
+      ...(typeof input.child.pid === "number" ? { pid: input.child.pid } : {}),
+      harnessId: input.harnessId,
+      ...(input.model ? { model: input.model } : {}),
+      ...(input.agent ? { agent: input.agent } : {}),
+      startedAt,
+      exitCode: null,
+      cancelled: false,
+      finished: false,
+      buffers: { stdout: { text: "" }, stderr: { text: "" } },
+    }
+
+    this.active.set(record.taskId, record)
+    this.logs.set(record.taskId, [])
+    this.lastRuns.set(record.taskId, {
+      harnessId: record.harnessId,
+      ...(record.model ? { model: record.model } : {}),
+      ...(record.agent ? { agent: record.agent } : {}),
+      state: "running",
+      exitCode: null,
+      startedAt,
+    })
+    this.emitState({ projectId: record.projectId, taskId: record.taskId, state: "running" })
+
+    this.attachStream(record, "stdout", record.child.stdout)
+    this.attachStream(record, "stderr", record.child.stderr)
+    record.child.once("exit", (code) => {
+      this.finish(record, typeof code === "number" ? code : null)
+    })
+    record.child.once("error", () => {
+      this.finish(record, null)
+    })
+    record.child.once("close", (code) => {
+      if (!record.finished) this.finish(record, typeof code === "number" ? code : null)
+    })
+  }
+
+  /** Requests safe termination (SIGTERM, then SIGKILL after the grace period). */
+  stop(taskId: string): boolean {
+    const record = this.active.get(taskId)
+    if (!record || record.finished) return false
+    record.cancelled = true
+    try {
+      record.child.kill("SIGTERM")
+    } catch {
+      // The fallback timer below still attempts SIGKILL.
+    }
+
+    if (record.stopTimer) {
+      clearTimeout(record.stopTimer)
+      record.stopTimer = undefined
+    }
+    if (this.stopGraceMs <= 0) {
+      this.killForcefully(record)
+    } else {
+      record.stopTimer = setTimeout(() => {
+        record.stopTimer = undefined
+        this.killForcefully(record)
+      }, this.stopGraceMs)
+      record.stopTimer.unref?.()
+    }
+    return true
+  }
+
+  getLogs(taskId: string): TaskLogsSnapshot {
+    const lines = this.logs.get(taskId) ?? []
+    const lastRun = this.lastRuns.get(taskId)
+    return {
+      lines: lines.map((line) => ({ ...line })),
+      lastRun: lastRun ? { ...lastRun } : null,
+    }
+  }
+
+  hasActive(taskId: string): boolean {
+    const record = this.active.get(taskId)
+    return Boolean(record && !record.finished)
+  }
+
+  dispose(): void {
+    for (const record of this.active.values()) {
+      if (record.stopTimer) {
+        clearTimeout(record.stopTimer)
+        record.stopTimer = undefined
+      }
+    }
+  }
+
+  private killForcefully(record: ActiveHeadlessProcess): void {
+    if (record.finished) return
+    try {
+      record.child.kill("SIGKILL")
+    } catch {
+      // Process may already have exited.
+    }
+  }
+
+  private attachStream(
+    record: ActiveHeadlessProcess,
+    stream: TaskLogStream,
+    readable: NodeJS.ReadableStream | null | undefined,
+  ): void {
+    if (!readable || typeof readable.on !== "function") return
+    readable.on("data", (chunk: Buffer | string) => {
+      if (record.finished) return
+      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8")
+      const buffer = record.buffers[stream]
+      buffer.text += text
+      const parts = buffer.text.split(/\r\n|\n|\r/)
+      buffer.text = parts.pop() ?? ""
+      for (const line of parts) this.pushLine(record, stream, line)
+    })
+  }
+
+  private pushLine(record: ActiveHeadlessProcess, stream: TaskLogStream, line: string): void {
+    if (this.active.get(record.taskId) !== record) return
+    const entry: TaskLogLine = { stream, line, ts: Date.now() }
+    const buffer = this.logs.get(record.taskId) ?? []
+    buffer.push(entry)
+    if (buffer.length > MAX_LOG_LINES) buffer.splice(0, buffer.length - MAX_LOG_LINES)
+    this.logs.set(record.taskId, buffer)
+    this.emitLog({
+      projectId: record.projectId,
+      taskId: record.taskId,
+      stream,
+      line,
+      ts: entry.ts,
+    })
+  }
+
+  private finish(record: ActiveHeadlessProcess, code: number | null): void {
+    if (record.finished) return
+    record.finished = true
+    if (record.stopTimer) {
+      clearTimeout(record.stopTimer)
+      record.stopTimer = undefined
+    }
+
+    for (const stream of ["stdout", "stderr"] as const) {
+      const buffer = record.buffers[stream]
+      if (buffer.text.length > 0) {
+        const line = buffer.text
+        buffer.text = ""
+        this.pushLine(record, stream, line)
+      }
+    }
+
+    const isCurrent = this.active.get(record.taskId) === record
+    if (isCurrent) this.active.delete(record.taskId)
+    const exitCode = typeof code === "number" ? code : null
+    record.exitCode = exitCode
+    const state: TaskRunState = record.cancelled ? "cancelled" : exitCode === 0 ? "succeeded" : "failed"
+
+    if (isCurrent) {
+      this.lastRuns.set(record.taskId, {
+        harnessId: record.harnessId,
+        ...(record.model ? { model: record.model } : {}),
+        ...(record.agent ? { agent: record.agent } : {}),
+        state,
+        exitCode,
+        startedAt: record.startedAt,
+        finishedAt: Date.now(),
+      })
+      this.emitState({
+        projectId: record.projectId,
+        taskId: record.taskId,
+        state,
+        ...(typeof exitCode === "number" ? { exitCode } : {}),
+      })
+    }
+  }
+
+  private emitLog(event: TaskLogEvent): void {
+    try {
+      this.onLog?.(event)
+    } catch {
+      // Listener failures must never break process tracking.
+    }
+  }
+
+  private emitState(event: TaskRunStateEvent): void {
+    try {
+      this.onState?.(event)
+    } catch {
+      // Listener failures must never break process tracking.
+    }
+  }
 }
 
 /**
@@ -1016,6 +1278,21 @@ export async function dispatchTaskToHarness(
   }
 
   if (mode === "headless") {
+    if (options.registry) {
+      options.registry.track({
+        taskId: options.task.id,
+        projectId: options.task.projectID,
+        child,
+        harnessId,
+        ...(model ? { model } : {}),
+        ...(agent ? { agent } : {}),
+        startedAt: Date.now(),
+      })
+    } else {
+      // Drain stdio so long-running headless agents never stall on a full pipe.
+      child.stdout?.resume()
+      child.stderr?.resume()
+    }
     options.onLiveStatus?.("running", meta)
     let settled = false
     const finish = (code: number | null) => {
