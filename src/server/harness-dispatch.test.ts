@@ -316,7 +316,7 @@ describe("dispatchTaskToHarness", () => {
     })
     expect(opencode.dryRun).toBe(true)
     expect(opencode.mode).toBe("headless")
-    expect(opencode.args).toEqual([
+    expect(opencode.args.slice(0, 7)).toEqual([
       "run",
       "--thinking",
       "--model",
@@ -324,8 +324,9 @@ describe("dispatchTaskToHarness", () => {
       "--agent",
       "build",
       "--",
-      "Build feature X",
     ])
+    expect(opencode.args[7]).toContain("Build feature X")
+    expect(opencode.args[7]).toContain("[Kanban Agent MCP Lifecycle:")
 
     const claude = await dispatchTaskToHarness({
       harnessId: "claude",
@@ -337,7 +338,8 @@ describe("dispatchTaskToHarness", () => {
       dryRun: true,
       env: { PATH: "" },
     })
-    expect(claude.args).toEqual(["-p", "--model", "opus", "--agent", "debugger", "--", "Build feature X"])
+    expect(claude.args.slice(0, 6)).toEqual(["-p", "--model", "opus", "--agent", "debugger", "--"])
+    expect(claude.args[6]).toContain("Build feature X")
 
     const codex = await dispatchTaskToHarness({
       harnessId: "codex",
@@ -348,7 +350,8 @@ describe("dispatchTaskToHarness", () => {
       dryRun: true,
       env: { PATH: "" },
     })
-    expect(codex.args).toEqual(["exec", "--model", "o3", "--", "Build feature X"])
+    expect(codex.args.slice(0, 4)).toEqual(["exec", "--model", "o3", "--"])
+    expect(codex.args[4]).toContain("Build feature X")
 
     const gemini = await dispatchTaskToHarness({
       harnessId: "gemini",
@@ -359,7 +362,9 @@ describe("dispatchTaskToHarness", () => {
       dryRun: true,
       env: { PATH: "" },
     })
-    expect(gemini.args).toEqual(["-p", "Build feature X", "--model", "gemini-2.5-pro"])
+    expect(gemini.args[0]).toBe("-p")
+    expect(gemini.args[1]).toContain("Build feature X")
+    expect(gemini.args.slice(2)).toEqual(["--model", "gemini-2.5-pro"])
 
     const cursor = await dispatchTaskToHarness({
       harnessId: "cursor",
@@ -528,7 +533,8 @@ describe("dispatchTaskToHarness", () => {
 
     expect(result.command).toBe("C:\\Program Files\\nodejs\\node.exe")
     expect(result.args[0]).toBe(resolve(scriptPath))
-    expect(result.args.slice(1)).toEqual(["-p", "--", "Hello Windows"])
+    expect(result.args.slice(1, 3)).toEqual(["-p", "--"])
+    expect(result.args[3]).toContain("Hello Windows")
   })
 })
 
@@ -755,6 +761,8 @@ describe("HTTP dispatch routes", () => {
     expect(okBody.harnessId).toBe("claude")
     expect(okBody.mode).toBe("headless")
     expect(okBody.dryRun).toBe(true)
-    expect(okBody.args).toEqual(["-p", "--model", "sonnet", "--", "Say hi"])
+    expect(okBody.args.slice(0, 4)).toEqual(["-p", "--model", "sonnet", "--"])
+    expect(okBody.args[4]).toContain("Say hi")
+    expect(okBody.args[4]).toContain("[Kanban Agent MCP Lifecycle:")
   })
 })
