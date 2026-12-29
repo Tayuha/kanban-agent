@@ -5,6 +5,7 @@ import {
   adoptProject,
   addTag,
   addTaskTemplate,
+  appendTaskActivity,
   appendTaskRun,
   applyBoardPreset,
   archiveTask,
@@ -31,6 +32,8 @@ import {
   hasManagedWorktree,
   isBoardLike,
   MAX_BOARD_AUTOMATIONS,
+  MAX_TASK_ACTIVITY,
+  MAX_TASK_LINKS,
   MAX_TASK_RUNS,
   MAX_TASK_TEMPLATES,
   mergeChecklistItems,
@@ -47,6 +50,8 @@ import {
   normalizeKanbanMode,
   normalizeRevision,
   normalizeTagRole,
+  normalizeTaskActivity,
+  normalizeTaskLinks,
   normalizeWipLimit,
   presetCategories,
   presetTags,
@@ -61,6 +66,7 @@ import {
   tagRole,
   tagsOf,
   taskDirectory,
+  taskLinks,
   tasksFor,
   toggleAutomation,
   updateCategory,
@@ -1709,5 +1715,181 @@ describe("v1.5 task templates", () => {
     expect(capped.taskTemplates![0]!.id).toBe("tpl_0")
     expect(capped.taskTemplates![49]!.id).toBe("tpl_49")
     expect(addTaskTemplate(capped, { id: "tpl_overflow", name: "Overflow" })).toBe(capped)
+  })
+})
+
+describe("v1.9 multi-links per card", () => {
+  it("normalizes, validates schemes, deduplicates, and caps links at 20", () => {
+    expect(MAX_TASK_LINKS).toBe(20)
+    expect(normalizeTaskLinks(undefined)).toBeUndefined()
+    expect(normalizeTaskLinks([])).toBeUndefined()
+
+    const links = normalizeTaskLinks([
+      { label: "  PR  ", url: "https://github.com/org/repo/pull/42" },
+      { label: "Duplicate PR", url: "https://github.com/org/repo/pull/42" },
+      { label: "XSS", url: "javascript:alert(1)" },
+      { label: "Data", url: "data:text/html,<h1>hi</h1>" },
+      { label: "File", url: "file:///etc/passwd" },
+      { label: "   ", url: "http://example.com/docs" },
+    ])
+    expect(links).toEqual([
+      { label: "PR", url: "https://github.com/org/repo/pull/42" },
+      { label: "example.com", url: "http://example.com/docs" },
+    ])
+
+    const tooMany = Array.from({ length: 25 }, (_, i) => ({
+      label: `Link ${i}`,
+      url: `https://example.com/${i}`,
+    }))
+    const capped = normalizeTaskLinks(tooMany)!
+    expect(capped).toHaveLength(20)
+    expect(capped[0]!.url).toBe("https://example.com/0")
+    expect(capped[19]!.url).toBe("https://example.com/19")
+  })
+
+  it("persists links on createTask, updateTask, and normalizeBoard while keeping externalUrl compatible", () => {
+    let board = createTask(
+      defaultBoard(),
+      input({
+        id: "t_links",
+        externalUrl: "https://github.com/org/repo/issues/1",
+        links: [
+          { label: "Design", url: "https://figma.com/file/abc" },
+          { label: "Bad", url: "javascript:void(0)" },
+        ],
+      }),
+    )
+    const created = board.tasks[0]!
+    expect(created.externalUrl).toBe("https://github.com/org/repo/issues/1")
+    expect(created.links).toEqual([{ label: "Design", url: "https://figma.com/file/abc" }])
+    expect(taskLinks(created)).toEqual([
+      { label: "github.com", url: "https://github.com/org/repo/issues/1" },
+      { label: "Design", url: "https://figma.com/file/abc" },
+    ])
+
+    // Deduplicates legacy externalUrl when also present in links
+    board = updateTask(board, "t_links", {
+      links: [
+        { label: "Issue #1", url: "https://github.com/org/repo/issues/1" },
+        { label: "Spec", url: "https://docs.example.com/spec" },
+      ],
+    })
+    expect(taskLinks(board.tasks[0]!)).toEqual([
+      { label: "github.com", url: "https://github.com/org/repo/issues/1" },
+      { label: "Spec", url: "https://docs.example.com/spec" },
+    ])
+
+    // Clearing links omits the property from the task object (v1-clean)
+    board = updateTask(board, "t_links", { links: [] })
+    expect("links" in board.tasks[0]!).toBe(false)
+    expect(taskLinks(board.tasks[0]!)).toEqual([
+      { label: "github.com", url: "https://github.com/org/repo/issues/1" },
+    ])
+
+    // normalizeBoard strips invalid links and preserves valid ones
+    const normalized = normalizeBoard({
+      ...board,
+      tasks: [
+        {
+          ...board.tasks[0]!,
+          links: [
+            { label: "Good", url: "https://example.org/a" },
+            { label: "Evil", url: "javascript:alert(1)" },
+          ],
+        },
+      ],
+    })
+    expect(normalized.tasks[0]!.links).toEqual([{ label: "Good", url: "https://example.org/a" }])
+  })
+})
+
+describe("v1.9 card activity timeline", () => {
+  it("records created, moved, approval, archived, and restored events automatically", () => {
+    let board = createTask(defaultBoard(), input({ id: "t_act", categoryID: "todo", now: 1000 }))
+    expect(board.tasks[0]!.activity).toHaveLength(1)
+    expect(board.tasks[0]!.activity![0]).toMatchObject({ type: "created", at: 1000, to: "todo" })
+
+    // Reordering inside the same column does not emit a noisy moved event
+    board = moveTask(board, "t_act", "todo", 0, 1100)
+    expect(board.tasks[0]!.activity).toHaveLength(1)
+
+    // Moving to a different column records moved
+    board = moveTask(board, "t_act", "in-progress", 0, 2000)
+    expect(board.tasks[0]!.activity).toHaveLength(2)
+    expect(board.tasks[0]!.activity![1]).toMatchObject({
+      type: "moved",
+      at: 2000,
+      from: "todo",
+      to: "in-progress",
+    })
+
+    // Updating approvalStatus records approval change only when it actually changes
+    board = updateTask(board, "t_act", { approvalStatus: "waiting_client" }, 3000)
+    board = updateTask(board, "t_act", { approvalStatus: "waiting_client" }, 3100)
+    board = updateTask(board, "t_act", { approvalStatus: "approved" }, 4000)
+    expect(board.tasks[0]!.activity).toHaveLength(4)
+    expect(board.tasks[0]!.activity![2]).toMatchObject({
+      type: "approval",
+      at: 3000,
+      to: "waiting_client",
+    })
+    expect(board.tasks[0]!.activity![3]).toMatchObject({
+      type: "approval",
+      at: 4000,
+      from: "waiting_client",
+      to: "approved",
+    })
+
+    // Archiving twice records only one archived event; restoring twice records only one restored event
+    board = archiveTask(board, "t_act", 5000)
+    board = archiveTask(board, "t_act", 5100)
+    board = restoreTask(board, "t_act", 6000)
+    board = restoreTask(board, "t_act", 6100)
+    expect(board.tasks[0]!.activity?.map((e) => e.type)).toEqual([
+      "created",
+      "moved",
+      "approval",
+      "approval",
+      "archived",
+      "restored",
+    ])
+  })
+
+  it("normalizes activity events, drops invalid entries, and caps at newest 30", () => {
+    expect(MAX_TASK_ACTIVITY).toBe(30)
+    expect(normalizeTaskActivity(undefined)).toBeUndefined()
+    expect(normalizeTaskActivity([])).toBeUndefined()
+
+    let board = createTask(defaultBoard(), input({ id: "t_cap", now: 1 }))
+    for (let i = 0; i < 35; i++) {
+      board = appendTaskActivity(board, "t_cap", { type: "moved", from: `c${i}`, to: `c${i + 1}` }, 100 + i)
+    }
+    expect(board.tasks[0]!.activity).toHaveLength(30)
+    expect(board.tasks[0]!.activity![0]!.at).toBe(105)
+    expect(board.tasks[0]!.activity![29]!.at).toBe(134)
+
+    const normalized = normalizeBoard({
+      ...board,
+      tasks: [
+        {
+          ...board.tasks[0]!,
+          activity: [
+            { id: "", type: "created", at: 1 },
+            { id: "bad_type", type: "exploded", at: 2 },
+            { id: "bad_at", type: "moved", at: -5 },
+            ...Array.from({ length: 32 }, (_, i) => ({
+              id: `ev_${i}`,
+              type: "moved" as const,
+              at: i,
+              from: "todo",
+              to: "done",
+            })),
+          ] as never,
+        },
+      ],
+    })
+    expect(normalized.tasks[0]!.activity).toHaveLength(30)
+    expect(normalized.tasks[0]!.activity![0]!.id).toBe("ev_2")
+    expect(normalized.tasks[0]!.activity![29]!.id).toBe("ev_31")
   })
 })

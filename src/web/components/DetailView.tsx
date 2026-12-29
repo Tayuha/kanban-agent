@@ -1,19 +1,21 @@
 import { For, Show, createEffect, createSignal, on } from "solid-js"
 import {
   blockingTasks,
+  categories,
   dependentTasks,
   dueDateState,
   hasManagedWorktree,
   mergeChecklistItems,
   stageChecklistTemplate,
   taskDirectory,
+  taskLinks,
   taskTags,
 } from "../../shared/board.ts"
 import { baseName, daysInStage, formatCost, formatDuration, shortID, timeAgo } from "../../shared/format.ts"
 import { safeExternalUrl } from "../../shared/handoff.ts"
 import { statusLabelKey } from "../../shared/select.ts"
 import { normalizeTodos } from "../../shared/todo.ts"
-import type { Task, TodoItem, TodoSummary, VcsSummary } from "../../shared/types.ts"
+import type { Task, TaskActivityEvent, TodoItem, TodoSummary, VcsSummary } from "../../shared/types.ts"
 import { api } from "../api-client.ts"
 import { useApp } from "../context.tsx"
 import { Button, IconButton, Loader } from "../ui/primitives.tsx"
@@ -84,6 +86,105 @@ export function DetailView(props: DetailViewProps) {
   const stageAge = () => (props.task ? daysInStage(props.task) : 0)
   const status = () => live()?.status ?? "none"
   const externalUrl = () => safeExternalUrl(props.task?.externalUrl)
+  const links = () => (props.task ? taskLinks(props.task) : [])
+  const pt = () => app.locale() === "pt-BR"
+  const ui = (en: string, ptBR: string) => (pt() ? ptBR : en)
+  const columnName = (categoryID: string | undefined) => {
+    if (!categoryID) return "—"
+    const cols = categories(board(), props.task?.projectID)
+    return cols.find((col) => col.id === categoryID)?.name ?? categoryID
+  }
+  const approvalLabel = (statusValue: string | undefined) => {
+    if (!statusValue) return app.t("approval.none")
+    return app.t(`approval.${statusValue}`)
+  }
+  const activityBadgeLabel = (event: TaskActivityEvent) => {
+    if (event.type === "created") return ui("Created", "Criado")
+    if (event.type === "moved") return ui("Moved", "Movido")
+    if (event.type === "approval") return ui("Approval", "Aprovação")
+    if (event.type === "archived") return ui("Archived", "Arquivado")
+    return ui("Restored", "Restaurado")
+  }
+  const activityText = (event: TaskActivityEvent) => {
+    if (event.type === "created") {
+      return event.to ? `${ui("Added to", "Adicionado em")} ${columnName(event.to)}` : ui("Task created", "Cartão criado")
+    }
+    if (event.type === "moved") {
+      return `${columnName(event.from)} → ${columnName(event.to)}`
+    }
+    if (event.type === "approval") {
+      return `${approvalLabel(event.from)} → ${approvalLabel(event.to)}`
+    }
+    if (event.type === "archived") {
+      return ui("Moved to archive", "Enviado para o arquivo")
+    }
+    return ui("Restored from archive", "Restaurado do arquivo")
+  }
+  const linkHost = (url: string) => {
+    try {
+      return new URL(url).hostname
+    } catch {
+      return url
+    }
+  }
+  const renderLinksSection = (task: Task) => {
+    const items = () => taskLinks(task)
+    return (
+      <Show when={items().length > 0}>
+        <div class="kb-section" data-detail="links">
+          <div class="kb-section-head">
+            <span class="kb-section-title">{ui("Links", "Links")}</span>
+            <span class="kb-section-detail">{items().length}</span>
+          </div>
+          <div class="kb-list">
+            <For each={items()}>
+              {(link) => (
+                <a
+                  class="kb-row"
+                  href={link.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={link.url}
+                >
+                  <span class="kb-badge">↗</span>
+                  <span class="kb-row-main">{link.label}</span>
+                  <Show when={link.label !== linkHost(link.url)}>
+                    <span class="kb-row-meta kb-mono">{linkHost(link.url)}</span>
+                  </Show>
+                </a>
+              )}
+            </For>
+          </div>
+        </div>
+      </Show>
+    )
+  }
+  const renderActivitySection = (task: Task) => {
+    const events = () => [...(task.activity ?? [])].sort((a, b) => b.at - a.at)
+    return (
+      <Show when={events().length > 0}>
+        <div class="kb-section" data-detail="activity">
+          <div class="kb-section-head">
+            <span class="kb-section-title">{ui("Activity", "Atividade")}</span>
+            <span class="kb-section-detail">{events().length}</span>
+          </div>
+          <div class="kb-list">
+            <For each={events()}>
+              {(event) => (
+                <div class="kb-row" data-activity-id={event.id} data-activity-type={event.type}>
+                  <span class="kb-badge">{activityBadgeLabel(event)}</span>
+                  <span class="kb-row-main" title={activityText(event)}>
+                    {activityText(event)}
+                  </span>
+                  <span class="kb-row-meta kb-mono">{timeAgo(event.at)}</span>
+                </div>
+              )}
+            </For>
+          </div>
+        </div>
+      </Show>
+    )
+  }
   const hasLiveTodos = () =>
     Boolean(live()?.todos && live()!.todos!.total > 0 && !props.task?.manualTodos) ||
     Boolean(live()?.todos && live()!.todos!.items !== props.task?.manualTodos && live()?.status !== "none")
@@ -339,6 +440,8 @@ export function DetailView(props: DetailViewProps) {
             </div>
           </Show>
 
+          <Show when={isSimple() && links().length > 0}>{renderLinksSection(task())}</Show>
+
           <dl class="kb-grid">
             <dt>{app.t("detail.project")}</dt>
             <dd>{task().projectName}</dd>
@@ -590,6 +693,8 @@ export function DetailView(props: DetailViewProps) {
 
             {renderChecklistSection(task())}
 
+            {renderLinksSection(task())}
+
             <Show when={(task().runs?.length ?? 0) > 0}>
               <div class="kb-section" data-detail="runs">
                 <div class="kb-section-head">
@@ -719,6 +824,8 @@ export function DetailView(props: DetailViewProps) {
               </div>
             </div>
           </Show>
+
+          {renderActivitySection(task())}
         </div>
       )}
     </Show>

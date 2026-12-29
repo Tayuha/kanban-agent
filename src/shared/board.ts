@@ -1,3 +1,4 @@
+import { safeExternalUrl } from "./handoff.ts"
 import type {
   ApprovalStatus,
   AutomationTrigger,
@@ -13,6 +14,9 @@ import type {
   Tag,
   TagRole,
   Task,
+  TaskActivityEvent,
+  TaskActivityType,
+  TaskLink,
   TaskRunRecord,
   TaskTemplate,
   TodoItem,
@@ -21,6 +25,8 @@ import type {
 
 export const BOARD_VERSION = 1
 export const MAX_TASK_RUNS = 30
+export const MAX_TASK_LINKS = 20
+export const MAX_TASK_ACTIVITY = 30
 export const MAX_BOARD_AUTOMATIONS = 50
 export const MAX_TASK_TEMPLATES = 50
 
@@ -220,6 +226,158 @@ function normalizeTaskRun(raw: unknown): TaskRunRecord | undefined {
     durationMs: raw.durationMs,
     cost: raw.cost,
     outcome,
+  }
+}
+
+function defaultLinkLabel(safeUrl: string): string {
+  try {
+    const parsed = new URL(safeUrl)
+    return parsed.hostname || safeUrl.slice(0, 80)
+  } catch {
+    return safeUrl.slice(0, 80)
+  }
+}
+
+export function normalizeTaskLink(raw: unknown): TaskLink | undefined {
+  if (!isRecord(raw) || typeof raw.url !== "string") return undefined
+  const url = safeExternalUrl(raw.url)
+  if (!url) return undefined
+  const label = typeof raw.label === "string" ? raw.label.trim().slice(0, 80) : ""
+  return {
+    label: label || defaultLinkLabel(url),
+    url,
+  }
+}
+
+export function normalizeTaskLinks(value: unknown): TaskLink[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const links: TaskLink[] = []
+  const seen = new Set<string>()
+  for (const raw of value) {
+    const link = normalizeTaskLink(raw)
+    if (!link || seen.has(link.url)) continue
+    seen.add(link.url)
+    links.push(link)
+    if (links.length >= MAX_TASK_LINKS) break
+  }
+  return links.length > 0 ? links : undefined
+}
+
+/** Returns all safe external links for a task, combining legacy `externalUrl` with `links`. */
+export function taskLinks(task: Pick<Task, "externalUrl" | "links">): TaskLink[] {
+  const result: TaskLink[] = []
+  const seen = new Set<string>()
+  const legacyUrl = safeExternalUrl(task.externalUrl)
+  if (legacyUrl) {
+    seen.add(legacyUrl)
+    result.push({ label: defaultLinkLabel(legacyUrl), url: legacyUrl })
+  }
+  for (const raw of task.links ?? []) {
+    const link = normalizeTaskLink(raw)
+    if (!link || seen.has(link.url)) continue
+    seen.add(link.url)
+    result.push(link)
+    if (result.length >= MAX_TASK_LINKS) break
+  }
+  return result
+}
+
+export const VALID_TASK_ACTIVITY_TYPES: readonly TaskActivityType[] = [
+  "created",
+  "moved",
+  "approval",
+  "archived",
+  "restored",
+]
+
+export function normalizeTaskActivityType(value: unknown): TaskActivityType | undefined {
+  return typeof value === "string" && (VALID_TASK_ACTIVITY_TYPES as readonly string[]).includes(value)
+    ? (value as TaskActivityType)
+    : undefined
+}
+
+function normalizeTaskActivityEvent(raw: unknown): TaskActivityEvent | undefined {
+  if (!isRecord(raw) || typeof raw.id !== "string") return undefined
+  const id = raw.id.trim()
+  if (!id) return undefined
+  const type = normalizeTaskActivityType(raw.type)
+  if (!type) return undefined
+  if (typeof raw.at !== "number" || !Number.isFinite(raw.at) || raw.at < 0) return undefined
+  const from = typeof raw.from === "string" && raw.from.trim() ? raw.from.trim().slice(0, 120) : undefined
+  const to = typeof raw.to === "string" && raw.to.trim() ? raw.to.trim().slice(0, 120) : undefined
+  const detail = typeof raw.detail === "string" && raw.detail.trim() ? raw.detail.trim().slice(0, 200) : undefined
+  return {
+    id,
+    type,
+    at: raw.at,
+    ...(from ? { from } : {}),
+    ...(to ? { to } : {}),
+    ...(detail ? { detail } : {}),
+  }
+}
+
+export function normalizeTaskActivity(value: unknown): TaskActivityEvent[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const events: TaskActivityEvent[] = []
+  for (const raw of value) {
+    const event = normalizeTaskActivityEvent(raw)
+    if (event) events.push(event)
+  }
+  if (events.length === 0) return undefined
+  return events.length > MAX_TASK_ACTIVITY ? events.slice(-MAX_TASK_ACTIVITY) : events
+}
+
+function makeActivityEvent(
+  type: TaskActivityType,
+  at: number,
+  extra?: { id?: string; from?: string; to?: string; detail?: string },
+): TaskActivityEvent {
+  const from = extra?.from?.trim() ? extra.from.trim().slice(0, 120) : undefined
+  const to = extra?.to?.trim() ? extra.to.trim().slice(0, 120) : undefined
+  const detail = extra?.detail?.trim() ? extra.detail.trim().slice(0, 200) : undefined
+  return {
+    id: extra?.id?.trim() || newID("act"),
+    type,
+    at,
+    ...(from ? { from } : {}),
+    ...(to ? { to } : {}),
+    ...(detail ? { detail } : {}),
+  }
+}
+
+function pushActivity(
+  existing: readonly TaskActivityEvent[] | undefined,
+  event: TaskActivityEvent,
+): TaskActivityEvent[] {
+  const next = [...(existing ?? []), event]
+  return next.length > MAX_TASK_ACTIVITY ? next.slice(-MAX_TASK_ACTIVITY) : next
+}
+
+/** Appends a bounded activity event to a task (capped at newest MAX_TASK_ACTIVITY entries). */
+export function appendTaskActivity(
+  board: Board,
+  taskID: string,
+  event: Omit<TaskActivityEvent, "id" | "at"> & { id?: string; at?: number },
+  now = Date.now(),
+): Board {
+  if (!board.tasks.some((task) => task.id === taskID)) return board
+  const candidate = normalizeTaskActivityEvent({
+    ...event,
+    id: event.id?.trim() || newID("act"),
+    at: event.at ?? now,
+  })
+  if (!candidate) return board
+  return {
+    ...board,
+    tasks: board.tasks.map((task) =>
+      task.id === taskID
+        ? {
+            ...task,
+            activity: pushActivity(task.activity, candidate),
+            updatedAt: now,
+          }
+        : task,
+    ),
   }
 }
 
@@ -1225,6 +1383,7 @@ export type CreateTaskInput = {
   model?: string
   prompt?: string
   externalUrl?: string
+  links?: readonly TaskLink[]
   revision?: string
   dueDate?: string
   manualTodos?: readonly TodoItem[]
@@ -1254,6 +1413,8 @@ export function createTask(board: Board, input: CreateTaskInput): Board {
   )
   const manualTodos = normalizeManualTodos(input.manualTodos)
   const blockedBy = sanitizeBlockedBy(board, input.projectID, id, input.blockedBy, false)
+  const links = normalizeTaskLinks(input.links)
+  const activity = [makeActivityEvent("created", now, { to: category.id })]
   const task: Task = {
     id,
     title: title || branch,
@@ -1274,6 +1435,8 @@ export function createTask(board: Board, input: CreateTaskInput): Board {
     model: input.model?.trim() || undefined,
     prompt: input.prompt?.trim() || undefined,
     externalUrl: input.externalUrl?.trim() || undefined,
+    ...(links ? { links } : {}),
+    activity,
     revision: normalizeRevision(input.revision),
     dueDate: normalizeDueDate(input.dueDate),
     manualTodos,
@@ -1315,6 +1478,7 @@ export type UpdateTaskPatch = {
   model?: string
   prompt?: string
   externalUrl?: string
+  links?: readonly TaskLink[]
   revision?: string
   dueDate?: string
   manualTodos?: readonly TodoItem[]
@@ -1344,33 +1508,49 @@ export function updateTask(board: Board, taskID: string, patch: UpdateTaskPatch,
 
   return {
     ...moved,
-    tasks: moved.tasks.map((item) =>
-      item.id === taskID
-        ? {
-            ...item,
-            title: patch.title?.trim() || item.title,
-            notes: patch.notes === undefined ? item.notes : patch.notes.trim() || undefined,
-            directory: patch.directory === undefined ? item.directory : patch.directory.trim() || undefined,
-            harness: patch.harness === undefined ? item.harness : patch.harness.trim() || undefined,
-            model: patch.model === undefined ? item.model : patch.model.trim() || undefined,
-            prompt: patch.prompt === undefined ? item.prompt : patch.prompt.trim() || undefined,
-            externalUrl: patch.externalUrl === undefined ? item.externalUrl : patch.externalUrl.trim() || undefined,
-            revision: patch.revision === undefined ? item.revision : normalizeRevision(patch.revision),
-            dueDate: patch.dueDate === undefined ? item.dueDate : normalizeDueDate(patch.dueDate),
-            manualTodos: patch.manualTodos === undefined ? item.manualTodos : normalizeManualTodos(patch.manualTodos),
-            blockedBy: patch.blockedBy === undefined ? item.blockedBy : blockedBy,
-            assignee: patch.assignee === undefined ? item.assignee : patch.assignee.trim() || undefined,
-            approvalStatus:
-              patch.approvalStatus === undefined
-                ? item.approvalStatus
-                : patch.approvalStatus === ""
-                  ? undefined
-                  : normalizeApprovalStatus(patch.approvalStatus),
-            tagIDs: patch.tagIDs === undefined ? item.tagIDs : tagIDs?.length ? tagIDs : undefined,
-            updatedAt: now,
-          }
-        : item,
-    ),
+    tasks: moved.tasks.map((item) => {
+      if (item.id !== taskID) return item
+      const nextApprovalStatus =
+        patch.approvalStatus === undefined
+          ? item.approvalStatus
+          : patch.approvalStatus === ""
+            ? undefined
+            : normalizeApprovalStatus(patch.approvalStatus)
+      const approvalChanged =
+        patch.approvalStatus !== undefined && nextApprovalStatus !== item.approvalStatus
+      const nextLinks =
+        patch.links === undefined ? item.links : normalizeTaskLinks(patch.links)
+      const { links: _oldLinks, ...rest } = item
+      const activity = approvalChanged
+        ? pushActivity(
+            item.activity,
+            makeActivityEvent("approval", now, {
+              from: item.approvalStatus,
+              to: nextApprovalStatus,
+            }),
+          )
+        : item.activity
+      return {
+        ...rest,
+        title: patch.title?.trim() || item.title,
+        notes: patch.notes === undefined ? item.notes : patch.notes.trim() || undefined,
+        directory: patch.directory === undefined ? item.directory : patch.directory.trim() || undefined,
+        harness: patch.harness === undefined ? item.harness : patch.harness.trim() || undefined,
+        model: patch.model === undefined ? item.model : patch.model.trim() || undefined,
+        prompt: patch.prompt === undefined ? item.prompt : patch.prompt.trim() || undefined,
+        externalUrl: patch.externalUrl === undefined ? item.externalUrl : patch.externalUrl.trim() || undefined,
+        ...(nextLinks ? { links: nextLinks } : {}),
+        ...(activity ? { activity } : {}),
+        revision: patch.revision === undefined ? item.revision : normalizeRevision(patch.revision),
+        dueDate: patch.dueDate === undefined ? item.dueDate : normalizeDueDate(patch.dueDate),
+        manualTodos: patch.manualTodos === undefined ? item.manualTodos : normalizeManualTodos(patch.manualTodos),
+        blockedBy: patch.blockedBy === undefined ? item.blockedBy : blockedBy,
+        assignee: patch.assignee === undefined ? item.assignee : patch.assignee.trim() || undefined,
+        approvalStatus: nextApprovalStatus,
+        tagIDs: patch.tagIDs === undefined ? item.tagIDs : tagIDs?.length ? tagIDs : undefined,
+        updatedAt: now,
+      }
+    }),
   }
 }
 
@@ -1440,12 +1620,19 @@ export function moveTask(
       const position = positions.get(item.id)
       if (position === undefined) return item
       if (item.id === taskID) {
+        const activity = changedCategory
+          ? pushActivity(
+              item.activity,
+              makeActivityEvent("moved", now, { from: task.categoryID, to: categoryID }),
+            )
+          : item.activity
         return {
           ...item,
           categoryID,
           position,
           updatedAt: now,
           ...(changedCategory ? { stageEnteredAt: now } : {}),
+          ...(activity ? { activity } : {}),
         }
       }
       return { ...item, position }
@@ -1480,7 +1667,17 @@ export function archiveTask(board: Board, taskID: string, now = Date.now()): Boa
   return {
     ...board,
     tasks: board.tasks.map((task) =>
-      task.id === taskID ? { ...task, archived: true, archivedAt: now, updatedAt: now } : task,
+      task.id === taskID
+        ? {
+            ...task,
+            archived: true,
+            archivedAt: now,
+            updatedAt: now,
+            ...(!task.archived
+              ? { activity: pushActivity(task.activity, makeActivityEvent("archived", now)) }
+              : {}),
+          }
+        : task,
     ),
   }
 }
@@ -1489,7 +1686,17 @@ export function restoreTask(board: Board, taskID: string, now = Date.now()): Boa
   return {
     ...board,
     tasks: board.tasks.map((task) =>
-      task.id === taskID ? { ...task, archived: false, archivedAt: undefined, updatedAt: now } : task,
+      task.id === taskID
+        ? {
+            ...task,
+            archived: false,
+            archivedAt: undefined,
+            updatedAt: now,
+            ...(task.archived
+              ? { activity: pushActivity(task.activity, makeActivityEvent("restored", now)) }
+              : {}),
+          }
+        : task,
     ),
   }
 }
@@ -1894,6 +2101,14 @@ export function normalizeBoard(input: Partial<Board> | undefined): Board {
       model: typeof raw.model === "string" && raw.model.trim() ? raw.model.trim() : undefined,
       prompt: typeof raw.prompt === "string" && raw.prompt.trim() ? raw.prompt.trim() : undefined,
       externalUrl: typeof raw.externalUrl === "string" && raw.externalUrl.trim() ? raw.externalUrl.trim() : undefined,
+      ...(() => {
+        const links = normalizeTaskLinks(raw.links)
+        return links ? { links } : {}
+      })(),
+      ...(() => {
+        const activity = normalizeTaskActivity(raw.activity)
+        return activity ? { activity } : {}
+      })(),
       revision: normalizeRevision(raw.revision),
       dueDate: normalizeDueDate(raw.dueDate),
       manualTodos: normalizeManualTodos(raw.manualTodos),

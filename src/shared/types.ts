@@ -51,6 +51,27 @@ export type TodoSummary = {
   done: number
 }
 
+export type TaskLink = {
+  label: string
+  url: string
+}
+
+export type TaskActivityType =
+  | "created"
+  | "moved"
+  | "approval"
+  | "archived"
+  | "restored"
+
+export type TaskActivityEvent = {
+  id: string
+  type: TaskActivityType
+  at: number
+  from?: string
+  to?: string
+  detail?: string
+}
+
 export type TaskRunRecord = {
   id: string
   harness?: string
@@ -104,6 +125,10 @@ export type Task = {
   prompt?: string
   /** Optional external URL (PR, issue, or remote session link). */
   externalUrl?: string
+  /** Optional named external links (capped at 20, each validated with safeExternalUrl). */
+  links?: readonly TaskLink[]
+  /** Optional lightweight bounded activity timeline (capped at newest 30 entries). */
+  activity?: readonly TaskActivityEvent[]
   /** Optional revision label (e.g. R00, R01, As Built). */
   revision?: string
   /** Optional target due date in YYYY-MM-DD format. */

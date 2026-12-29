@@ -1,6 +1,7 @@
 import { For, Index, Show, createEffect, createSignal, on } from "solid-js"
 import {
   DEFAULT_CATEGORIES,
+  MAX_TASK_LINKS,
   VALID_APPROVAL_STATUSES,
   addAutomation,
   addCategory,
@@ -14,11 +15,13 @@ import {
   hasBranch,
   mergeChecklistItems,
   moveCategory,
+  normalizeTaskLinks,
   stageChecklistTemplate,
   tagsOf,
   toggleAutomation,
   updateCategory,
   updateTag,
+  updateTask as updateTaskModel,
   validateBranch,
   wouldCreateCycle,
 } from "../../shared/board.ts"
@@ -29,6 +32,7 @@ import type {
   BoardAutomationRule,
   BoardPreset,
   Task,
+  TaskLink,
   TodoItem,
   WorktreeMode,
 } from "../../shared/types.ts"
@@ -70,6 +74,10 @@ export function TaskDialog(props: {
   const [harness, setHarness] = createSignal(props.task?.harness ?? app.prefs().defaultHarness)
   const [model, setModel] = createSignal(props.task?.model ?? app.prefs().defaultModel)
   const [externalUrl, setExternalUrl] = createSignal(props.task?.externalUrl ?? "")
+  const [links, setLinks] = createSignal<TaskLink[]>(props.task?.links ? props.task.links.map((item) => ({ ...item })) : [])
+  const [newLinkLabel, setNewLinkLabel] = createSignal("")
+  const [newLinkUrl, setNewLinkUrl] = createSignal("")
+  const [linkError, setLinkError] = createSignal<string | undefined>()
   const [revision, setRevision] = createSignal(props.task?.revision ?? "")
   const [dueDate, setDueDate] = createSignal(props.task?.dueDate ?? "")
   const [assignee, setAssignee] = createSignal(props.task?.assignee ?? "")
@@ -92,6 +100,8 @@ export function TaskDialog(props: {
   let branchRequest = 0
 
   const isSimple = () => app.kanbanMode(projectID()) === "simple"
+  const pt = () => app.locale() === "pt-BR"
+  const ui = (en: string, ptBR: string) => (pt() ? ptBR : en)
   const project = () => app.projects().find((row) => row.id === projectID())
   const currentBranch = () => branch().trim() || suggested
   const templates = () => boardFor(projectID()).taskTemplates ?? []
@@ -146,6 +156,68 @@ export function TaskDialog(props: {
     } else {
       app.toast("default", app.t("checklist.templateNoNew"))
     }
+  }
+
+  const addLink = () => {
+    setLinkError(undefined)
+    const rawUrl = newLinkUrl().trim()
+    if (!rawUrl) return
+    const safeUrl = safeExternalUrl(rawUrl)
+    if (!safeUrl) {
+      setLinkError(ui("Use an http:// or https:// URL.", "Use uma URL http:// ou https://."))
+      return
+    }
+    const current = links()
+    if (current.some((item) => item.url === safeUrl)) {
+      setLinkError(ui("This link is already added.", "Este link já foi adicionado."))
+      return
+    }
+    if (current.length >= MAX_TASK_LINKS) {
+      setLinkError(
+        ui(`Maximum of ${MAX_TASK_LINKS} links per card.`, `Máximo de ${MAX_TASK_LINKS} links por cartão.`),
+      )
+      return
+    }
+    const next = normalizeTaskLinks([...current, { label: newLinkLabel().trim(), url: safeUrl }])
+    if (next) setLinks(next)
+    setNewLinkLabel("")
+    setNewLinkUrl("")
+  }
+
+  const removeLink = (index: number) => {
+    setLinkError(undefined)
+    setLinks((items) => items.filter((_, i) => i !== index))
+  }
+
+  const linksChanged = (next: readonly TaskLink[], prev: readonly TaskLink[] | undefined): boolean => {
+    const before = prev ?? []
+    if (next.length !== before.length) return true
+    return next.some((item, i) => item.label !== before[i]?.label || item.url !== before[i]?.url)
+  }
+
+  const buildFinalLinks = (): { links: TaskLink[]; error?: string } => {
+    const base = [...links()]
+    const pendingUrl = newLinkUrl().trim()
+    if (!pendingUrl) {
+      return { links: normalizeTaskLinks(base) ?? [] }
+    }
+    const safeUrl = safeExternalUrl(pendingUrl)
+    if (!safeUrl) {
+      return {
+        links: base,
+        error: ui("Use an http:// or https:// URL.", "Use uma URL http:// ou https://."),
+      }
+    }
+    if (!base.some((item) => item.url === safeUrl)) {
+      if (base.length >= MAX_TASK_LINKS) {
+        return {
+          links: base,
+          error: ui(`Maximum of ${MAX_TASK_LINKS} links per card.`, `Máximo de ${MAX_TASK_LINKS} links por cartão.`),
+        }
+      }
+      base.push({ label: newLinkLabel().trim(), url: safeUrl })
+    }
+    return { links: normalizeTaskLinks(base) ?? [] }
   }
 
   createEffect(
@@ -236,17 +308,23 @@ export function TaskDialog(props: {
     if (externalUrl().trim() && !safeExternalUrl(externalUrl())) {
       return app.t("task.validation.url")
     }
+    const pendingLink = buildFinalLinks()
+    if (pendingLink.error) {
+      return pendingLink.error
+    }
     return undefined
   }
 
   const submit = async () => {
     if (busy() || checking()) return
     setError(undefined)
+    setLinkError(undefined)
     const problem = validate()
     if (problem) {
       setError(problem)
       return
     }
+    const finalLinks = buildFinalLinks().links
 
     if (editing()) {
       await app.updateTask(props.task!, {
@@ -268,14 +346,21 @@ export function TaskDialog(props: {
         categoryID: categoryID(),
         tagIDs: tagIDs(),
       })
+      if (linksChanged(finalLinks, props.task!.links)) {
+        await app.saveBoard(
+          props.task!.projectID,
+          updateTaskModel(app.board(props.task!.projectID), props.task!.id, { links: finalLinks }),
+        )
+      }
       props.onClose()
       return
     }
 
     setBusy(true)
     try {
+      let created: Task
       if (isSimple()) {
-        await app.createTask({
+        created = await app.createTask({
           projectID: projectID(),
           title: title().trim(),
           branch: "",
@@ -295,7 +380,7 @@ export function TaskDialog(props: {
           attachExisting: false,
         })
       } else {
-        await app.createTask({
+        created = await app.createTask({
           projectID: projectID(),
           title: title().trim(),
           branch: currentBranch(),
@@ -317,6 +402,12 @@ export function TaskDialog(props: {
           worktreeMode: worktreeMode(),
           attachExisting: attachExisting(),
         })
+      }
+      if (finalLinks.length > 0) {
+        await app.saveBoard(
+          projectID(),
+          updateTaskModel(app.board(projectID()), created.id, { links: finalLinks }),
+        )
       }
       props.onClose()
     } catch (cause) {
@@ -736,6 +827,73 @@ export function TaskDialog(props: {
             onInput={setExternalUrl}
           />
         </Field>
+
+        <div class="kb-field" data-field="links">
+          <div class="kb-section-head">
+            <span class="kb-field-label">{ui("Additional links", "Links adicionais")}</span>
+            <span class="kb-section-detail">
+              {links().length}/{MAX_TASK_LINKS}
+            </span>
+          </div>
+          <Show when={links().length > 0}>
+            <div class="kb-list">
+              <For each={links()}>
+                {(item, index) => (
+                  <div class="kb-row">
+                    <span class="kb-row-main" title={item.url}>
+                      {item.label}
+                    </span>
+                    <span class="kb-row-meta kb-mono" title={item.url}>
+                      {item.url}
+                    </span>
+                    <button
+                      type="button"
+                      class="kb-icon-button"
+                      aria-label={app.t("action.remove")}
+                      data-action="remove-link"
+                      onClick={() => removeLink(index())}
+                    >
+                      ×
+                    </button>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
+          <div class="kb-two-col">
+            <TextInput
+              label={ui("Link label", "Nome do link")}
+              value={newLinkLabel()}
+              placeholder={ui("Label (e.g. PR, Figma, Drive)", "Nome (ex.: PR, Figma, Drive)")}
+              onInput={(value) => {
+                setNewLinkLabel(value)
+                setLinkError(undefined)
+              }}
+              onSubmit={addLink}
+            />
+            <div class="kb-field-row">
+              <TextInput
+                label={ui("Link URL", "URL do link")}
+                type="url"
+                value={newLinkUrl()}
+                placeholder="https://..."
+                onInput={(value) => {
+                  setNewLinkUrl(value)
+                  setLinkError(undefined)
+                }}
+                onSubmit={addLink}
+              />
+              <Button variant="neutral" size="small" data-action="add-link" onClick={addLink}>
+                {app.t("action.add")}
+              </Button>
+            </div>
+          </div>
+          <Show when={linkError()}>
+            <span class="kb-error" role="alert">
+              {linkError()}
+            </span>
+          </Show>
+        </div>
 
         <Show when={!editing() && !isSimple()}>
           <SwitchRow label={app.t("task.worktree")} description={app.t("task.worktree.description")}>
