@@ -159,6 +159,26 @@ const HARNESS_CAPABILITIES: Record<HarnessId, HarnessCapabilities> = {
   antigravity: { terminal: true, headless: false, supportsAgent: false, supportsModel: false },
 }
 
+export function resolveDispatchMode(harnessId: HarnessId, requestedMode?: DispatchMode): DispatchMode {
+  const capabilities = HARNESS_CAPABILITIES[harnessId]
+  const mode: DispatchMode =
+    requestedMode === "headless"
+      ? "headless"
+      : requestedMode === "terminal"
+        ? "terminal"
+        : capabilities.headless
+          ? "headless"
+          : "terminal"
+  if (mode === "headless" && !capabilities.headless) {
+    throw new DispatchError(
+      `Harness "${harnessId}" does not support headless mode. Use mode "terminal".`,
+      "unsupported_mode",
+      400,
+    )
+  }
+  return mode
+}
+
 const HARNESS_BINARIES: Record<HarnessId, readonly string[]> = {
   opencode: ["opencode"],
   claude: ["claude"],
@@ -1147,15 +1167,7 @@ export async function dispatchTaskToHarness(
   }
   const harnessId: HarnessId = rawHarness
   const capabilities = HARNESS_CAPABILITIES[harnessId]
-
-  const mode: DispatchMode = options.mode === "headless" ? "headless" : options.mode === "terminal" ? "terminal" : capabilities.headless ? "headless" : "terminal"
-  if (mode === "headless" && !capabilities.headless) {
-    throw new DispatchError(
-      `Harness "${harnessId}" does not support headless mode. Use mode "terminal".`,
-      "unsupported_mode",
-      400,
-    )
-  }
+  const mode = resolveDispatchMode(harnessId, options.mode)
 
   let model = options.model !== undefined && options.model.trim() ? validateSafeToken(options.model, "model") : undefined
   let agent = options.agent !== undefined && options.agent.trim() ? validateSafeToken(options.agent, "agent") : undefined

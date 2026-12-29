@@ -1481,6 +1481,23 @@ describe("HTTP + SSE server", () => {
     })
     expect(badLimit.status).toBe(400)
 
+    for (const harnessId of ["cursor", "antigravity"]) {
+      const unsupportedMode = await fetch(waveUrl, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ harnessId, mode: "headless", limit: 1, dryRun: true }),
+      })
+      expect(unsupportedMode.status).toBe(400)
+      expect((await unsupportedMode.json()) as { code?: string }).toMatchObject({ code: "unsupported_mode" })
+    }
+
+    const terminalPreview = await fetch(waveUrl, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ harnessId: "cursor", mode: "terminal", limit: 1, dryRun: true }),
+    })
+    expect(terminalPreview.status).toBe(200)
+
     const previewRes = await fetch(waveUrl, {
       method: "POST",
       headers: authHeaders,
@@ -1635,8 +1652,12 @@ describe("HTTP + SSE server", () => {
 
       const boardRes = await fetch(`${server.url}/api/projects/${project.id}/board`, { headers: authHeaders })
       const saved = (await boardRes.json()) as { board: typeof board }
-      const updated = saved.board.tasks.find((task) => task.id === "wave_worktree_task")
+      const savedTasks = saved.board.tasks as typeof board.tasks
+      const updated = savedTasks.find((task) => task.id === "wave_worktree_task") as
+        | (typeof savedTasks)[number] & { updatedAt?: number }
+        | undefined
       expect(updated?.worktreePath).toBe(worktreePath)
+      expect(updated?.updatedAt).toBeGreaterThan(1)
     } finally {
       if (originalPath === undefined) delete process.env.PATH
       else process.env.PATH = originalPath

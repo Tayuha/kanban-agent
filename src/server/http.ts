@@ -43,6 +43,7 @@ import {
   dispatchTaskToHarness,
   HeadlessProcessRegistry,
   normalizeHarnessAlias,
+  resolveDispatchMode,
   type DispatchMode,
 } from "./harness-dispatch.ts"
 import { LiveAggregator } from "./live.ts"
@@ -906,6 +907,7 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
           }
           mode = body.mode
         }
+        resolveDispatchMode(harnessId, mode)
         if (body.model !== undefined && typeof body.model !== "string") {
           sendJson(res, 400, { error: "model must be a string." })
           return
@@ -1012,6 +1014,10 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
         const resultByID = new Map<string, WaveResult>()
         const prepared: Task[] = []
         let nextBoard = loaded.board
+        const worktreeAttachments = new Map<
+          string,
+          { worktreePath: string; worktreeMode: WorktreeMode; baseBranch?: string; updatedAt: number }
+        >()
         const isGit = createWorktrees ? await isGitRepo(project.root) : false
 
         if (createWorktrees && isGit) {
@@ -1036,16 +1042,20 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
                   worktreeBaseDir: project.worktreeBaseDir ?? prefs.worktreeBaseDir,
                   attachExisting: true,
                 })
+                const updatedAt = Date.now()
                 task = {
                   ...task,
                   worktreePath: created.worktreePath,
                   worktreeMode: created.mode,
                   ...(created.baseBranch ? { baseBranch: created.baseBranch } : {}),
+                  updatedAt,
                 }
-                nextBoard = {
-                  ...nextBoard,
-                  tasks: nextBoard.tasks.map((item) => (item.id === task.id ? task : item)),
-                }
+                worktreeAttachments.set(task.id, {
+                  worktreePath: created.worktreePath,
+                  worktreeMode: created.mode,
+                  ...(created.baseBranch ? { baseBranch: created.baseBranch } : {}),
+                  updatedAt,
+                })
               } catch (error) {
                 resultByID.set(task.id, {
                   taskId: task.id,
@@ -1062,16 +1072,48 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
           prepared.push(...selected)
         }
 
-        if (nextBoard !== loaded.board) {
-          const json = JSON.stringify(nextBoard, null, 2) + "\n"
-          const written = await writeBoardFile(project.root, json, "board")
-          if (!written.ok) {
-            sendJson(res, 500, { error: written.message, code: written.code })
+        if (worktreeAttachments.size > 0) {
+          let persistError: { status: number; error: string; code?: string } | undefined
+          await enqueueProjectWrite(project.id, async () => {
+            try {
+              const latest = await loadProjectBoard(project)
+              if (latest.error) {
+                persistError = { status: 422, error: latest.error, code: latest.code }
+                return
+              }
+              let changed = false
+              const tasks = latest.board.tasks.map((item) => {
+                const attachment = worktreeAttachments.get(item.id)
+                if (!attachment) return item
+                changed = true
+                return { ...item, ...attachment }
+              })
+              if (!changed) return
+              const persisted: Board = { ...latest.board, tasks }
+              const json = JSON.stringify(persisted, null, 2) + "\n"
+              const written = await writeBoardFile(project.root, json, "board")
+              if (!written.ok) {
+                persistError = { status: 500, error: written.message, code: written.code }
+                return
+              }
+              const etag = boardEtag(persisted)
+              watcher.markWritten(project.id, json, etag)
+              broadcast("board.changed", { projectID: project.id, etag, board: persisted, source: "api" })
+              nextBoard = persisted
+            } catch (error) {
+              persistError = { status: 500, error: error instanceof Error ? error.message : String(error) }
+            }
+          })
+          if (persistError) {
+            sendJson(
+              res,
+              persistError.status,
+              persistError.code
+                ? { error: persistError.error, code: persistError.code }
+                : { error: persistError.error },
+            )
             return
           }
-          const etag = boardEtag(nextBoard)
-          watcher.markWritten(project.id, json, etag)
-          broadcast("board.changed", { projectID: project.id, etag, board: nextBoard, source: "api" })
         }
 
         for (const task of prepared) {
