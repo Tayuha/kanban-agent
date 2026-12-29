@@ -1,4 +1,5 @@
 import { For, Show, createSignal, onMount } from "solid-js"
+import { safeExternalUrl } from "../../shared/handoff.ts"
 import { api, type GitHubIssue } from "../api-client.ts"
 import { useApp } from "../context.tsx"
 import { Button, Dialog, Loader } from "../ui/primitives.tsx"
@@ -173,9 +174,13 @@ export function GitHubImportDialog(props: { projectID: string; onClose(): void }
                     <span class="kb-github-issue-copy">
                       <span class="kb-github-issue-title">
                         <span class="kb-github-issue-number">#{issue.number}</span>{" "}
-                        <a href={issue.url} target="_blank" rel="noreferrer noopener">
-                          {issue.title}
-                        </a>
+                        <Show when={safeExternalUrl(issue.url)} fallback={<span>{issue.title}</span>}>
+                          {(url) => (
+                            <a href={url()} target="_blank" rel="noreferrer noopener">
+                              {issue.title}
+                            </a>
+                          )}
+                        </Show>
                       </span>
                       <Show when={issue.labels.length > 0 || issue.assignees.length > 0}>
                         <span class="kb-github-issue-meta">

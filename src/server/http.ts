@@ -830,12 +830,6 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
           return
         }
 
-        const loaded = await loadProjectBoard(project)
-        if (loaded.error) {
-          sendJson(res, 422, { error: loaded.error, code: loaded.code })
-          return
-        }
-
         let issues: GitHubIssue[]
         try {
           issues = await listGitHubIssues(project.root, { limit, state })
@@ -854,55 +848,76 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
           throw error
         }
 
-        const wanted = numbers ? new Set(numbers) : undefined
-        const selected = wanted ? issues.filter((issue) => wanted.has(issue.number)) : issues
-        const result = importGitHubIssues(loaded.board, selected, {
-          id: project.id,
-          root: project.root,
-          name: project.name,
-        })
+        let outcome: { status: number; body: unknown; headers?: Record<string, string> } | undefined
+        await enqueueProjectWrite(project.id, async () => {
+          const loaded = await loadProjectBoard(project)
+          if (loaded.error) {
+            outcome = { status: 422, body: { error: loaded.error, code: loaded.code } }
+            return
+          }
 
-        if (result.imported.length === 0) {
-          sendJson(res, 200, {
-            available: true,
-            authenticated: true,
-            imported: 0,
-            skipped: result.skipped,
-            tasks: [],
-            board: loaded.board,
-            etag: loaded.etag,
+          const wanted = numbers ? new Set(numbers) : undefined
+          const selected = wanted ? issues.filter((issue) => wanted.has(issue.number)) : issues
+          const result = importGitHubIssues(loaded.board, selected, {
+            id: project.id,
+            root: project.root,
+            name: project.name,
           })
-          return
-        }
 
-        const json = JSON.stringify(result.board, null, 2) + "\n"
-        const written = await writeBoardFile(project.root, json, "board")
-        if (!written.ok) {
-          sendJson(res, written.code === "invalid" ? 400 : 500, { error: written.message, code: written.code })
+          if (result.imported.length === 0) {
+            outcome = {
+              status: 200,
+              body: {
+                available: true,
+                authenticated: true,
+                imported: 0,
+                skipped: result.skipped,
+                tasks: [],
+                board: loaded.board,
+                etag: loaded.etag,
+              },
+            }
+            return
+          }
+
+          const json = JSON.stringify(result.board, null, 2) + "\n"
+          const written = await writeBoardFile(project.root, json, "board")
+          if (!written.ok) {
+            outcome = {
+              status: written.code === "invalid" ? 400 : 500,
+              body: { error: written.message, code: written.code },
+            }
+            return
+          }
+          const etag = boardEtag(result.board)
+          watcher.markWritten(project.id, json, etag)
+          broadcast("board.changed", {
+            projectID: project.id,
+            etag,
+            board: result.board,
+            source: "github",
+          })
+          outcome = {
+            status: 200,
+            body: {
+              available: true,
+              authenticated: true,
+              imported: result.imported.length,
+              skipped: result.skipped,
+              tasks: result.imported,
+              board: result.board,
+              etag,
+            },
+            headers: { ETag: `"${etag}"` },
+          }
+        })
+
+        if (!outcome) {
+          sendJson(res, 500, { error: "Could not import GitHub issues." })
           return
         }
-        const etag = boardEtag(result.board)
-        watcher.markWritten(project.id, json, etag)
-        broadcast("board.changed", {
-          projectID: project.id,
-          etag,
-          board: result.board,
-          source: "github",
-        })
-        sendJson(
-          res,
-          200,
-          {
-            available: true,
-            authenticated: true,
-            imported: result.imported.length,
-            skipped: result.skipped,
-            tasks: result.imported,
-            board: result.board,
-            etag,
-          },
-          { ETag: `"${etag}"` },
-        )
+        const response = outcome
+        sendJson(res, response.status, response.body, response.headers)
         return
       }
 
