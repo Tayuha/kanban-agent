@@ -1225,6 +1225,22 @@ export function TagsDialog(props: { projectID: string; projectName?: string; onC
                   save(updateTag(board(), props.projectID, tag().id, { name: event.currentTarget.value }))
                 }
               />
+              <button
+                type="button"
+                class="kb-tag-vis-btn"
+                data-tag-visible={tag().clientVisible === false ? "false" : "true"}
+                title={app.t(tag().clientVisible === false ? "tags.clientHidden" : "tags.clientVisible")}
+                aria-label={app.t(tag().clientVisible === false ? "tags.clientHidden" : "tags.clientVisible")}
+                onClick={() =>
+                  save(
+                    updateTag(board(), props.projectID, tag().id, {
+                      clientVisible: tag().clientVisible === false,
+                    }),
+                  )
+                }
+              >
+                {app.t(tag().clientVisible === false ? "summary.tags.ignore" : "summary.tags.show")}
+              </button>
               <span class="kb-col-count">
                 {board().tasks.filter((task) => task.projectID === props.projectID && task.tagIDs?.includes(tag().id)).length}
               </span>

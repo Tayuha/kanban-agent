@@ -11,7 +11,9 @@ import {
   moveTask,
   newID,
   normalizeApprovalStatus,
+  normalizeBrandProfile,
   restoreTask,
+  setBrandProfile,
   updateTask,
   VALID_APPROVAL_STATUSES,
 } from "../shared/board.ts"
@@ -258,6 +260,27 @@ export const MCP_TOOLS = [
         owner: { type: "string", description: "Optional owner check; only releases if matching." },
       },
       required: ["projectId", "taskId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "set_brand_profile",
+    description:
+      "Configure or clear a project's brand identity (studio name, subtitle, logo URL, colors, client/project name, footer) used in client-facing PDF/print and Markdown summaries. Usable by any MCP harness (OpenCode, Claude Code, Codex, Gemini CLI, Cursor, Antigravity, custom).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Registered project ID." },
+        name: { type: "string", description: "Studio or company name." },
+        subtitle: { type: "string", description: "Subtitle or tagline." },
+        logoUrl: { type: "string", description: "Safe https://, http://, or base64 data:image/* URI." },
+        primaryColor: { type: "string", description: "Hex primary color (e.g. #1e3a5f)." },
+        secondaryColor: { type: "string", description: "Hex secondary color (e.g. #c9a227)." },
+        clientName: { type: "string", description: "Client or project name shown on the report." },
+        footerText: { type: "string", description: "Footer or contact text." },
+        clear: { type: "boolean", description: "Set true to clear the project's brand profile." },
+      },
+      required: ["projectId"],
       additionalProperties: false,
     },
   },
@@ -686,6 +709,29 @@ export class KanbanMcpHandler {
           }
         }
         throw new Error(remote.error)
+      }
+
+      case "set_brand_profile": {
+        const project = await this.requireProject(String(args.projectId ?? ""))
+        const { board, etag } = await this.getBoard(project)
+        const nextBoard =
+          args.clear === true
+            ? setBrandProfile(board, null)
+            : setBrandProfile(
+                board,
+                normalizeBrandProfile({
+                  ...(board.brandProfile ?? {}),
+                  ...(typeof args.name === "string" ? { name: args.name } : {}),
+                  ...(typeof args.subtitle === "string" ? { subtitle: args.subtitle } : {}),
+                  ...(typeof args.logoUrl === "string" ? { logoUrl: args.logoUrl } : {}),
+                  ...(typeof args.primaryColor === "string" ? { primaryColor: args.primaryColor } : {}),
+                  ...(typeof args.secondaryColor === "string" ? { secondaryColor: args.secondaryColor } : {}),
+                  ...(typeof args.clientName === "string" ? { clientName: args.clientName } : {}),
+                  ...(typeof args.footerText === "string" ? { footerText: args.footerText } : {}),
+                }),
+              )
+        const saved = await this.saveBoard(project, nextBoard, etag)
+        return { projectId: project.id, brandProfile: saved.brandProfile ?? null }
       }
 
       default:

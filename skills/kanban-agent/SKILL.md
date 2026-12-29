@@ -46,6 +46,7 @@ kanban-agent open [--project <dir>] [--mode simple|full] [--preset engineering]
 - `move_task` — move a card to another column/index.
 - `archive_task` — archive (`archived: true`) or restore (`archived: false`) a card.
 - `report_task_status` — report live status (`running` / `idle` / `none`), cost, todos, and subagents.
+- `set_brand_profile` — configure or clear report branding (name, subtitle, logo, colors, client, footer) from any MCP harness.
 
 ### Via CLI
 
@@ -59,6 +60,7 @@ kanban-agent tasks create --project <id> --title <title> [--branch <name>] [--wo
 kanban-agent tasks move --project <id> --task <id> --column <id>
 
 kanban-agent report --status <running|idle|none> [--task <id>] [--cwd "$PWD"] [--harness <name>]
+kanban-agent brand <get|set|clear> --project <id> [--name <text>] [--subtitle <text>] [--client <text>] [--logo <url>] [--primary <#rrggbb>] [--secondary <#rrggbb>] [--footer <text>]
 ```
 
 ## 4. Safety Rules

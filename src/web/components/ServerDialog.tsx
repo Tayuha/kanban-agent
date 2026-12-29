@@ -5,6 +5,20 @@ import { Button, Dialog } from "../ui/primitives.tsx"
 
 const DIRECT_OPEN_COMMAND = "kanban-agent open"
 const DIRECT_NPM_COMMAND = "npm start"
+const OPENCODE_MCP_SNIPPET = JSON.stringify(
+  {
+    $schema: "https://opencode.ai/config.json",
+    mcp: {
+      "kanban-agent": {
+        type: "local",
+        command: ["kanban-agent", "mcp"],
+        enabled: true,
+      },
+    },
+  },
+  null,
+  2,
+)
 const CLAUDE_MCP_COMMAND = "claude mcp add kanban-agent -- kanban-agent mcp"
 const CLAUDE_PROMPT_EN =
   "Check if the kanban-agent server is running via get_server_status, then list my projects and summarize open tasks."
@@ -190,6 +204,20 @@ export function ServerDialog(props: { onClose(): void }) {
 
         <Show when={tab() === "agents"}>
           <div class="kb-form" role="tabpanel">
+            <div class="kb-section">
+              <span class="kb-section-title">{app.t("server.agents.opencode.title")}</span>
+              <span class="kb-note">{app.t("server.agents.opencode.body")}</span>
+            </div>
+
+            <CopyBlock
+              label={app.t("server.agents.opencode.config")}
+              code={OPENCODE_MCP_SNIPPET}
+              copyLabel={app.t("action.copy")}
+              onCopy={() => void app.copy(OPENCODE_MCP_SNIPPET)}
+            />
+
+            <hr class="kb-divider" />
+
             <div class="kb-section">
               <span class="kb-section-title">{app.t("server.agents.claude.title")}</span>
               <span class="kb-note">{app.t("server.agents.claude.body")}</span>

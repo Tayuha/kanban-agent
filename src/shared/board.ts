@@ -4,6 +4,7 @@ import type {
   Board,
   BoardAutomationRule,
   BoardPreset,
+  BrandProfile,
   Category,
   KanbanMode,
   Locale,
@@ -1551,26 +1552,92 @@ export function addTag(board: Board, projectID: string, name: string, color?: st
   return writeTags(board, projectID, [...current, tag])
 }
 
+export const MAX_BRAND_LOGO_LENGTH = 500_000
+const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/=]+$/i
+
+/** Validates a brand logo URL: allows only http(s) URLs or bounded base64 data:image/* URIs. */
+export function safeBrandLogoUrl(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > MAX_BRAND_LOGO_LENGTH) return undefined
+  if (SAFE_DATA_IMAGE_RE.test(trimmed)) return trimmed
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString()
+    }
+  } catch {
+    return undefined
+  }
+  return undefined
+}
+
+function cleanBrandText(value: unknown, maxLength: number): string | undefined {
+  if (typeof value !== "string") return undefined
+  const trimmed = value.trim().slice(0, maxLength)
+  return trimmed || undefined
+}
+
+export function normalizeBrandProfile(input: unknown): BrandProfile | undefined {
+  if (!isRecord(input)) return undefined
+  const name = cleanBrandText(input.name, 120)
+  const subtitle = cleanBrandText(input.subtitle, 160)
+  const logoUrl = safeBrandLogoUrl(input.logoUrl)
+  const primaryColor =
+    typeof input.primaryColor === "string" && /^#[0-9a-f]{6}$/i.test(input.primaryColor.trim())
+      ? input.primaryColor.trim().toLowerCase()
+      : undefined
+  const secondaryColor =
+    typeof input.secondaryColor === "string" && /^#[0-9a-f]{6}$/i.test(input.secondaryColor.trim())
+      ? input.secondaryColor.trim().toLowerCase()
+      : undefined
+  const clientName = cleanBrandText(input.clientName, 120)
+  const footerText = cleanBrandText(input.footerText, 240)
+  const out: BrandProfile = {
+    ...(name ? { name } : {}),
+    ...(subtitle ? { subtitle } : {}),
+    ...(logoUrl ? { logoUrl } : {}),
+    ...(primaryColor ? { primaryColor } : {}),
+    ...(secondaryColor ? { secondaryColor } : {}),
+    ...(clientName ? { clientName } : {}),
+    ...(footerText ? { footerText } : {}),
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+export function setBrandProfile(board: Board, profile: BrandProfile | null | undefined): Board {
+  const normalized = profile ? normalizeBrandProfile(profile) : undefined
+  if (!normalized) {
+    if (!board.brandProfile) return board
+    const { brandProfile: _removed, ...rest } = board
+    return rest
+  }
+  return { ...board, brandProfile: normalized }
+}
+
 export function updateTag(
   board: Board,
   projectID: string,
   tagID: string,
-  patch: { name?: string; color?: string },
+  patch: { name?: string; color?: string; clientVisible?: boolean },
 ): Board {
   const current = tagsOf(board, projectID)
   if (!current.some((tag) => tag.id === tagID)) return board
   return writeTags(
     board,
     projectID,
-    current.map((tag) =>
-      tag.id === tagID
-        ? {
-            ...tag,
-            name: patch.name?.trim() || tag.name,
-            color: patch.color ? safeColor(patch.color, tag.color) : tag.color,
-          }
-        : tag,
-    ),
+    current.map((tag) => {
+      if (tag.id !== tagID) return tag
+      const clientVisible =
+        patch.clientVisible === undefined ? tag.clientVisible : patch.clientVisible === false ? false : undefined
+      const { clientVisible: _oldVis, ...rest } = tag
+      return {
+        ...rest,
+        name: patch.name?.trim() || tag.name,
+        color: patch.color ? safeColor(patch.color, tag.color) : tag.color,
+        ...(clientVisible === false ? { clientVisible: false } : {}),
+      }
+    }),
   )
 }
 
@@ -1702,6 +1769,7 @@ function normalizeTagList(input: unknown): Tag[] {
       id: raw.id,
       name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : "Tag",
       color: safeColor(raw.color, COLORS[tags.length % COLORS.length]!),
+      ...(raw.clientVisible === false ? { clientVisible: false } : {}),
     })
   }
   return tags
@@ -1859,6 +1927,7 @@ export function normalizeBoard(input: Partial<Board> | undefined): Board {
   const mode = normalizeKanbanMode(input?.mode)
   const automations = normalizeAutomations(input?.automations)
   const taskTemplates = normalizeTaskTemplates(input?.taskTemplates)
+  const brandProfile = normalizeBrandProfile(input?.brandProfile)
   return {
     version: BOARD_VERSION,
     ...(mode ? { mode } : {}),
@@ -1868,6 +1937,7 @@ export function normalizeBoard(input: Partial<Board> | undefined): Board {
     ...(Object.keys(byProject).length > 0 ? { categoriesByProject: byProject } : {}),
     ...(automations ? { automations } : {}),
     ...(taskTemplates ? { taskTemplates } : {}),
+    ...(brandProfile ? { brandProfile } : {}),
     tasks: renumbered,
   }
 }

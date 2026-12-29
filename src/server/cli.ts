@@ -7,6 +7,7 @@ import {
   defaultBoard,
   effectiveKanbanMode,
   normalizeBoardPreset,
+  normalizeBrandProfile,
   normalizeKanbanMode,
   presetCategories,
   presetTags,
@@ -128,7 +129,8 @@ Usage:
   kanban-agent tasks brief --project <id> --task <id> [--locale <en|pt-BR>]
   kanban-agent tasks claim --project <id> [--column <id>] [--tag <id>] [--owner <name>] [--harness <h>] [--model <m>] [--ttl-ms <ms>]
   kanban-agent tasks release --project <id> --task <id> [--owner <name>]
-  kanban-agent summary --project <id> [--locale <en|pt-BR>]
+  kanban-agent summary --project <id> [--locale <en|pt-BR>] [--unique-primary-tag]
+  kanban-agent brand <get|set|clear> --project <id> [--name <text>] [--subtitle <text>] [--client <text>] [--logo <url|data-uri>] [--primary <#rrggbb>] [--secondary <#rrggbb>] [--footer <text>]
   kanban-agent skill print
   kanban-agent skill install [--target <project|claude|agents|path>] [--dir <path>] [--force]
 `)
@@ -432,8 +434,50 @@ async function cmdSummary(flags: Map<string, string | true>): Promise<void> {
     projectName: project.name,
     mode,
     locale,
+    uniquePrimaryTag: flags.has("unique-primary-tag"),
   })
   process.stdout.write(renderClientSummaryMarkdown(report))
+}
+
+async function cmdBrand(sub: string | undefined, flags: Map<string, string | true>): Promise<void> {
+  const projectId = flagString(flags, "project")
+  if (!projectId) throw new Error("--project <id> is required.")
+  const handler = new KanbanMcpHandler()
+  if (sub === "get" || !sub) {
+    const registry = new ProjectRegistry()
+    await registry.load()
+    const project = registry.getProject(projectId)
+    if (!project) throw new Error(`Project not found: ${projectId}`)
+    const file = await readBoardFile(project.root)
+    const board = file.ok ? scopeProjectBoard(JSON.parse(file.json) as Partial<Board>, project) : defaultBoard()
+    console.log(JSON.stringify({ projectId: project.id, brandProfile: board.brandProfile ?? null }, null, 2))
+    return
+  }
+  if (sub === "clear") {
+    const result = await handler.callTool("set_brand_profile", { projectId, clear: true })
+    console.log(JSON.stringify(result, null, 2))
+    return
+  }
+  if (sub === "set") {
+    const patch = normalizeBrandProfile({
+      name: flagString(flags, "name"),
+      subtitle: flagString(flags, "subtitle"),
+      clientName: flagString(flags, "client"),
+      logoUrl: flagString(flags, "logo"),
+      primaryColor: flagString(flags, "primary"),
+      secondaryColor: flagString(flags, "secondary"),
+      footerText: flagString(flags, "footer"),
+    })
+    const result = await handler.callTool("set_brand_profile", {
+      projectId,
+      ...(patch ?? {}),
+    })
+    console.log(JSON.stringify(result, null, 2))
+    return
+  }
+  throw new Error(
+    "Usage: kanban-agent brand <get|set|clear> --project <id> [--name <text>] [--subtitle <text>] [--client <text>] [--logo <url>] [--primary <#rrggbb>] [--secondary <#rrggbb>] [--footer <text>]",
+  )
 }
 
 async function cmdSkill(sub: string | undefined, flags: Map<string, string | true>): Promise<void> {
@@ -487,6 +531,9 @@ async function main(): Promise<void> {
       return
     case "summary":
       await cmdSummary(flags)
+      return
+    case "brand":
+      await cmdBrand(sub, flags)
       return
     case "skill":
       await cmdSkill(sub, flags)

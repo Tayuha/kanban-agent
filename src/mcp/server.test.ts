@@ -7,6 +7,7 @@ import { promisify } from "node:util"
 import { afterEach, describe, expect, it } from "vitest"
 import { startKanbanServer, type KanbanServer } from "../server/http.ts"
 import { isGitRepo } from "../server/git.ts"
+import { ProjectRegistry } from "../server/registry.ts"
 import { KanbanMcpHandler, runMcpStdio } from "./server.ts"
 
 const execFileAsync = promisify(execFile)
@@ -89,7 +90,7 @@ describe("MCP stdio server", () => {
     expect((initRes?.result as { protocolVersion: string }).protocolVersion).toBe("2025-03-26")
 
     const listToolsRes = await waitFor(2)
-    expect((listToolsRes?.result as { tools: unknown[] }).tools).toHaveLength(12)
+    expect((listToolsRes?.result as { tools: unknown[] }).tools).toHaveLength(13)
 
     const createRes = await waitFor(4)
     const createdText = (createRes?.result as { content: [{ text: string }] }).content[0].text
@@ -389,5 +390,37 @@ describe("MCP stdio server", () => {
     expect(offlineRelease.released).toBe(false)
     expect(offlineRelease.offline).toBe(true)
     expect(offlineRelease.note).toBeTruthy()
+  })
+
+  it("supports set_brand_profile across any MCP harness and rejects unsafe logo URLs", async () => {
+    const configDir = await makeTempDir("ka-mcp-brand-cfg-")
+    const dataDir = await makeTempDir("ka-mcp-brand-data-")
+    const projectDir = await makeTempDir("ka-mcp-brand-proj-")
+    const registry = new ProjectRegistry({ configDir, dataDir })
+    await registry.load()
+    const { project } = await registry.addProject(projectDir, { name: "Studio X" })
+
+    const handler = new KanbanMcpHandler({ configDir, dataDir })
+    const saved = (await handler.callTool("set_brand_profile", {
+      projectId: project.id,
+      name: "Studio X Arquitetura",
+      subtitle: "Residencial & Comercial",
+      clientName: "Residência Sol",
+      primaryColor: "#1E3A5F",
+      logoUrl: "javascript:alert(1)",
+      footerText: "contato@studiox.example",
+    })) as { projectId: string; brandProfile: Record<string, string> | null }
+
+    expect(saved.projectId).toBe(project.id)
+    expect(saved.brandProfile?.name).toBe("Studio X Arquitetura")
+    expect(saved.brandProfile?.primaryColor).toBe("#1e3a5f")
+    expect(saved.brandProfile?.logoUrl).toBeUndefined()
+    expect(saved.brandProfile?.footerText).toBe("contato@studiox.example")
+
+    const cleared = (await handler.callTool("set_brand_profile", {
+      projectId: project.id,
+      clear: true,
+    })) as { brandProfile: null }
+    expect(cleared.brandProfile).toBeNull()
   })
 })

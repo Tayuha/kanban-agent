@@ -19,6 +19,18 @@ export type Tag = {
   id: string
   name: string
   color: string
+  /** Optional flag to hide/ignore a tag in client-facing summaries (defaults to true). */
+  clientVisible?: boolean
+}
+
+export type BrandProfile = {
+  name?: string
+  subtitle?: string
+  logoUrl?: string
+  primaryColor?: string
+  secondaryColor?: string
+  clientName?: string
+  footerText?: string
 }
 
 export type WorktreeMode = "branch" | "detached"
@@ -178,6 +190,8 @@ export type Board = {
   automations?: readonly BoardAutomationRule[]
   /** Optional reusable task templates (capped at 50 per board). */
   taskTemplates?: readonly TaskTemplate[]
+  /** Optional customizable brand identity for client-facing summaries and PDF reports. */
+  brandProfile?: BrandProfile
   tasks: readonly Task[]
 }
 

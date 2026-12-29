@@ -4,7 +4,30 @@
 
 ## 1. MCP Server (`kanban-agent mcp`)
 
-Configure your agent's MCP settings:
+Any MCP-compatible harness can use the exact same zero-dependency stdio server (`kanban-agent mcp`).
+
+### OpenCode (`opencode.json`)
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "kanban-agent": {
+      "type": "local",
+      "command": ["kanban-agent", "mcp"],
+      "enabled": true
+    }
+  }
+}
+```
+
+### Claude Code
+
+```bash
+claude mcp add kanban-agent -- kanban-agent mcp
+```
+
+### Codex, Gemini CLI, Cursor, Antigravity & other `mcpServers` clients
 
 ```json
 {
@@ -19,14 +42,19 @@ Configure your agent's MCP settings:
 
 ### Exposed tools
 
+- `get_server_status()` — checks whether the local server is running and returns its URL, port, project count, and start command.
 - `list_projects()` — returns registered projects with IDs, roots, git status, and board file status.
 - `list_tasks({ projectId, categoryId?, query?, tagIds?, includeArchived? })` — lists tasks plus columns and tags.
 - `get_task({ projectId, taskId })` — returns task metadata, live status (when server is running), and git changes.
-- `create_task({ projectId, title, branch?, baseBranch?, categoryId?, notes?, prompt?, harness?, externalUrl?, tagIds?, makeWorktree?, worktreeMode? })`
-- `update_task({ projectId, taskId, title?, notes?, prompt?, harness?, externalUrl?, categoryId?, tagIds?, manualTodos? })`
+- `create_task({ projectId, title, branch?, baseBranch?, categoryId?, notes?, prompt?, harness?, model?, externalUrl?, revision?, dueDate?, assignee?, approvalStatus?, blockedBy?, directory?, tagIds?, makeWorktree?, worktreeMode? })`
+- `update_task({ projectId, taskId, title?, notes?, prompt?, harness?, model?, externalUrl?, revision?, dueDate?, assignee?, approvalStatus?, blockedBy?, directory?, categoryId?, tagIds?, manualTodos? })`
 - `move_task({ projectId, taskId, categoryId, index? })`
 - `archive_task({ projectId, taskId, archived? })`
-- `report_task_status({ status, taskId?, projectId?, cwd?, harness?, sessionId?, sessionTitle?, cost?, todos?, subagents? })`
+- `report_task_status({ status, taskId?, projectId?, cwd?, harness?, model?, sessionId?, sessionTitle?, cost?, todos?, subagents? })`
+- `export_task_brief({ projectId, taskId, locale? })` — exports a self-contained Markdown brief for any model or CLI.
+- `claim_next_task({ projectId, categoryId?, tagIds?, owner?, harness?, model?, ttlMs? })` — atomically claims the next eligible unblocked task with a TTL lock.
+- `release_task_claim({ projectId, taskId, owner? })` — releases an active claim lock.
+- `set_brand_profile({ projectId, name?, subtitle?, logoUrl?, primaryColor?, secondaryColor?, clientName?, footerText?, clear? })` — configures or clears the brand identity used in client-facing PDF/print and Markdown summaries.
 
 When `kanban-agent serve` is running, the MCP server authenticates using `~/.config/kanban-agent/server.json` so browser views update immediately via SSE. When `serve` is stopped, board tools fall back to reading and writing `kanban-board.json` directly.
 

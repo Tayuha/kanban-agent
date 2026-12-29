@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { addTag, archiveTask, createTask, defaultBoard, presetCategories } from "./board.ts"
+import { addTag, archiveTask, createTask, defaultBoard, presetCategories, setBrandProfile, updateTag } from "./board.ts"
 import { buildClientSummary, renderClientSummaryMarkdown, summaryFileName } from "./summary.ts"
 import type { Board } from "./types.ts"
 
@@ -378,5 +378,54 @@ describe("client summary", () => {
     )
     expect(summaryFileName("!!!", "2026-05-15", "pt-BR")).toBe("projeto-resumo-2026-05-15.md")
     expect(summaryFileName("   ", "2026-05-15", "en")).toBe("projeto-summary-2026-05-15.md")
+  })
+
+  it("supports clientVisible tags, overlap detection, uniquePrimaryTag, and brandProfile", () => {
+    let { board, tagIds } = makeArchitectureBoard()
+    board = updateTag(board, PROJECT_ID, tagIds.est, { clientVisible: false })
+    board = setBrandProfile(board, {
+      name: "Studio Horizonte",
+      subtitle: "Arquitetura & Engenharia",
+      clientName: "Família Souza",
+      primaryColor: "#1e3a5f",
+      footerText: "studiohorizonte.example",
+    })
+
+    const hiddenReport = buildClientSummary(board, PROJECT_ID, {
+      projectName: PROJECT_NAME,
+      mode: "simple",
+      locale: "pt-BR",
+      now: FIXED_NOW,
+    })
+    expect(hiddenReport.hiddenDisciplineCount).toBe(1)
+    expect(hiddenReport.disciplines.some((d) => d.tagID === tagIds.est)).toBe(false)
+    expect(hiddenReport.brandProfile?.name).toBe("Studio Horizonte")
+
+    const md = renderClientSummaryMarkdown(hiddenReport)
+    expect(md).toContain("# Studio Horizonte — Casa Jardim")
+    expect(md).toContain("*Arquitetura & Engenharia*")
+    expect(md).toContain("Cliente / Obra: Família Souza")
+    expect(md).toContain("| **Total único** | **4** |")
+    expect(md).toContain("*studiohorizonte.example*")
+
+    board = updateTag(board, PROJECT_ID, tagIds.est, { clientVisible: true })
+    const overlapReport = buildClientSummary(board, PROJECT_ID, {
+      projectName: PROJECT_NAME,
+      mode: "simple",
+      locale: "en",
+      now: FIXED_NOW,
+    })
+    expect(overlapReport.hasTagOverlap).toBe(true)
+    expect(overlapReport.disciplineTotalTasksSum).toBeGreaterThan(overlapReport.totalTasks)
+
+    const uniqueReport = buildClientSummary(board, PROJECT_ID, {
+      projectName: PROJECT_NAME,
+      mode: "simple",
+      locale: "en",
+      uniquePrimaryTag: true,
+      now: FIXED_NOW,
+    })
+    expect(uniqueReport.hasTagOverlap).toBe(false)
+    expect(uniqueReport.disciplineTotalTasksSum).toBe(uniqueReport.totalTasks)
   })
 })

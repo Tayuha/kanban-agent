@@ -1,4 +1,5 @@
-import { For, Show, createMemo, createSignal } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js"
+import { normalizeBrandProfile, setBrandProfile, tagsOf, updateTag } from "../../shared/board.ts"
 import {
   buildClientSummary,
   renderClientSummaryMarkdown,
@@ -21,6 +22,79 @@ export function ClientSummaryDialog(props: {
   const [includeChecklist, setIncludeChecklist] = createSignal(true)
   const [includeNotes, setIncludeNotes] = createSignal(true)
   const [includeEmpty, setIncludeEmpty] = createSignal(true)
+  const [uniquePrimaryTag, setUniquePrimaryTag] = createSignal(false)
+  const [showBrandEditor, setShowBrandEditor] = createSignal(false)
+
+  const currentBoard = () => app.board(props.projectID)
+  const projectTags = () => tagsOf(currentBoard(), props.projectID)
+  const savedBrand = () => currentBoard().brandProfile
+
+  const [brandName, setBrandName] = createSignal("")
+  const [brandSubtitle, setBrandSubtitle] = createSignal("")
+  const [brandClient, setBrandClient] = createSignal("")
+  const [brandLogo, setBrandLogo] = createSignal("")
+  const [brandPrimary, setBrandPrimary] = createSignal("#2563eb")
+  const [brandSecondary, setBrandSecondary] = createSignal("#0f172a")
+  const [brandFooter, setBrandFooter] = createSignal("")
+
+  createEffect(() => {
+    const b = savedBrand()
+    setBrandName(b?.name ?? "")
+    setBrandSubtitle(b?.subtitle ?? "")
+    setBrandClient(b?.clientName ?? "")
+    setBrandLogo(b?.logoUrl ?? "")
+    setBrandPrimary(b?.primaryColor ?? "#2563eb")
+    setBrandSecondary(b?.secondaryColor ?? "#0f172a")
+    setBrandFooter(b?.footerText ?? "")
+  })
+
+  const liveBrand = createMemo(() => {
+    if (showBrandEditor()) {
+      return normalizeBrandProfile({
+        name: brandName(),
+        subtitle: brandSubtitle(),
+        clientName: brandClient(),
+        logoUrl: brandLogo(),
+        primaryColor: brandPrimary(),
+        secondaryColor: brandSecondary(),
+        footerText: brandFooter(),
+      })
+    }
+    return savedBrand()
+  })
+
+  const saveBrand = async () => {
+    const next = normalizeBrandProfile({
+      name: brandName(),
+      subtitle: brandSubtitle(),
+      clientName: brandClient(),
+      logoUrl: brandLogo(),
+      primaryColor: brandPrimary(),
+      secondaryColor: brandSecondary(),
+      footerText: brandFooter(),
+    })
+    await app.saveBoard(props.projectID, setBrandProfile(currentBoard(), next))
+    app.toast("success", app.t("summary.brand.saved"))
+  }
+
+  const clearBrand = async () => {
+    await app.saveBoard(props.projectID, setBrandProfile(currentBoard(), null))
+    setBrandName("")
+    setBrandSubtitle("")
+    setBrandClient("")
+    setBrandLogo("")
+    setBrandPrimary("#2563eb")
+    setBrandSecondary("#0f172a")
+    setBrandFooter("")
+    app.toast("default", app.t("summary.brand.cleared"))
+  }
+
+  const toggleTagVisible = (tagID: string, currentlyVisible: boolean) => {
+    void app.saveBoard(
+      props.projectID,
+      updateTag(currentBoard(), props.projectID, tagID, { clientVisible: !currentlyVisible }),
+    )
+  }
 
   const projectName = () =>
     app.projects().find((p) => p.id === props.projectID)?.name ??
@@ -28,13 +102,15 @@ export function ClientSummaryDialog(props: {
     props.projectID
 
   const report = createMemo(() =>
-    buildClientSummary(app.board(props.projectID), props.projectID, {
+    buildClientSummary(currentBoard(), props.projectID, {
       projectName: projectName(),
       mode: app.kanbanMode(props.projectID),
       locale: app.locale(),
       includeEmptyStages: includeEmpty(),
       includeNotes: includeNotes(),
       includeChecklistItems: includeChecklist(),
+      uniquePrimaryTag: uniquePrimaryTag(),
+      brandProfile: liveBrand(),
       tagIDs: props.tagIDs,
     }),
   )
@@ -46,6 +122,16 @@ export function ClientSummaryDialog(props: {
       includeChecklistItems: includeChecklist(),
     }),
   )
+
+  // Always switch to the formatted preview before printing so raw Markdown is never printed.
+  const handlePrint = () => {
+    if (tab() !== "preview") {
+      setTab("preview")
+      requestAnimationFrame(() => requestAnimationFrame(() => window.print()))
+      return
+    }
+    window.print()
+  }
 
   const downloadMarkdown = () => {
     const current = report()
@@ -89,7 +175,7 @@ export function ClientSummaryDialog(props: {
           <Button
             variant="neutral"
             data-action="print-summary"
-            onClick={() => window.print()}
+            onClick={handlePrint}
           >
             {app.t("summary.print")}
           </Button>
@@ -153,24 +239,198 @@ export function ClientSummaryDialog(props: {
               />
               <span>{app.t("summary.options.includeEmpty")}</span>
             </label>
+            <label class="kb-summary-toggle">
+              <input
+                type="checkbox"
+                data-summary-option="unique-primary"
+                checked={uniquePrimaryTag()}
+                onChange={(e) => setUniquePrimaryTag(e.currentTarget.checked)}
+              />
+              <span>{app.t("summary.options.uniquePrimaryTag")}</span>
+            </label>
+            <Button
+              variant={showBrandEditor() ? "contrast" : "ghost"}
+              size="small"
+              data-action="toggle-brand-editor"
+              onClick={() => setShowBrandEditor((v) => !v)}
+            >
+              {app.t("summary.brand.toggle")}
+            </Button>
           </div>
         </div>
 
-        <Show when={tab() === "preview"}>
-          <div class="kb-summary-printable" data-summary-preview="true" role="tabpanel">
-            <header class="kb-summary-head">
-              <div class="kb-summary-head-main">
-                <h3 class="kb-summary-project">{report().projectName}</h3>
-                <div class="kb-summary-meta">
-                  <span>{app.t("summary.generatedAt", { date: report().generatedDate })}</span>
-                  <Show when={report().activeTagNames.length > 0}>
-                    <span class="kb-chip">
-                      {app.t("summary.activeFilter", { tags: report().activeTagNames.join(", ") })}
-                    </span>
+        <Show when={showBrandEditor()}>
+          <section class="kb-summary-brand-editor" data-summary-brand-editor="true">
+            <div class="kb-section-head">
+              <span class="kb-section-title">{app.t("summary.brand.title")}</span>
+              <span class="kb-foot-grow" />
+              <Button variant="ghost" size="small" data-action="clear-brand" onClick={() => void clearBrand()}>
+                {app.t("summary.brand.clear")}
+              </Button>
+              <Button variant="contrast" size="small" data-action="save-brand" onClick={() => void saveBrand()}>
+                {app.t("summary.brand.save")}
+              </Button>
+            </div>
+            <p class="kb-note">{app.t("summary.brand.hint")}</p>
+            <div class="kb-summary-brand-grid">
+              <label class="kb-field">
+                <span>{app.t("summary.brand.name")}</span>
+                <input
+                  type="text"
+                  data-brand-input="name"
+                  value={brandName()}
+                  onInput={(e) => setBrandName(e.currentTarget.value)}
+                />
+              </label>
+              <label class="kb-field">
+                <span>{app.t("summary.brand.subtitle")}</span>
+                <input
+                  type="text"
+                  data-brand-input="subtitle"
+                  value={brandSubtitle()}
+                  onInput={(e) => setBrandSubtitle(e.currentTarget.value)}
+                />
+              </label>
+              <label class="kb-field">
+                <span>{app.t("summary.brand.client")}</span>
+                <input
+                  type="text"
+                  data-brand-input="client"
+                  value={brandClient()}
+                  onInput={(e) => setBrandClient(e.currentTarget.value)}
+                />
+              </label>
+              <label class="kb-field">
+                <span>{app.t("summary.brand.logoUrl")}</span>
+                <input
+                  type="url"
+                  data-brand-input="logo"
+                  placeholder="https://... or data:image/png;base64,..."
+                  value={brandLogo()}
+                  onInput={(e) => setBrandLogo(e.currentTarget.value)}
+                />
+              </label>
+              <label class="kb-field">
+                <span>{app.t("summary.brand.primaryColor")}</span>
+                <div class="kb-color-pair">
+                  <input
+                    class="kb-color"
+                    type="color"
+                    value={brandPrimary()}
+                    onChange={(e) => setBrandPrimary(e.currentTarget.value)}
+                  />
+                  <input
+                    type="text"
+                    data-brand-input="primary"
+                    value={brandPrimary()}
+                    onInput={(e) => setBrandPrimary(e.currentTarget.value)}
+                  />
+                </div>
+              </label>
+              <label class="kb-field">
+                <span>{app.t("summary.brand.secondaryColor")}</span>
+                <div class="kb-color-pair">
+                  <input
+                    class="kb-color"
+                    type="color"
+                    value={brandSecondary()}
+                    onChange={(e) => setBrandSecondary(e.currentTarget.value)}
+                  />
+                  <input
+                    type="text"
+                    data-brand-input="secondary"
+                    value={brandSecondary()}
+                    onInput={(e) => setBrandSecondary(e.currentTarget.value)}
+                  />
+                </div>
+              </label>
+              <label class="kb-field kb-summary-brand-full">
+                <span>{app.t("summary.brand.footer")}</span>
+                <input
+                  type="text"
+                  data-brand-input="footer"
+                  value={brandFooter()}
+                  onInput={(e) => setBrandFooter(e.currentTarget.value)}
+                />
+              </label>
+            </div>
+          </section>
+        </Show>
+
+        <Show when={projectTags().length > 0}>
+          <div class="kb-summary-tag-vis" data-summary-tag-visibility="true">
+            <span class="kb-summary-tag-vis-label">{app.t("summary.tags.visibilityTitle")}:</span>
+            <div class="kb-summary-tag-vis-list">
+              <For each={projectTags()}>
+                {(tag) => {
+                  const visible = () => tag.clientVisible !== false
+                  return (
+                    <button
+                      type="button"
+                      class="kb-summary-tag-chip"
+                      data-visible={visible() ? "true" : "false"}
+                      style={{ "--kb-tag": tag.color }}
+                      title={app.t(visible() ? "tags.clientVisible" : "tags.clientHidden")}
+                      onClick={() => toggleTagVisible(tag.id, visible())}
+                    >
+                      <span class="kb-col-dot" style={{ background: tag.color }} aria-hidden="true" />
+                      <span>{tag.name}</span>
+                      <span class="kb-summary-tag-chip-state">
+                        {visible() ? "✓" : "✕"}
+                      </span>
+                    </button>
+                  )
+                }}
+              </For>
+            </div>
+          </div>
+        </Show>
+
+        <div
+          class="kb-summary-printable"
+          data-summary-preview="true"
+          hidden={tab() !== "preview"}
+          role="tabpanel"
+          style={
+            report().brandProfile?.primaryColor || report().brandProfile?.secondaryColor
+              ? {
+                  "--kb-brand-primary": report().brandProfile?.primaryColor ?? "var(--kb-accent)",
+                  "--kb-brand-secondary": report().brandProfile?.secondaryColor ?? "var(--kb-fg)",
+                }
+              : undefined
+          }
+        >
+          <header class="kb-summary-head" data-branded={report().brandProfile ? "true" : undefined}>
+            <Show when={report().brandProfile?.logoUrl}>
+              {(logo) => (
+                <img class="kb-summary-brand-logo" src={logo()} alt={report().brandProfile?.name ?? ""} />
+              )}
+            </Show>
+            <div class="kb-summary-head-main">
+              <Show when={report().brandProfile?.name}>
+                <div class="kb-summary-brand-eyebrow">
+                  <strong>{report().brandProfile!.name}</strong>
+                  <Show when={report().brandProfile?.subtitle}>
+                    <span> · {report().brandProfile!.subtitle}</span>
                   </Show>
                 </div>
+              </Show>
+              <h3 class="kb-summary-project">{report().projectName}</h3>
+              <div class="kb-summary-meta">
+                <Show when={report().brandProfile?.clientName}>
+                  <span>
+                    {app.t("summary.brand.client")}: <strong>{report().brandProfile!.clientName}</strong>
+                  </span>
+                </Show>
+                <span>{app.t("summary.generatedAt", { date: report().generatedDate })}</span>
+                <Show when={report().activeTagNames.length > 0}>
+                  <span class="kb-chip">
+                    {app.t("summary.activeFilter", { tags: report().activeTagNames.join(", ") })}
+                  </span>
+                </Show>
               </div>
-            </header>
+            </div>
+          </header>
 
             <section class="kb-summary-kpis" aria-label={app.t("summary.section.overview")}>
               <div class="kb-summary-kpi">
@@ -262,8 +522,45 @@ export function ClientSummaryDialog(props: {
                         )}
                       </For>
                     </tbody>
+                    <tfoot>
+                      <tr class="kb-summary-total-row" data-summary-unique-total="true">
+                        <td><strong>{app.t("summary.col.uniqueTotal")}</strong></td>
+                        <td class="kb-summary-num"><strong>{report().totalTasks}</strong></td>
+                        <td class="kb-summary-num"><strong>{report().completedStageTasks}</strong></td>
+                        <td class="kb-summary-num">
+                          <strong>{report().checklistDone}/{report().checklistTotal}</strong>
+                        </td>
+                        <td>
+                          <div class="kb-summary-bar-cell">
+                            <div class="kb-summary-bar" aria-hidden="true">
+                              <span
+                                class="kb-summary-bar-fill"
+                                style={{
+                                  width: `${report().checklistPercent}%`,
+                                  background: report().brandProfile?.primaryColor ?? "var(--kb-accent)",
+                                }}
+                              />
+                            </div>
+                            <span class="kb-summary-pct"><strong>{report().checklistPercent}%</strong></span>
+                          </div>
+                        </td>
+                      </tr>
+                    </tfoot>
                   </table>
                 </div>
+                <Show when={report().hasTagOverlap}>
+                  <p class="kb-note kb-summary-overlap-note" data-summary-overlap="true">
+                    {app.t("summary.overlapWarning", {
+                      sum: report().disciplineTotalTasksSum,
+                      unique: report().totalTasks,
+                    })}
+                  </p>
+                </Show>
+                <Show when={report().hiddenDisciplineCount > 0}>
+                  <p class="kb-note kb-summary-overlap-note">
+                    {app.t("summary.tags.hiddenHint", { count: report().hiddenDisciplineCount })}
+                  </p>
+                </Show>
               </section>
             </Show>
 
@@ -409,11 +706,16 @@ export function ClientSummaryDialog(props: {
                 </div>
               </Show>
             </section>
+
+            <Show when={report().brandProfile?.footerText}>
+              <footer class="kb-summary-brand-footer" data-summary-brand-footer="true">
+                {report().brandProfile!.footerText}
+              </footer>
+            </Show>
           </div>
-        </Show>
 
         <Show when={tab() === "markdown"}>
-          <div role="tabpanel" data-summary-markdown="true">
+          <div role="tabpanel" class="kb-summary-markdown-pane" data-summary-markdown="true">
             <pre class="kb-code-block kb-summary-md-pre">{markdown()}</pre>
           </div>
         </Show>

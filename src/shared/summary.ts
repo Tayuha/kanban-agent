@@ -1,7 +1,7 @@
-import { blockingTasks, categories, dueDateState, slugify, tagsOf, taskTags } from "./board.ts"
+import { blockingTasks, categories, dueDateState, normalizeBrandProfile, slugify, tagsOf, taskTags } from "./board.ts"
 import { t } from "./i18n.ts"
 import { matchesTags } from "./select.ts"
-import type { ApprovalStatus, Board, KanbanMode, Locale, Tag, Task, TodoItem } from "./types.ts"
+import type { ApprovalStatus, Board, BrandProfile, KanbanMode, Locale, Tag, Task, TodoItem } from "./types.ts"
 
 export type ClientSummaryOptions = {
   projectName: string
@@ -11,6 +11,10 @@ export type ClientSummaryOptions = {
   includeEmptyStages?: boolean
   includeNotes?: boolean
   includeChecklistItems?: boolean
+  /** Count each task only under its first client-visible tag to avoid double-counting. */
+  uniquePrimaryTag?: boolean
+  /** Optional brand profile override; defaults to board.brandProfile. */
+  brandProfile?: BrandProfile
   tagIDs?: readonly string[]
   now?: Date
 }
@@ -77,6 +81,11 @@ export type ClientSummaryReport = {
   checklistPercent: number
   stages: StageSummary[]
   disciplines: DisciplineSummary[]
+  disciplineTotalTasksSum: number
+  hasTagOverlap: boolean
+  uniquePrimaryTag: boolean
+  hiddenDisciplineCount: number
+  brandProfile?: BrandProfile
   activeTagNames: string[]
 }
 
@@ -118,11 +127,14 @@ export function buildClientSummary(
   const includeEmptyStages = options.includeEmptyStages !== false
   const includeNotes = options.includeNotes !== false
   const includeChecklistItems = options.includeChecklistItems !== false
+  const uniquePrimaryTag = options.uniquePrimaryTag === true
+  const brandProfile = normalizeBrandProfile(options.brandProfile ?? board.brandProfile)
   const filterTagIDs = options.tagIDs ?? []
 
   const cols = categories(board, projectID)
   const projectTags = tagsOf(board, projectID)
   const tagByID = new Map(projectTags.map((tag) => [tag.id, tag]))
+  const hiddenDisciplineCount = projectTags.filter((tag) => tag.clientVisible === false).length
 
   const activeTagNames: string[] = []
   const seenFilter = new Set<string>()
@@ -181,6 +193,9 @@ export function buildClientSummary(
       const checklistTotal = items.length
       const checklistDone = items.filter(isItemDone).length
       const tags = taskTags(board, task)
+      const clientVisibleTags = tags.filter((tag) => tag.clientVisible !== false)
+      const countedTags =
+        uniquePrimaryTag && clientVisibleTags.length > 0 ? [clientVisibleTags[0]!] : clientVisibleTags
       const dueState = dueDateState(task.dueDate, now)
       const blockedByCount = blockingTasks(board, task).length
 
@@ -199,13 +214,13 @@ export function buildClientSummary(
       stageChecklistDone += checklistDone
       stageChecklistTotal += checklistTotal
 
-      if (tags.length === 0) {
+      if (countedTags.length === 0) {
         untaggedTotal += 1
         if (isFinal) untaggedCompleted += 1
         untaggedDone += checklistDone
         untaggedChecklistTotal += checklistTotal
       } else {
-        for (const tag of tags) {
+        for (const tag of countedTags) {
           const existing = disciplineAccum.get(tag.id)
           if (existing) {
             existing.totalTasks += 1
@@ -289,6 +304,9 @@ export function buildClientSummary(
     })
   }
 
+  const disciplineTotalTasksSum = disciplines.reduce((sum, entry) => sum + entry.totalTasks, 0)
+  const hasTagOverlap = !uniquePrimaryTag && disciplineTotalTasksSum > totalTasks
+
   return {
     projectName: options.projectName,
     mode: options.mode,
@@ -305,6 +323,11 @@ export function buildClientSummary(
     checklistPercent: percent(overallChecklistDone, overallChecklistTotal),
     stages,
     disciplines,
+    disciplineTotalTasksSum,
+    hasTagOverlap,
+    uniquePrimaryTag,
+    hiddenDisciplineCount,
+    ...(brandProfile ? { brandProfile } : {}),
     activeTagNames,
   }
 }
@@ -323,10 +346,20 @@ export function renderClientSummaryMarkdown(
   const includeChecklistItems = options?.includeChecklistItems ?? true
 
   const lines: string[] = []
-  lines.push(`# ${t("summary.md.title", { project: report.projectName }, locale)}`)
+  const brand = report.brandProfile
+  if (brand?.name) {
+    lines.push(`# ${brand.name} — ${t("summary.md.title", { project: report.projectName }, locale)}`)
+    if (brand.subtitle) lines.push(`*${brand.subtitle}*`)
+  } else {
+    lines.push(`# ${t("summary.md.title", { project: report.projectName }, locale)}`)
+  }
   lines.push("")
 
-  const metaParts = [t("summary.generatedAt", { date: report.generatedDate }, locale)]
+  const metaParts: string[] = []
+  if (brand?.clientName) {
+    metaParts.push(`${t("summary.brand.client", undefined, locale)}: ${brand.clientName}`)
+  }
+  metaParts.push(t("summary.generatedAt", { date: report.generatedDate }, locale))
   if (report.activeTagNames.length > 0) {
     metaParts.push(t("summary.activeFilter", { tags: report.activeTagNames.join(", ") }, locale))
   }
@@ -367,6 +400,15 @@ export function renderClientSummaryMarkdown(
         `| ${escapeTableCell(discipline.name)} | ${discipline.totalTasks} | ${discipline.completedStageTasks} | ${discipline.checklistDone}/${discipline.checklistTotal} | ${discipline.checklistPercent}% |`,
       )
     }
+    lines.push(
+      `| **${t("summary.col.uniqueTotal", undefined, locale)}** | **${report.totalTasks}** | **${report.completedStageTasks}** | **${report.checklistDone}/${report.checklistTotal}** | **${report.checklistPercent}%** |`,
+    )
+    if (report.hasTagOverlap) {
+      lines.push("")
+      lines.push(
+        `_${t("summary.overlapWarning", { sum: report.disciplineTotalTasksSum, unique: report.totalTasks }, locale)}_`,
+      )
+    }
   }
 
   const visibleStages = includeEmptyStages
@@ -378,7 +420,13 @@ export function renderClientSummaryMarkdown(
     lines.push(`## ${t("summary.section.stages", undefined, locale)}`)
     lines.push("")
     lines.push(`_${t("summary.noTasks", undefined, locale)}_`)
-    return `${lines.join("\n")}\n`
+    if (brand?.footerText) {
+    lines.push("")
+    lines.push("---")
+    lines.push(`*${brand.footerText}*`)
+  }
+
+  return `${lines.join("\n")}\n`
   }
 
   for (const stage of visibleStages) {
@@ -437,6 +485,12 @@ export function renderClientSummaryMarkdown(
         }
       }
     }
+  }
+
+  if (brand?.footerText) {
+    lines.push("")
+    lines.push("---")
+    lines.push(`*${brand.footerText}*`)
   }
 
   return `${lines.join("\n")}\n`
