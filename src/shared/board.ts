@@ -1847,6 +1847,84 @@ export function moveTaskToCategory(board: Board, taskID: string, delta: number, 
   return moveTask(board, taskID, target.id, Number.MAX_SAFE_INTEGER, now)
 }
 
+export type RejectTaskForFixesOptions = {
+  feedback: string
+  checklistItems?: readonly string[]
+  targetCategoryID?: string
+}
+
+/**
+ * Sends a QA card back for fixes:
+ * - sets approvalStatus to "changes_requested"
+ * - moves the card to targetCategoryID (defaults to the project's first column)
+ * - appends a structured "[QA Changes Requested]" block to notes and prompt
+ * - appends unchecked manualTodos for each checklist item and records an activity event
+ */
+export function rejectTaskForFixes(
+  board: Board,
+  taskID: string,
+  options: RejectTaskForFixesOptions,
+  now = Date.now(),
+): Board {
+  const task = board.tasks.find((item) => item.id === taskID)
+  if (!task) return board
+  const feedback = (options.feedback ?? "").trim()
+  if (!feedback) return board
+  const columns = sortedCategories(categorySet(board, task.projectID))
+  if (columns.length === 0) return board
+  const target =
+    (options.targetCategoryID
+      ? columns.find((category) => category.id === options.targetCategoryID)
+      : undefined) ?? columns[0]!
+  const checklistItems = (options.checklistItems ?? [])
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0)
+  const blockLines = ["[QA Changes Requested]", feedback]
+  if (checklistItems.length > 0) {
+    blockLines.push("", "Checklist:", ...checklistItems.map((item) => `- [ ] ${item}`))
+  }
+  const block = blockLines.join("\n")
+  const appendBlock = (existing: string | undefined): string => {
+    const trimmed = existing?.trim()
+    return trimmed ? `${trimmed}\n\n${block}` : block
+  }
+  const nextNotes = appendBlock(task.notes)
+  const nextPrompt = appendBlock(task.prompt)
+  const nextTodos: TodoItem[] = [
+    ...(task.manualTodos ?? []).map((item) => ({ ...item })),
+    ...checklistItems.map((content) => ({
+      content,
+      status: "pending" as const,
+      completed: false,
+    })),
+  ]
+  const moved = target.id === task.categoryID ? board : moveTask(board, taskID, target.id, Number.MAX_SAFE_INTEGER, now)
+  return {
+    ...moved,
+    tasks: moved.tasks.map((item) => {
+      if (item.id !== taskID) return item
+      const { manualTodos: _oldManualTodos, ...rest } = item
+      const activity = pushActivity(
+        item.activity,
+        makeActivityEvent("approval", now, {
+          from: item.approvalStatus,
+          to: "changes_requested",
+          detail: feedback,
+        }),
+      )
+      return {
+        ...rest,
+        notes: nextNotes,
+        prompt: nextPrompt,
+        ...(nextTodos.length > 0 ? { manualTodos: nextTodos } : {}),
+        approvalStatus: "changes_requested",
+        activity,
+        updatedAt: now,
+      }
+    }),
+  }
+}
+
 export function archiveTask(board: Board, taskID: string, now = Date.now()): Board {
   return {
     ...board,

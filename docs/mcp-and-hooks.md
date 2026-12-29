@@ -75,6 +75,7 @@ claude mcp add kanban-agent -- kanban-agent mcp
 - `create_task({ projectId, title, branch?, baseBranch?, categoryId?, notes?, prompt?, harness?, model?, externalUrl?, revision?, dueDate?, assignee?, approvalStatus?, blockedBy?, directory?, tagIds?, makeWorktree?, worktreeMode? })`
 - `update_task({ projectId, taskId, title?, notes?, prompt?, harness?, model?, externalUrl?, revision?, dueDate?, assignee?, approvalStatus?, blockedBy?, directory?, categoryId?, tagIds?, manualTodos? })`
 - `move_task({ projectId, taskId, categoryId, index? })`
+- `reject_task({ projectId, taskId, feedback, checklistItems?, targetCategoryId? })` — rejects a QA card and returns it for fixes: sets `approvalStatus` to `changes_requested`, appends a structured `[QA Changes Requested]` block to `notes` and `prompt`, adds unchecked `manualTodos` for each checklist item, records an activity event, and moves the card to `targetCategoryId` (defaults to the first column).
 - `archive_task({ projectId, taskId, archived? })`
 - `report_task_status({ status, taskId?, projectId?, cwd?, harness?, model?, sessionId?, sessionTitle?, cost?, todos?, subagents? })`
 - `export_task_brief({ projectId, taskId, locale? })` — exports a self-contained Markdown brief for any model or CLI.
@@ -96,6 +97,7 @@ On MCP `initialize`, `kanban-agent mcp` automatically returns a default `instruc
 3. Work in an isolated git worktree and run verification gates
 4. `update_task` (`manualTodos`) + commit on card branch + `move_task` → `qa` + `report_task_status(status: "idle")`
 5. `release_task_claim` (human reviews/merges and moves to `done`, unblocking `blockedBy` dependents)
+6. If QA finds issues, use `reject_task` (or the UI's **Reject / Return for fixes** action) to record feedback, add a pending fix checklist, set `approvalStatus` to `changes_requested`, and return the card to backlog or another chosen column.
 
 ## 2. CLI Reporting (`kanban-agent report`)
 

@@ -20,6 +20,7 @@ import { api } from "../api-client.ts"
 import { useApp } from "../context.tsx"
 import { Button, IconButton, Loader } from "../ui/primitives.tsx"
 import { Progress, StatusDot } from "./common.tsx"
+import { RejectTaskDialog } from "./Dialogs.tsx"
 
 type DetailViewProps = {
   task: Task | undefined
@@ -45,6 +46,7 @@ export function DetailView(props: DetailViewProps) {
   const [diffError, setDiffError] = createSignal(false)
   const [reviewNote, setReviewNote] = createSignal("")
   const [reviewBusy, setReviewBusy] = createSignal(false)
+  const [rejectOpen, setRejectOpen] = createSignal(false)
   let request = 0
   let diffRequest = 0
   let logViewerEl: HTMLDivElement | undefined
@@ -140,6 +142,15 @@ export function DetailView(props: DetailViewProps) {
   const profiles = () => app.prefs().executionProfiles ?? []
   const modelLabel = () => live()?.model ?? props.task?.model
   const board = () => app.board(props.task?.projectID)
+  const boardColumns = () => (props.task ? categories(board(), props.task.projectID) : [])
+  const qaStage = () => {
+    const cols = boardColumns()
+    return cols.find((category) => category.id === "qa") ?? cols.find((category) => /\bqa\b|quality|review|revis/i.test(category.name))
+  }
+  const inQaStage = () => {
+    const stage = qaStage()
+    return Boolean(props.task && stage && props.task.categoryID === stage.id)
+  }
   const tags = () => (props.task ? taskTags(board(), props.task) : [])
   const blockers = () => (props.task ? blockingTasks(board(), props.task) : [])
   const blocks = () => (props.task ? dependentTasks(board(), props.task) : [])
@@ -551,8 +562,9 @@ export function DetailView(props: DetailViewProps) {
       }
     >
       {(task) => (
-        <div class={props.drawer ? "kb-detail kb-detail-drawer-inner" : "kb-detail"}>
-          <div class="kb-detail-head">
+        <>
+          <div class={props.drawer ? "kb-detail kb-detail-drawer-inner" : "kb-detail"}>
+            <div class="kb-detail-head">
             <IconButton
               icon={props.drawer ? "close" : "arrow-left"}
               label={props.drawer ? app.t("action.close") : app.t("action.back")}
@@ -633,54 +645,69 @@ export function DetailView(props: DetailViewProps) {
             </Button>
           </div>
 
-          <Show when={!isSimple() && inQaStage()}>
+          <Show when={inQaStage()}>
             <div class="kb-section kb-qa-review" data-detail="qa-review">
               <div class="kb-section-head">
                 <span class="kb-section-title">{app.t("qa.review")}</span>
                 <Show when={qaStage()}>
-                  <span class="kb-section-detail">{qaStage()!.name}</span>
+                  {(stage) => <span class="kb-section-detail">{stage().name}</span>}
                 </Show>
               </div>
               <div class="kb-qa-actions">
-                <input
-                  type="text"
-                  class="kb-input kb-qa-note"
-                  placeholder={app.t("qa.notePlaceholder")}
-                  aria-label={app.t("qa.notePlaceholder")}
-                  value={reviewNote()}
-                  onInput={(event) => setReviewNote(event.currentTarget.value)}
-                />
+                <Show when={!isSimple()}>
+                  <input
+                    type="text"
+                    class="kb-input kb-qa-note"
+                    placeholder={app.t("qa.notePlaceholder")}
+                    aria-label={app.t("qa.notePlaceholder")}
+                    value={reviewNote()}
+                    onInput={(event) => setReviewNote(event.currentTarget.value)}
+                  />
+                </Show>
                 <div class="kb-qa-buttons">
+                  <Show when={!isSimple()}>
+                    <Button
+                      variant="contrast"
+                      size="small"
+                      data-action="qa-approve"
+                      busy={reviewBusy()}
+                      disabled={!finalStage() || task().categoryID === finalStage()?.id}
+                      onClick={() => void approveTask(task())}
+                    >
+                      {app.t("qa.approve")}
+                    </Button>
+                    <Button
+                      variant="neutral"
+                      size="small"
+                      data-action="qa-request-changes"
+                      busy={reviewBusy()}
+                      disabled={!adjustmentsStage()}
+                      onClick={() => void requestAdjustments(task())}
+                    >
+                      {app.t("qa.requestChanges")}
+                    </Button>
+                  </Show>
                   <Button
-                    variant="contrast"
+                    variant="danger"
                     size="small"
-                    data-action="qa-approve"
-                    busy={reviewBusy()}
-                    disabled={!finalStage() || task().categoryID === finalStage()?.id}
-                    onClick={() => void approveTask(task())}
+                    icon="undo"
+                    data-action="qa-reject"
+                    onClick={() => setRejectOpen(true)}
                   >
-                    {app.t("qa.approve")}
+                    {app.t("qa.reject.button")}
                   </Button>
-                  <Button
-                    variant="neutral"
-                    size="small"
-                    data-action="qa-request-changes"
-                    busy={reviewBusy()}
-                    disabled={!adjustmentsStage()}
-                    onClick={() => void requestAdjustments(task())}
-                  >
-                    {app.t("qa.requestChanges")}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="small"
-                    icon="copy"
-                    data-action="qa-copy-merge"
-                    disabled={!task().branch}
-                    onClick={() => copyMergeCommand(task())}
-                  >
-                    {app.t("qa.copyMerge")}
-                  </Button>
+                  <Show when={!isSimple()}>
+                    <Button
+                      variant="ghost"
+                      size="small"
+                      icon="copy"
+                      data-action="qa-copy-merge"
+                      disabled={!task().branch}
+                      onClick={() => copyMergeCommand(task())}
+                    >
+                      {app.t("qa.copyMerge")}
+                    </Button>
+                  </Show>
                 </div>
               </div>
             </div>
@@ -1281,7 +1308,11 @@ export function DetailView(props: DetailViewProps) {
           </Show>
 
           {renderActivitySection(task())}
-        </div>
+          </div>
+          <Show when={rejectOpen()}>
+            <RejectTaskDialog task={task()} onClose={() => setRejectOpen(false)} />
+          </Show>
+        </>
       )}
     </Show>
   )

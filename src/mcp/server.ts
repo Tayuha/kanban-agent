@@ -14,6 +14,7 @@ import {
   newID,
   normalizeApprovalStatus,
   normalizeBrandProfile,
+  rejectTaskForFixes,
   restoreTask,
   setBrandProfile,
   tagsOf,
@@ -51,6 +52,7 @@ export const MCP_DEFAULT_INSTRUCTIONS = [
   "   - in-progress: active work with a TTL claim (claim_next_task) running in an isolated git worktree.",
   "   - qa: verified work (tests/build passing) awaiting human review and merge; never skip straight to done on critical tasks.",
   "   - done: merged to main; moving a card to done automatically unblocks dependent cards.",
+  "   - Rejecting QA: use reject_task when a reviewed card needs changes; it records feedback, appends a pending checklist, sets approvalStatus=changes_requested, and returns the card to backlog.",
   "2. Standard 5-step execution loop for any harness:",
   "   (a) Call claim_next_task to acquire the next unblocked card without colliding with other agents.",
   "   (b) Call move_task to in-progress and report_task_status(status: 'running', harness, model).",
@@ -198,6 +200,30 @@ export const MCP_TOOLS = [
         index: { type: "number" },
       },
       required: ["projectId", "taskId", "categoryId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "reject_task",
+    description:
+      "Reject a QA task and return it for fixes: sets approvalStatus to changes_requested, appends QA feedback and checklist items to notes and prompt, adds pending manualTodos, and moves the card to the target column (default first column).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+        taskId: { type: "string" },
+        feedback: { type: "string", description: "QA feedback explaining what must be fixed." },
+        checklistItems: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional fix checklist items; each is appended as an unchecked manual todo.",
+        },
+        targetCategoryId: {
+          type: "string",
+          description: "Optional destination column ID (defaults to the first column).",
+        },
+      },
+      required: ["projectId", "taskId", "feedback"],
       additionalProperties: false,
     },
   },
@@ -682,6 +708,29 @@ export class KanbanMcpHandler {
         if (!task) throw new Error(`Task not found: ${taskId}`)
         const index = typeof args.index === "number" && Number.isFinite(args.index) ? args.index : Number.MAX_SAFE_INTEGER
         const nextBoard = moveTask(board, taskId, categoryId, index)
+        const saved = await this.saveBoard(project, nextBoard, etag)
+        return { task: saved.tasks.find((item) => item.id === taskId) }
+      }
+
+      case "reject_task": {
+        const project = await this.requireProject(String(args.projectId ?? ""))
+        const taskId = String(args.taskId ?? "")
+        const feedback = typeof args.feedback === "string" ? args.feedback.trim() : ""
+        if (!feedback) throw new Error("feedback is required.")
+        const { board, etag } = await this.getBoard(project)
+        if (!board.tasks.some((item) => item.id === taskId)) throw new Error(`Task not found: ${taskId}`)
+        const checklistItems = Array.isArray(args.checklistItems)
+          ? args.checklistItems.filter((item): item is string => typeof item === "string")
+          : undefined
+        const targetCategoryID =
+          typeof args.targetCategoryId === "string" && args.targetCategoryId.trim()
+            ? args.targetCategoryId.trim()
+            : undefined
+        const nextBoard = rejectTaskForFixes(board, taskId, {
+          feedback,
+          checklistItems,
+          targetCategoryID,
+        })
         const saved = await this.saveBoard(project, nextBoard, etag)
         return { task: saved.tasks.find((item) => item.id === taskId) }
       }

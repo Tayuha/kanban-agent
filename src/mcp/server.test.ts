@@ -96,7 +96,9 @@ describe("MCP stdio server", () => {
     expect(initResult.instructions).toContain("qa")
 
     const listToolsRes = await waitFor(2)
-    expect((listToolsRes?.result as { tools: unknown[] }).tools).toHaveLength(16)
+    const tools = (listToolsRes?.result as { tools: Array<{ name: string }> }).tools
+    expect(tools).toHaveLength(17)
+    expect(tools.some((tool) => tool.name === "reject_task")).toBe(true)
 
     const createRes = await waitFor(4)
     const createdText = (createRes?.result as { content: [{ text: string }] }).content[0].text
@@ -323,6 +325,94 @@ describe("MCP stdio server", () => {
     expect(t1Updated.task.assignee).toBe("Carlos")
     expect(t1Updated.task.approvalStatus).toBeUndefined()
     expect(t1Updated.task.blockedBy).toBeUndefined()
+  })
+
+  it("supports reject_task with feedback, checklist items, and destination column", async () => {
+    const configDir = await makeTempDir("ka-mcp-reject-cfg-")
+    const dataDir = await makeTempDir("ka-mcp-reject-data-")
+    const projectDir = await makeTempDir("ka-mcp-reject-proj-")
+
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: true })
+    servers.push(server)
+    const { project } = await server.registry.addProject(projectDir, { kanbanMode: "simple", checkGit: isGitRepo })
+    const handler = new KanbanMcpHandler({ configDir, dataDir })
+
+    const created = (await handler.callTool("create_task", {
+      projectId: project.id,
+      title: "Needs QA fixes",
+      categoryId: "done",
+      notes: "Original notes",
+      prompt: "Original prompt",
+    })) as { task: { id: string } }
+    await handler.callTool("update_task", {
+      projectId: project.id,
+      taskId: created.task.id,
+      manualTodos: [{ content: "Existing done item", status: "completed", completed: true }],
+    })
+
+    const rejected = (await handler.callTool("reject_task", {
+      projectId: project.id,
+      taskId: created.task.id,
+      feedback: "  Fix spacing on mobile  ",
+      checklistItems: ["Adjust padding", "Run visual tests"],
+      targetCategoryId: "in-progress",
+    })) as {
+      task: {
+        categoryID: string
+        approvalStatus?: string
+        notes?: string
+        prompt?: string
+        manualTodos?: Array<{ content: string; status: string; completed: boolean }>
+        activity?: Array<{ type: string; to?: string; detail?: string }>
+      }
+    }
+    expect(rejected.task.categoryID).toBe("in-progress")
+    expect(rejected.task.approvalStatus).toBe("changes_requested")
+    expect(rejected.task.notes).toContain("Original notes")
+    expect(rejected.task.notes).toContain("[QA Changes Requested]")
+    expect(rejected.task.notes).toContain("Fix spacing on mobile")
+    expect(rejected.task.prompt).toContain("Original prompt")
+    expect(rejected.task.prompt).toContain("- [ ] Adjust padding")
+    expect(rejected.task.manualTodos).toEqual([
+      { content: "Existing done item", status: "completed", completed: true },
+      { content: "Adjust padding", status: "pending", completed: false },
+      { content: "Run visual tests", status: "pending", completed: false },
+    ])
+    expect(rejected.task.activity?.at(-1)).toMatchObject({
+      type: "approval",
+      to: "changes_requested",
+      detail: "Fix spacing on mobile",
+    })
+
+    // Default destination is the first column (todo)
+    const defaultTarget = (await handler.callTool("reject_task", {
+      projectId: project.id,
+      taskId: created.task.id,
+      feedback: "Back to backlog",
+    })) as { task: { categoryID: string } }
+    expect(defaultTarget.task.categoryID).toBe("todo")
+
+    const persisted = (await handler.callTool("get_task", {
+      projectId: project.id,
+      taskId: created.task.id,
+    })) as { task: { categoryID: string; approvalStatus?: string } }
+    expect(persisted.task.categoryID).toBe("todo")
+    expect(persisted.task.approvalStatus).toBe("changes_requested")
+
+    await expect(
+      handler.callTool("reject_task", {
+        projectId: project.id,
+        taskId: created.task.id,
+        feedback: "   ",
+      }),
+    ).rejects.toThrow(/feedback is required/)
+    await expect(
+      handler.callTool("reject_task", {
+        projectId: project.id,
+        taskId: "missing-task",
+        feedback: "Still missing",
+      }),
+    ).rejects.toThrow(/Task not found/)
   })
 
   it("supports export_task_brief, claim_next_task, and release_task_claim (online and offline)", async () => {

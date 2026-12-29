@@ -38,6 +38,7 @@ import { useApp } from "../context.tsx"
 import { Icon } from "../ui/icons.tsx"
 import { Button, Menu } from "../ui/primitives.tsx"
 import { Empty, Progress, StatusDot } from "./common.tsx"
+import { RejectTaskDialog } from "./Dialogs.tsx"
 
 type BoardViewProps = {
   projectID: string
@@ -74,6 +75,7 @@ export function BoardView(props: BoardViewProps) {
   const [dragging, setDragging] = createSignal<string | undefined>()
   const [over, setOver] = createSignal<string | undefined>()
   const [collapsedLanes, setCollapsedLanes] = createSignal<Record<string, boolean>>({})
+  const [rejectingTask, setRejectingTask] = createSignal<Task | undefined>()
 
   const groupBy = (): BoardGroupBy => props.groupBy ?? prefs().groupBy ?? "none"
   const bulkMode = () => (props.selectedIDs?.length ?? 0) > 0
@@ -855,20 +857,21 @@ export function BoardView(props: BoardViewProps) {
   }
 
   return (
-    <Show
-      when={hasMatches()}
-      fallback={
-        <Empty title={emptyTitle()} body={emptyBody()}>
-          <Show when={!anyFilterActive()}>
-            <div>
-              <Button variant="contrast" size="small" icon="plus" onClick={() => props.onNewTask(defaultCategory())}>
-                {app.t("action.newTask")}
-              </Button>
-            </div>
-          </Show>
-        </Empty>
-      }
-    >
+    <>
+      <Show
+        when={hasMatches()}
+        fallback={
+          <Empty title={emptyTitle()} body={emptyBody()}>
+            <Show when={!anyFilterActive()}>
+              <div>
+                <Button variant="contrast" size="small" icon="plus" onClick={() => props.onNewTask(defaultCategory())}>
+                  {app.t("action.newTask")}
+                </Button>
+              </div>
+            </Show>
+          </Empty>
+        }
+      >
       <Show
         when={groupBy() !== "none"}
         fallback={
@@ -1413,6 +1416,22 @@ export function BoardView(props: BoardViewProps) {
                 type="button"
                 role="menuitem"
                 class="kb-menu-item"
+                data-action="qa-reject"
+                onMouseEnter={() => setCtxSub(undefined)}
+                onClick={() => {
+                  const current = task()
+                  closeCtxMenu()
+                  setRejectingTask(current)
+                }}
+              >
+                <Icon name="undo" size="small" />
+                <span>{app.t("qa.reject.button")}</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                class="kb-menu-item"
                 onMouseEnter={() => setCtxSub(undefined)}
                 onClick={() => {
                   const current = task()
@@ -1490,6 +1509,10 @@ export function BoardView(props: BoardViewProps) {
           )
         }}
       </Show>
-    </Show>
+      </Show>
+      <Show when={rejectingTask()}>
+        {(task) => <RejectTaskDialog task={task()} onClose={() => setRejectingTask(undefined)} />}
+      </Show>
+    </>
   )
 }
