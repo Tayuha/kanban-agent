@@ -36,6 +36,15 @@ import { BOARD_FILE, MAX_BOARD_BYTES, readBoardFile, scopeProjectBoard, writeBoa
 import { ClaimManager } from "./claims.ts"
 import { createWorktree, getVcsChanges, GitError, isGitRepo, listBranches, removeWorktree } from "./git.ts"
 import {
+  checkGitHubAuth,
+  GitHubError,
+  importGitHubIssues,
+  listGitHubIssues,
+  normalizeIssueState,
+  type GitHubIssue,
+  type GitHubIssueState,
+} from "./github.ts"
+import {
   DispatchError,
   discoverHarnessAgents,
   dispatchTaskToHarness,
@@ -726,6 +735,173 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
           200,
           { projectID: project.id, board: loaded.board, etag: loaded.etag, exists: loaded.exists },
           { ETag: `"${loaded.etag}"` },
+        )
+        return
+      }
+
+      if (method === "GET" && sub === "/github/issues") {
+        const status = await checkGitHubAuth(project.root)
+        if (!status.available || !status.authenticated) {
+          sendJson(res, 200, {
+            available: status.available,
+            authenticated: status.authenticated,
+            issues: [],
+            ...(status.message ? { message: status.message } : {}),
+          })
+          return
+        }
+        const limitParam = url.searchParams.get("limit")
+        let limit: number | undefined
+        if (limitParam !== null && limitParam !== "") {
+          const parsed = Number(limitParam)
+          if (!Number.isFinite(parsed) || parsed <= 0) {
+            sendJson(res, 400, { error: "limit must be a positive number." })
+            return
+          }
+          limit = parsed
+        }
+        const stateParam = url.searchParams.get("state")
+        let state: GitHubIssueState | undefined
+        if (stateParam !== null && stateParam !== "") {
+          state = normalizeIssueState(stateParam)
+          if (!state) {
+            sendJson(res, 400, { error: "state must be 'open', 'closed', or 'all'." })
+            return
+          }
+        }
+        try {
+          const issues = await listGitHubIssues(project.root, { limit, state })
+          sendJson(res, 200, { available: true, authenticated: true, issues })
+        } catch (error) {
+          if (error instanceof GitHubError) {
+            sendJson(res, 200, {
+              available: error.code !== "gh_not_installed",
+              authenticated: error.code !== "gh_not_installed" && error.code !== "gh_unauthenticated",
+              issues: [],
+              message: error.message,
+            })
+            return
+          }
+          throw error
+        }
+        return
+      }
+
+      if (method === "POST" && sub === "/github/import") {
+        const body = await readJsonBody<{ numbers?: unknown; state?: unknown; limit?: unknown }>(req)
+        let numbers: number[] | undefined
+        if (body.numbers !== undefined) {
+          if (
+            !Array.isArray(body.numbers) ||
+            body.numbers.some((value) => typeof value !== "number" || !Number.isInteger(value) || value <= 0)
+          ) {
+            sendJson(res, 400, { error: "numbers must be an array of positive issue numbers." })
+            return
+          }
+          numbers = [...new Set(body.numbers as number[])]
+        }
+        let state: GitHubIssueState | undefined
+        if (body.state !== undefined && body.state !== null && body.state !== "") {
+          state = normalizeIssueState(body.state)
+          if (!state) {
+            sendJson(res, 400, { error: "state must be 'open', 'closed', or 'all'." })
+            return
+          }
+        }
+        let limit: number | undefined
+        if (body.limit !== undefined && body.limit !== null) {
+          if (typeof body.limit !== "number" || !Number.isFinite(body.limit) || body.limit <= 0) {
+            sendJson(res, 400, { error: "limit must be a positive number." })
+            return
+          }
+          limit = body.limit
+        }
+
+        const status = await checkGitHubAuth(project.root)
+        if (!status.available || !status.authenticated) {
+          sendJson(res, 200, {
+            available: status.available,
+            authenticated: status.authenticated,
+            imported: 0,
+            skipped: 0,
+            tasks: [],
+            ...(status.message ? { message: status.message } : {}),
+          })
+          return
+        }
+
+        const loaded = await loadProjectBoard(project)
+        if (loaded.error) {
+          sendJson(res, 422, { error: loaded.error, code: loaded.code })
+          return
+        }
+
+        let issues: GitHubIssue[]
+        try {
+          issues = await listGitHubIssues(project.root, { limit, state })
+        } catch (error) {
+          if (error instanceof GitHubError) {
+            sendJson(res, 200, {
+              available: error.code !== "gh_not_installed",
+              authenticated: error.code !== "gh_not_installed" && error.code !== "gh_unauthenticated",
+              imported: 0,
+              skipped: 0,
+              tasks: [],
+              message: error.message,
+            })
+            return
+          }
+          throw error
+        }
+
+        const wanted = numbers ? new Set(numbers) : undefined
+        const selected = wanted ? issues.filter((issue) => wanted.has(issue.number)) : issues
+        const result = importGitHubIssues(loaded.board, selected, {
+          id: project.id,
+          root: project.root,
+          name: project.name,
+        })
+
+        if (result.imported.length === 0) {
+          sendJson(res, 200, {
+            available: true,
+            authenticated: true,
+            imported: 0,
+            skipped: result.skipped,
+            tasks: [],
+            board: loaded.board,
+            etag: loaded.etag,
+          })
+          return
+        }
+
+        const json = JSON.stringify(result.board, null, 2) + "\n"
+        const written = await writeBoardFile(project.root, json, "board")
+        if (!written.ok) {
+          sendJson(res, written.code === "invalid" ? 400 : 500, { error: written.message, code: written.code })
+          return
+        }
+        const etag = boardEtag(result.board)
+        watcher.markWritten(project.id, json, etag)
+        broadcast("board.changed", {
+          projectID: project.id,
+          etag,
+          board: result.board,
+          source: "github",
+        })
+        sendJson(
+          res,
+          200,
+          {
+            available: true,
+            authenticated: true,
+            imported: result.imported.length,
+            skipped: result.skipped,
+            tasks: result.imported,
+            board: result.board,
+            etag,
+          },
+          { ETag: `"${etag}"` },
         )
         return
       }

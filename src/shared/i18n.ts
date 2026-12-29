@@ -792,6 +792,23 @@ export const messages: Record<string, string> = {
   "bulk.toast.tagAdded": "Added “{{tag}}” to {{count}} task(s).",
   "bulk.toast.tagRemoved": "Removed “{{tag}}” from {{count}} task(s).",
   "bulk.toast.archived": "Archived {{count}} task(s).",
+
+  "action.githubImport": "Import GitHub issues",
+  "command.githubImport": "Import open issues from GitHub",
+  "github.title": "Import GitHub issues",
+  "github.description": "Import GitHub issues into the backlog as cards. Issues already linked on a card are skipped.",
+  "github.loading": "Checking GitHub CLI and loading issues…",
+  "github.unavailable": "GitHub CLI (gh) is not installed or this project is not a git repository.",
+  "github.unauthenticated": "GitHub CLI is not authenticated. Run `gh auth login` and try again.",
+  "github.empty": "No open issues found.",
+  "github.import": "Import selected ({{count}})",
+  "github.selectAll": "Select all",
+  "github.clear": "Clear",
+  "github.selected": "{{count}} selected",
+  "github.toast.imported": "Imported {{count}} issue(s) into the backlog.",
+  "github.toast.importedSkipped": "Imported {{count}} issue(s); skipped {{skipped}} already linked.",
+  "github.toast.none": "No new issues were imported.",
+  "github.error": "Could not import GitHub issues: {{message}}",
 }
 
 /** Brazilian Portuguese UI strings for kanban-agent (100% key parity with `messages`). */
@@ -1586,6 +1603,23 @@ export const messagesPtBR: Record<string, string> = {
   "bulk.toast.tagAdded": "Tag “{{tag}}” adicionada em {{count}} tarefa(s).",
   "bulk.toast.tagRemoved": "Tag “{{tag}}” removida de {{count}} tarefa(s).",
   "bulk.toast.archived": "{{count}} tarefa(s) arquivada(s).",
+
+  "action.githubImport": "Importar issues do GitHub",
+  "command.githubImport": "Importar issues abertas do GitHub",
+  "github.title": "Importar issues do GitHub",
+  "github.description": "Importe issues do GitHub para o backlog como cards. Issues já vinculadas em um card são ignoradas.",
+  "github.loading": "Verificando o GitHub CLI e carregando issues…",
+  "github.unavailable": "O GitHub CLI (gh) não está instalado ou este projeto não é um repositório git.",
+  "github.unauthenticated": "O GitHub CLI não está autenticado. Execute `gh auth login` e tente novamente.",
+  "github.empty": "Nenhuma issue aberta encontrada.",
+  "github.import": "Importar selecionadas ({{count}})",
+  "github.selectAll": "Selecionar todas",
+  "github.clear": "Limpar",
+  "github.selected": "{{count}} selecionada(s)",
+  "github.toast.imported": "{{count}} issue(s) importada(s) para o backlog.",
+  "github.toast.importedSkipped": "{{count}} issue(s) importada(s); {{skipped}} já vinculada(s) ignorada(s).",
+  "github.toast.none": "Nenhuma nova issue foi importada.",
+  "github.error": "Não foi possível importar issues do GitHub: {{message}}",
 }
 
 export function resolveLocale(pref: LocalePref | undefined, browserLang?: string): Locale {

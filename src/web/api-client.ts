@@ -6,6 +6,7 @@ import type {
   OverviewSnapshot,
   Prefs,
   RegisteredProject,
+  Task,
   TaskClaim,
   TaskLastRun,
   TaskLogEvent,
@@ -94,6 +95,33 @@ export type StopTaskResult = {
   ok: boolean
   taskId: string
   stopped: boolean
+}
+
+export type GitHubIssue = {
+  number: number
+  title: string
+  url: string
+  labels: string[]
+  state: string
+  assignees: string[]
+}
+
+export type GitHubIssuesResponse = {
+  available: boolean
+  authenticated: boolean
+  issues: GitHubIssue[]
+  message?: string
+}
+
+export type GitHubImportResponse = {
+  available: boolean
+  authenticated: boolean
+  imported: number
+  skipped: number
+  tasks: Task[]
+  message?: string
+  board?: Board
+  etag?: string
 }
 
 export class ApiError extends Error {
@@ -274,6 +302,28 @@ export const api = {
     requestJson<StopTaskResult>(
       `/api/projects/${encodeURIComponent(projectID)}/tasks/${encodeURIComponent(taskId)}/stop`,
       { method: "POST" },
+    ),
+
+  listGitHubIssues: (projectID: string, options?: { limit?: number; state?: string }) => {
+    const params = new URLSearchParams()
+    if (options?.limit !== undefined) params.set("limit", String(options.limit))
+    if (options?.state) params.set("state", options.state)
+    const query = params.toString()
+    return requestJson<GitHubIssuesResponse>(
+      `/api/projects/${encodeURIComponent(projectID)}/github/issues${query ? `?${query}` : ""}`,
+    )
+  },
+
+  importGitHubIssues: (
+    projectID: string,
+    input: { numbers?: number[]; state?: string; limit?: number } = {},
+  ) =>
+    requestJson<GitHubImportResponse>(
+      `/api/projects/${encodeURIComponent(projectID)}/github/import`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
     ),
 }
 
