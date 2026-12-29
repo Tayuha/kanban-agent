@@ -82,6 +82,8 @@ export type ServerOptions = {
   token?: string
   writeRuntimeFile?: boolean
   ttlMs?: number
+  isPidAlive?: (pid: number) => boolean
+  pidPollIntervalMs?: number
 }
 
 export type KanbanServer = {
@@ -255,6 +257,9 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
 
   const live = new LiveAggregator({
     defaultTtlMs: options.ttlMs,
+    dataDir: registry.dataDir,
+    isPidAlive: options.isPidAlive,
+    pidPollIntervalMs: options.pidPollIntervalMs,
     onUpdate: (projectID, taskID) => {
       broadcast("live.updated", { projectID, taskID, updatedAt: Date.now() })
     },
@@ -293,6 +298,8 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
       })
     },
   })
+
+  await live.rehydrate()
 
   const claims = new ClaimManager({
     onChange: (projectID) => {
@@ -941,12 +948,14 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
                 projectId: project.id,
                 harness: meta?.harness ?? harnessId,
                 model: meta?.model,
+                ...(typeof meta?.pid === "number" ? { pid: meta.pid } : {}),
               },
               registry.listProjects(),
               new Map([[project.id, loaded.board]]),
             )
           },
         })
+        await live.flush()
         sendJson(res, 200, { ok: true, ...result })
         return
       }
@@ -1048,6 +1057,7 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
         sendJson(res, 404, { matched: false, error: "No matching task found for event." })
         return
       }
+      await live.flush()
       if (result.projectID) {
         const pending = projectWriteChains.get(result.projectID)
         if (pending) await pending
@@ -1171,6 +1181,7 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
       for (const client of sseClients) client.end()
       sseClients.clear()
       watcher.close()
+      await live.flush()
       live.dispose()
       claims.dispose()
       taskProcesses.dispose()
