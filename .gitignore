@@ -6,6 +6,7 @@ playwright-report/
 *.tsbuildinfo
 .env
 .env.*
+.worktrees/
 kanban-board.json
 kanban-board.json.bak
 kanban-board.backup.json
