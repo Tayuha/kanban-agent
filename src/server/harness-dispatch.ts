@@ -401,7 +401,7 @@ function dedupeOptions(options: readonly HarnessAgentOption[]): HarnessAgentOpti
   return result
 }
 
-function openCodeEffortsFromConfigModel(modelId: string, modelVal: unknown): ReasoningEffort[] | undefined {
+function openCodeEffortsFromConfigModel(modelVal: unknown): ReasoningEffort[] | undefined {
   if (isPlainObject(modelVal)) {
     const direct =
       normalizeReasoningEfforts(modelVal.supportedEfforts) ??
@@ -413,7 +413,7 @@ function openCodeEffortsFromConfigModel(modelId: string, modelVal: unknown): Rea
       if (fromVariants) return fromVariants
     }
   }
-  return inferOpenCodeSupportedEfforts(modelId)
+  return undefined
 }
 
 function discoverOpenCode(
@@ -435,9 +435,7 @@ function discoverOpenCode(
     if (!id) return
     const existing = modelsById.get(id)
     const supported =
-      normalizeReasoningEfforts(input.supportedEfforts) ??
-      existing?.supportedEfforts ??
-      inferOpenCodeSupportedEfforts(id)
+      normalizeReasoningEfforts(input.supportedEfforts) ?? existing?.supportedEfforts
     const description = input.description ?? existing?.description
     modelsById.set(id, {
       id,
@@ -466,7 +464,6 @@ function discoverOpenCode(
         label: modelId,
         source: "local",
         description: "default",
-        supportedEfforts: inferOpenCodeSupportedEfforts(modelId),
       })
     }
 
@@ -474,7 +471,7 @@ function discoverOpenCode(
       for (const [providerID, providerVal] of Object.entries(cfg.provider)) {
         if (!isPlainObject(providerVal) || !isPlainObject(providerVal.models)) continue
         for (const [modelKey, modelVal] of Object.entries(providerVal.models)) {
-          const fullId = modelKey.includes("/") ? modelKey : `${providerID}/${modelKey}`
+          const fullId = modelKey.startsWith(`${providerID}/`) ? modelKey : `${providerID}/${modelKey}`
           const displayName =
             isPlainObject(modelVal) && typeof modelVal.name === "string" && modelVal.name.trim()
               ? modelVal.name.trim()
@@ -483,7 +480,7 @@ function discoverOpenCode(
             id: fullId,
             label: displayName === fullId ? fullId : `${displayName} (${fullId})`,
             source: "local",
-            supportedEfforts: openCodeEffortsFromConfigModel(fullId, modelVal),
+            supportedEfforts: openCodeEffortsFromConfigModel(modelVal),
           })
         }
       }
@@ -1149,25 +1146,6 @@ export async function discoverHarnessAgents(
     const id = detection.id
     const capabilities = HARNESS_CAPABILITIES[id]
 
-    const profiles: HarnessAgentOption[] = []
-    for (const profile of savedProfiles) {
-      if (normalizeHarnessAlias(profile.harness) !== id) continue
-      const profileEffort = normalizeReasoningEffort(profile.effort)
-      const supportedEfforts = supportedEffortsForModel(id, profile.model, {
-        discoveredOpenCode: options.discoveredOpenCode,
-      })
-      profiles.push({
-        id: profile.id,
-        label: profile.name,
-        kind: "profile",
-        source: "profile",
-        profileId: profile.id,
-        ...(profile.model ? { model: profile.model, description: profile.model } : {}),
-        ...(profileEffort ? { effort: profileEffort } : {}),
-        ...(supportedEfforts ? { supportedEfforts } : {}),
-      })
-    }
-
     let discovered: { agents: HarnessAgentOption[]; models: HarnessAgentOption[] } = {
       agents: [],
       models: [],
@@ -1184,13 +1162,52 @@ export async function discoverHarnessAgents(
       discovered = discoverAntigravity()
     }
 
-    for (const profile of profiles) {
-      if (!profile.model) continue
-      const matched = [...discovered.models, ...discovered.agents].find((item) => item.model === profile.model)
-      if (matched?.supportedEfforts && matched.supportedEfforts.length > 0) {
-        profile.supportedEfforts = matched.supportedEfforts
+    // Real provider metadata discovered from config/cache for exact model IDs.
+    const explicitMetadataByModel = new Map<string, ReasoningEffort[]>()
+    for (const item of discovered.models) {
+      const modelId = item.model?.trim()
+      if (!modelId) continue
+      const efforts = normalizeReasoningEfforts(item.supportedEfforts)
+      if (efforts && !explicitMetadataByModel.has(modelId)) {
+        explicitMetadataByModel.set(modelId, efforts)
       }
     }
+
+    const profiles: HarnessAgentOption[] = []
+    for (const profile of savedProfiles) {
+      if (normalizeHarnessAlias(profile.harness) !== id) continue
+      const profileEffort = normalizeReasoningEffort(profile.effort)
+      const discoveredEfforts = profile.model
+        ? explicitMetadataByModel.get(profile.model.trim())
+        : undefined
+      const supportedEfforts = supportedEffortsForModel(id, profile.model, {
+        discoveredOpenCode: options.discoveredOpenCode,
+        ...(discoveredEfforts ? { discoveredEfforts } : {}),
+        ...(profile.supportedEfforts ? { profileSupportedEfforts: profile.supportedEfforts } : {}),
+      })
+      profiles.push({
+        id: profile.id,
+        label: profile.name,
+        kind: "profile",
+        source: "profile",
+        profileId: profile.id,
+        ...(profile.model ? { model: profile.model, description: profile.model } : {}),
+        ...(profileEffort ? { effort: profileEffort } : {}),
+        ...(supportedEfforts ? { supportedEfforts } : {}),
+      })
+    }
+
+    const resolveDiscovered = (optionsList: readonly HarnessAgentOption[]): HarnessAgentOption[] =>
+      optionsList.map((item) => {
+        if (!item.model) return item
+        const discoveredEfforts = normalizeReasoningEfforts(item.supportedEfforts)
+        const supportedEfforts = supportedEffortsForModel(id, item.model, {
+          discoveredOpenCode: options.discoveredOpenCode,
+          ...(discoveredEfforts ? { discoveredEfforts } : {}),
+        })
+        const { supportedEfforts: _previous, ...rest } = item
+        return supportedEfforts ? { ...rest, supportedEfforts } : rest
+      })
 
     results.push({
       id,
@@ -1201,8 +1218,8 @@ export async function discoverHarnessAgents(
       configPath: detection.configPath,
       capabilities,
       profiles,
-      agents: discovered.agents,
-      models: discovered.models,
+      agents: resolveDiscovered(discovered.agents),
+      models: resolveDiscovered(discovered.models),
     })
   }
 
@@ -1744,9 +1761,10 @@ export async function dispatchTaskToHarness(
     }
     const supported = supportedEffortsForModel(harnessId, model, {
       discoveredOpenCode: options.discoveredOpenCode,
+      ...(profile?.supportedEfforts ? { profileSupportedEfforts: profile.supportedEfforts } : {}),
     })
     if (!supported || supported.length === 0) {
-      if (harnessId === "opencode" || harnessId === "antigravity") {
+      if (capabilities.supportsModel) {
         throw new DispatchError(
           `Model "${model ?? harnessId}" does not support reasoning effort "${normalized}".`,
           "invalid_argument",

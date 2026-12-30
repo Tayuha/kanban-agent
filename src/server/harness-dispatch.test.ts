@@ -296,6 +296,221 @@ describe("discoverHarnessAgents", () => {
     ])
   })
 
+  it("resolves provider-agnostic efforts across OpenRouter, OpenCode Go, DeepSeek, Claude, Gemini, and profile overrides", async () => {
+    const homeDir = await makeTempDir("ka-disp-providers-")
+    const xdgConfig = join(homeDir, ".config")
+    const opencodeDir = join(xdgConfig, "opencode")
+    await mkdir(opencodeDir, { recursive: true })
+    await writeFile(
+      join(opencodeDir, "opencode.json"),
+      JSON.stringify({
+        provider: {
+          openrouter: {
+            models: {
+              "deepseek/deepseek-v4.1-flash": { name: "OpenRouter DeepSeek" },
+              "anthropic/claude-sonnet-4.5": { name: "OpenRouter Claude" },
+            },
+          },
+          "opencode-go": {
+            models: {
+              "deepseek-v4.1-flash": { name: "OpenCode Go DeepSeek" },
+            },
+          },
+          custom: {
+            models: {
+              "future-model": { name: "Future model" },
+            },
+          },
+        },
+      }),
+      "utf8",
+    )
+    await mkdir(join(homeDir, ".claude"), { recursive: true })
+    await writeFile(
+      join(homeDir, ".claude", "settings.json"),
+      JSON.stringify({ model: "claude-opus-4" }),
+      "utf8",
+    )
+    await mkdir(join(homeDir, ".gemini"), { recursive: true })
+    await writeFile(
+      join(homeDir, ".gemini", "settings.json"),
+      JSON.stringify({ model: { name: "gemini-2.5-pro" } }),
+      "utf8",
+    )
+
+    const profiles: ExecutionProfile[] = [
+      {
+        id: "p-custom",
+        name: "Custom override",
+        harness: "opencode",
+        model: "custom/future-model",
+        effort: "max",
+        supportedEfforts: ["low", "max"],
+      },
+      {
+        id: "p-openrouter",
+        name: "OpenRouter DeepSeek",
+        harness: "opencode",
+        model: "openrouter/deepseek/deepseek-v4.1-flash",
+      },
+      {
+        id: "p-go",
+        name: "OpenCode Go DeepSeek",
+        harness: "opencode",
+        model: "opencode-go/deepseek-v4.1-flash",
+      },
+      {
+        id: "p-deepseek",
+        name: "DeepSeek direct",
+        harness: "opencode",
+        model: "deepseek/deepseek-r1",
+      },
+      {
+        id: "p-claude",
+        name: "Claude direct",
+        harness: "claude-code",
+        model: "anthropic/claude-sonnet-4",
+      },
+      {
+        id: "p-gemini",
+        name: "Gemini direct",
+        harness: "gemini-cli",
+        model: "google/gemini-2.5-pro",
+      },
+    ]
+
+    const list = await discoverHarnessAgents({
+      homeDir,
+      env: { PATH: "", XDG_CONFIG_HOME: xdgConfig },
+      platform: "linux",
+      profiles,
+    })
+    const byId = new Map(list.map((h) => [h.id, h]))
+    const opencode = byId.get("opencode")!
+    const full = ["low", "medium", "high", "xhigh"]
+    const claude = ["low", "medium", "high", "max"]
+
+    expect(
+      opencode.models.find((m) => m.model === "openrouter/deepseek/deepseek-v4.1-flash")
+        ?.supportedEfforts,
+    ).toEqual(full)
+    expect(
+      opencode.models.find((m) => m.model === "openrouter/anthropic/claude-sonnet-4.5")
+        ?.supportedEfforts,
+    ).toEqual(claude)
+    expect(
+      opencode.models.find((m) => m.model === "opencode-go/deepseek-v4.1-flash")
+        ?.supportedEfforts,
+    ).toEqual(full)
+    expect(
+      opencode.models.find((m) => m.model === "custom/future-model")?.supportedEfforts,
+    ).toBeUndefined()
+
+    expect(opencode.profiles.find((p) => p.id === "p-custom")?.supportedEfforts).toEqual([
+      "low",
+      "max",
+    ])
+    expect(opencode.profiles.find((p) => p.id === "p-custom")?.effort).toBe("max")
+    expect(opencode.profiles.find((p) => p.id === "p-openrouter")?.supportedEfforts).toEqual(full)
+    expect(opencode.profiles.find((p) => p.id === "p-go")?.supportedEfforts).toEqual(full)
+    expect(opencode.profiles.find((p) => p.id === "p-deepseek")?.supportedEfforts).toEqual(full)
+
+    const claudeHarness = byId.get("claude")!
+    expect(claudeHarness.profiles.find((p) => p.id === "p-claude")?.supportedEfforts).toEqual(claude)
+    expect(
+      claudeHarness.models.find((m) => m.model === "claude-opus-4")?.supportedEfforts,
+    ).toEqual(claude)
+
+    const geminiHarness = byId.get("gemini")!
+    expect(geminiHarness.profiles.find((p) => p.id === "p-gemini")?.supportedEfforts).toEqual(full)
+    expect(
+      geminiHarness.models.find((m) => m.model === "gemini-2.5-pro")?.supportedEfforts,
+    ).toEqual(full)
+  })
+
+  it("accepts provider-agnostic and profile-override efforts during dispatch", async () => {
+    const projectRoot = await makeTempDir("ka-disp-providers-args-")
+    const task = makeTask(projectRoot, { prompt: "Provider agnostic effort" })
+    const profiles: ExecutionProfile[] = [
+      {
+        id: "p-custom",
+        name: "Custom override",
+        harness: "opencode",
+        model: "custom/future-model",
+        supportedEfforts: ["low", "max"],
+      },
+    ]
+
+    const openrouter = await dispatchTaskToHarness({
+      harnessId: "opencode",
+      task,
+      projectRoot,
+      mode: "headless",
+      model: "openrouter/deepseek/deepseek-v4.1-flash",
+      effort: "xhigh",
+      dryRun: true,
+      env: { PATH: "" },
+    })
+    expect(openrouter.effort).toBe("xhigh")
+    expect(openrouter.args[3]).toBe("openrouter/deepseek/deepseek-v4.1-flash#xhigh")
+
+    const opencodeGo = await dispatchTaskToHarness({
+      harnessId: "opencode",
+      task,
+      projectRoot,
+      mode: "headless",
+      model: "opencode-go/deepseek-v4.1-flash",
+      effort: "high",
+      dryRun: true,
+      env: { PATH: "" },
+    })
+    expect(opencodeGo.effort).toBe("high")
+
+    const custom = await dispatchTaskToHarness({
+      harnessId: "opencode",
+      task,
+      projectRoot,
+      mode: "headless",
+      model: "custom/future-model",
+      effort: "max",
+      profileId: "p-custom",
+      profiles,
+      dryRun: true,
+      env: { PATH: "" },
+    })
+    expect(custom.effort).toBe("max")
+    expect(custom.profileId).toBe("p-custom")
+    expect(custom.args[3]).toBe("custom/future-model#max")
+
+    await expect(
+      dispatchTaskToHarness({
+        harnessId: "opencode",
+        task,
+        projectRoot,
+        mode: "headless",
+        model: "custom/future-model",
+        effort: "max",
+        dryRun: true,
+        env: { PATH: "" },
+      }),
+    ).rejects.toMatchObject({ name: "DispatchError", code: "invalid_argument" })
+
+    await expect(
+      dispatchTaskToHarness({
+        harnessId: "opencode",
+        task,
+        projectRoot,
+        mode: "headless",
+        model: "custom/future-model",
+        effort: "high",
+        profileId: "p-custom",
+        profiles,
+        dryRun: true,
+        env: { PATH: "" },
+      }),
+    ).rejects.toMatchObject({ name: "DispatchError", code: "invalid_argument" })
+  })
+
   it("runs dynamic OpenCode discovery with execFile parsing and merges config entries", async () => {
     const homeDir = await makeTempDir("ka-disp-opencode-")
     const xdgConfig = join(homeDir, ".config")

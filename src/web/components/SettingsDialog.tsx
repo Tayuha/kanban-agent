@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createSignal } from "solid-js"
 import { categories, newID } from "../../shared/board.ts"
-import { supportedEffortsForModel } from "../../shared/effort.ts"
+import { VALID_REASONING_EFFORTS, supportedEffortsForModel } from "../../shared/effort.ts"
 import type { ImportMode } from "../../shared/boards.ts"
 import type {
   Alignment,
@@ -76,6 +76,7 @@ export function SettingsDialog(props: { onClose(): void }) {
   const [profileHarness, setProfileHarness] = createSignal("")
   const [profileModel, setProfileModel] = createSignal("")
   const [profileEffort, setProfileEffort] = createSignal<ReasoningEffort | "">("")
+  const [profileSupportedEfforts, setProfileSupportedEfforts] = createSignal<ReasoningEffort[]>([])
   const [profileCommand, setProfileCommand] = createSignal("")
   const [discovering, setDiscovering] = createSignal(false)
   const [discoveryError, setDiscoveryError] = createSignal<string | undefined>()
@@ -96,7 +97,21 @@ export function SettingsDialog(props: { onClose(): void }) {
     const current = prefs().defaultEffort
     return current && defaultEffortOptions().includes(current) ? current : ""
   }
-  const profileEffortOptions = () => effortOptionsFor(profileHarness(), profileModel())
+  const profileEffortOptions = () => {
+    const override = profileSupportedEfforts()
+    if (override.length > 0) {
+      return VALID_REASONING_EFFORTS.filter((effort) => override.includes(effort))
+    }
+    return effortOptionsFor(profileHarness(), profileModel())
+  }
+  const toggleProfileSupportedEffort = (effort: ReasoningEffort) => {
+    setProfileSupportedEfforts((previous) => {
+      const selected = previous.includes(effort)
+        ? previous.filter((item) => item !== effort)
+        : [...previous, effort]
+      return VALID_REASONING_EFFORTS.filter((item) => selected.includes(item))
+    })
+  }
 
   createEffect(() => {
     const options = profileEffortOptions()
@@ -133,12 +148,14 @@ export function SettingsDialog(props: { onClose(): void }) {
     const harness = profileHarness().trim()
     if (!name || !harness) return
     const effort = profileEffort()
+    const supportedEfforts = profileSupportedEfforts()
     const next: ExecutionProfile = {
       id: newID("prof"),
       name,
       harness,
       ...(profileModel().trim() ? { model: profileModel().trim() } : {}),
       ...(effort && profileEffortOptions().includes(effort) ? { effort } : {}),
+      ...(supportedEfforts.length > 0 ? { supportedEfforts } : {}),
       ...(profileCommand().trim() ? { commandTemplate: profileCommand().trim() } : {}),
     }
     await app.updatePrefs({ executionProfiles: [...profiles(), next] })
@@ -146,6 +163,7 @@ export function SettingsDialog(props: { onClose(): void }) {
     setProfileHarness("")
     setProfileModel("")
     setProfileEffort("")
+    setProfileSupportedEfforts([])
     setProfileCommand("")
   }
 
@@ -491,6 +509,9 @@ export function SettingsDialog(props: { onClose(): void }) {
                           {profile.harness}
                           <Show when={profile.model}> · {profile.model}</Show>
                           <Show when={profile.effort}> · {profile.effort}</Show>
+                          <Show when={profile.supportedEfforts?.length}>
+                            {" "}· {profile.supportedEfforts?.join(", ")}
+                          </Show>
                           <Show when={profile.commandTemplate}> · {profile.commandTemplate}</Show>
                         </span>
                       </div>
@@ -550,6 +571,30 @@ export function SettingsDialog(props: { onClose(): void }) {
                   onChange={(value) => setProfileEffort(value as ReasoningEffort | "")}
                 />
               </Show>
+              <div class="kb-profile-efforts" data-field="profile-supported-efforts">
+                <span class="kb-switch-label">{app.t("settings.profiles.efforts")}</span>
+                <span class="kb-switch-description">{app.t("settings.profiles.efforts.hint")}</span>
+                <div
+                  class="kb-ctx-mode-toggle"
+                  role="group"
+                  aria-label={app.t("settings.profiles.efforts")}
+                >
+                  <For each={VALID_REASONING_EFFORTS}>
+                    {(effort) => (
+                      <button
+                        type="button"
+                        class="kb-ctx-mode-btn"
+                        data-effort={effort}
+                        data-active={profileSupportedEfforts().includes(effort) ? "true" : undefined}
+                        aria-pressed={profileSupportedEfforts().includes(effort)}
+                        onClick={() => toggleProfileSupportedEffort(effort)}
+                      >
+                        {app.t(`effort.${effort}`)}
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </div>
               <TextInput
                 label={app.t("settings.profiles.command")}
                 data-field="profile-command"

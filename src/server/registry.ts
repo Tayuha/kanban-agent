@@ -111,6 +111,7 @@ function sanitizeExecutionProfiles(raw: unknown): ExecutionProfile[] | undefined
     seen.add(id)
     const model = typeof rec.model === "string" && rec.model.trim() ? rec.model.trim() : undefined
     const effort = normalizeReasoningEffort(rec.effort)
+    const supportedEfforts = normalizeReasoningEfforts(rec.supportedEfforts)
     const commandTemplate =
       typeof rec.commandTemplate === "string" && rec.commandTemplate.trim()
         ? rec.commandTemplate.trim()
@@ -125,6 +126,7 @@ function sanitizeExecutionProfiles(raw: unknown): ExecutionProfile[] | undefined
       harness,
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
+      ...(supportedEfforts ? { supportedEfforts } : {}),
       ...(commandTemplate ? { commandTemplate } : {}),
       ...(editor ? { editor } : {}),
     })
