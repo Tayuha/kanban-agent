@@ -240,8 +240,8 @@ export function BoardView(props: BoardViewProps) {
   })
 
   createEffect(() => {
-    const runningNow = ctxRunning()
-    if (ctxMenu() && (ctxSub() !== "harness" || runningNow)) {
+    const current = ctxMenu()
+    if (current && (ctxSub() !== "harness" || isTaskRunning(current.task))) {
       cancelHarnessClose()
       cancelEffortClose()
       setCtxHarnessId(undefined)
