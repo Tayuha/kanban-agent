@@ -1759,8 +1759,30 @@ export async function dispatchTaskToHarness(
         400,
       )
     }
+    let discoveredEfforts: ReasoningEffort[] | undefined
+    if (harnessId === "opencode" && model) {
+      const detections = await detectHarnesses({
+        homeDir: options.homeDir,
+        env: options.env,
+        platform: options.platform,
+        cliPath: options.cliPath,
+      })
+      const ocDetection = detections.find((d) => d.id === "opencode")
+      if (ocDetection) {
+        const discovered = discoverOpenCode(
+          ocDetection.configPath,
+          options.projectRoot,
+          options.discoveredOpenCode,
+        )
+        const target = discovered.models.find(
+          (item) => item.model === model || item.model?.toLowerCase() === model.toLowerCase(),
+        )
+        discoveredEfforts = normalizeReasoningEfforts(target?.supportedEfforts)
+      }
+    }
     const supported = supportedEffortsForModel(harnessId, model, {
       discoveredOpenCode: options.discoveredOpenCode,
+      ...(discoveredEfforts ? { discoveredEfforts } : {}),
       ...(profile?.supportedEfforts ? { profileSupportedEfforts: profile.supportedEfforts } : {}),
     })
     if (!supported || supported.length === 0) {

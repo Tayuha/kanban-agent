@@ -1605,7 +1605,7 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
           sendJson(res, 400, { error: "harnessId is required." })
           return
         }
-        const dryRun = Boolean(body.dryRun)
+        const dryRun = body.dryRun === true
         if (!dryRun) {
           const lastRun = taskProcesses.getLogs(taskId).lastRun
           const liveStatus = live.snapshot(loaded.board).tasks[taskId]?.status
@@ -1776,8 +1776,8 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
           sendJson(res, 404, { error: "Task not found." })
           return
         }
-        const body = await readJsonBody<{ clearLiveStatus?: unknown }>(req)
-        const clearLiveStatus = body.clearLiveStatus !== false
+        const rawBody = await readJsonBody<{ clearLiveStatus?: unknown } | null>(req)
+        const clearLiveStatus = !rawBody || typeof rawBody !== "object" || rawBody.clearLiveStatus !== false
         const stopped = taskProcesses.stop(taskId)
         if (stopped) {
           sendJson(res, 200, { ok: true, taskId, stopped: true, kind: "process" })

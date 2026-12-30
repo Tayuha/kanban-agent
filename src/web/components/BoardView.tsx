@@ -240,7 +240,8 @@ export function BoardView(props: BoardViewProps) {
   })
 
   createEffect(() => {
-    if (ctxMenu() && ctxSub() !== "harness") {
+    const runningNow = ctxRunning()
+    if (ctxMenu() && (ctxSub() !== "harness" || runningNow)) {
       cancelHarnessClose()
       cancelEffortClose()
       setCtxHarnessId(undefined)
@@ -355,7 +356,11 @@ export function BoardView(props: BoardViewProps) {
     )
   }
   const optionEfforts = (harness: HarnessInfo, option: HarnessAgentOption): ReasoningEffort[] =>
-    supportedEffortsFor(harness, option.model ?? option.id, option.supportedEfforts)
+    supportedEffortsFor(
+      harness,
+      option.model ?? (option.kind === "model" ? option.id : undefined),
+      option.supportedEfforts,
+    )
 
   const EFFORT_FLYOUT_WIDTH = 196
   const EFFORT_FLYOUT_GAP = 6

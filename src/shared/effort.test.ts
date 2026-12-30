@@ -72,6 +72,22 @@ describe("effort resolution", () => {
         profileSupportedEfforts: ["low", "max"],
       }),
     ).toEqual(["low", "max"])
+    expect(
+      supportedEffortsForModel("codex", "gpt-6-luna", {
+        profileSupportedEfforts: ["low", "high"],
+      }),
+    ).toEqual(["low", "high"])
+    expect(
+      supportedEffortsForModel("antigravity", "gemini-helium-high", {
+        profileSupportedEfforts: ["medium"],
+      }),
+    ).toEqual(["medium"])
+    // OpenCode discovery cache must not leak to unrelated harnesses.
+    expect(
+      supportedEffortsForModel("cursor", "opencode-go/deepseek-v4.1-flash", {
+        discoveredOpenCode: discovered,
+      }),
+    ).toEqual(FULL)
     expect(supportedEffortsForModel("cursor", "openrouter/custom/unknown-model")).toBeUndefined()
   })
 

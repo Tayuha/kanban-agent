@@ -138,7 +138,7 @@ export function supportedEffortsForModel(
   // 1. Real discovered metadata from the provider/harness.
   const supplied = normalizeReasoningEfforts(options.discoveredEfforts)
   if (supplied) return supplied
-  if (modelId) {
+  if (harness === "opencode" && modelId) {
     const lowered = modelId.toLowerCase()
     const cached = options.discoveredOpenCode?.models?.find(
       (item) => item.id === modelId || item.id.toLowerCase() === lowered,
@@ -147,19 +147,19 @@ export function supportedEffortsForModel(
     if (cachedEfforts) return cachedEfforts
   }
 
-  // Harness-level real capabilities (Codex CLI, Antigravity families).
+  // 2. Optional user-defined ExecutionProfile.supportedEfforts override (authoritative over defaults).
+  const profileOverride = normalizeReasoningEfforts(options.profileSupportedEfforts)
+  if (profileOverride) return profileOverride
+
+  // 3. Harness-level default capabilities (Codex CLI, Antigravity families).
   if (harness === "codex") return [...CODEX_SUPPORTED_EFFORTS]
   if (harness === "antigravity") {
     const antigravity = antigravitySupportedEfforts(modelId)
     if (antigravity) return antigravity
   }
 
-  // 2. Optional user-defined ExecutionProfile.supportedEfforts override.
-  const profileOverride = normalizeReasoningEfforts(options.profileSupportedEfforts)
-  if (profileOverride) return profileOverride
-
   if (!modelId) return undefined
 
-  // 3. Provider-prefix-stripped family inference.
+  // 4. Provider-prefix-stripped family inference.
   return inferSupportedEffortsForModel(modelId)
 }
