@@ -1617,7 +1617,7 @@ describe("HTTP + SSE server", () => {
       headers: authHeaders,
     })
     expect(stopRes.status).toBe(200)
-    expect(await stopRes.json()).toEqual({ ok: true, taskId: "task_logs_1", stopped: true })
+    expect(await stopRes.json()).toEqual({ ok: true, taskId: "task_logs_1", stopped: true, kind: "process" })
     expect(run1.kill).toHaveBeenCalledWith("SIGTERM")
 
     run1.child.emit("exit", null)
@@ -1641,7 +1641,7 @@ describe("HTTP + SSE server", () => {
       method: "POST",
       headers: authHeaders,
     })
-    expect(await stopAgainRes.json()).toEqual({ ok: true, taskId: "task_logs_1", stopped: false })
+    expect(await stopAgainRes.json()).toEqual({ ok: true, taskId: "task_logs_1", stopped: false, kind: "none" })
 
     // A new run resets the buffer and records failed vs succeeded states.
     const run2 = makeChild(4322)
@@ -1686,6 +1686,142 @@ describe("HTTP + SSE server", () => {
     expect(succeeded.lastRun).toMatchObject({ harnessId: "opencode", state: "succeeded", exitCode: 0 })
 
     sseAbort.abort()
+  })
+
+  it("returns 409 task_running on dispatch for active processes or live running tasks and clears live-only running status on stop", async () => {
+    const configDir = await makeTempDir("ka-cfg-")
+    const dataDir = await makeTempDir("ka-data-")
+    const folder = await makeTempDir("ka-guard-")
+    const server = await startKanbanServer({ port: 0, configDir, dataDir, writeRuntimeFile: false })
+    servers.push(server)
+    const authHeaders = {
+      Authorization: `Bearer ${server.token}`,
+      "Content-Type": "application/json",
+    }
+
+    const addRes = await fetch(`${server.url}/api/projects`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ path: folder, kanbanMode: "full" }),
+    })
+    const { project } = (await addRes.json()) as { project: { id: string; root: string; name: string } }
+
+    let board = createTask(defaultBoard(), {
+      id: "task_running_proc",
+      title: "Process running",
+      branch: "feature/running-proc",
+      projectID: project.id,
+      projectRoot: project.root,
+      projectName: project.name,
+      categoryID: "todo",
+      now: 1,
+    })
+    board = createTask(board, {
+      id: "task_running_live",
+      title: "Live running",
+      branch: "feature/running-live",
+      projectID: project.id,
+      projectRoot: project.root,
+      projectName: project.name,
+      categoryID: "todo",
+      now: 2,
+    })
+    const saveRes = await fetch(`${server.url}/api/projects/${project.id}/board`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ board }),
+    })
+    expect(saveRes.status).toBe(200)
+
+    const child = new EventEmitter() as ChildProcess & EventEmitter
+    Object.defineProperty(child, "pid", { value: 5150, configurable: true })
+    const stdout = new EventEmitter()
+    const stderr = new EventEmitter()
+    Object.defineProperty(child, "stdout", { value: stdout, configurable: true })
+    Object.defineProperty(child, "stderr", { value: stderr, configurable: true })
+    const kill = vi.fn(() => true)
+    Object.defineProperty(child, "kill", { value: kill, configurable: true })
+    child.unref = vi.fn() as unknown as ChildProcess["unref"]
+
+    server.taskProcesses.track({
+      taskId: "task_running_proc",
+      projectId: project.id,
+      child,
+      harnessId: "claude",
+      model: "sonnet",
+    })
+
+    const procDispatch = await fetch(`${server.url}/api/projects/${project.id}/tasks/task_running_proc/dispatch`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ harnessId: "opencode", mode: "headless" }),
+    })
+    expect(procDispatch.status).toBe(409)
+    expect(await procDispatch.json()).toEqual({
+      error: "Task is already running.",
+      code: "task_running",
+    })
+
+    const dryRunDispatch = await fetch(`${server.url}/api/projects/${project.id}/tasks/task_running_proc/dispatch`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ harnessId: "opencode", mode: "headless", dryRun: true }),
+    })
+    expect(dryRunDispatch.status).toBe(200)
+    expect((await dryRunDispatch.json()) as { dryRun: boolean }).toMatchObject({ dryRun: true })
+
+    server.live.ingest(
+      {
+        status: "running",
+        taskId: "task_running_live",
+        projectId: project.id,
+        harness: "codex",
+        model: "gpt-5",
+      },
+      server.registry.listProjects(),
+      new Map([[project.id, board]]),
+    )
+    await server.live.flush()
+
+    const liveDispatch = await fetch(`${server.url}/api/projects/${project.id}/tasks/task_running_live/dispatch`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ harnessId: "opencode", mode: "headless" }),
+    })
+    expect(liveDispatch.status).toBe(409)
+    expect(await liveDispatch.json()).toEqual({
+      error: "Task is already running.",
+      code: "task_running",
+    })
+
+    const stopLive = await fetch(`${server.url}/api/projects/${project.id}/tasks/task_running_live/stop`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ clearLiveStatus: true }),
+    })
+    expect(stopLive.status).toBe(200)
+    expect(await stopLive.json()).toEqual({
+      ok: true,
+      taskId: "task_running_live",
+      stopped: true,
+      kind: "live",
+      clearedLive: true,
+    })
+
+    const liveRes = await fetch(`${server.url}/api/live?projectId=${project.id}`, { headers: authHeaders })
+    const liveData = (await liveRes.json()) as { tasks: Record<string, { status: string }> }
+    expect(liveData.tasks.task_running_live?.status).toBe("idle")
+
+    const stopLiveAgain = await fetch(`${server.url}/api/projects/${project.id}/tasks/task_running_live/stop`, {
+      method: "POST",
+      headers: authHeaders,
+    })
+    expect(await stopLiveAgain.json()).toEqual({
+      ok: true,
+      taskId: "task_running_live",
+      stopped: false,
+      kind: "none",
+    })
   })
 
   it("persists and sanitizes groupBy preference via PUT /api/prefs", async () => {

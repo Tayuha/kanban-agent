@@ -1605,6 +1605,22 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
           sendJson(res, 400, { error: "harnessId is required." })
           return
         }
+        const dryRun = Boolean(body.dryRun)
+        if (!dryRun) {
+          const lastRun = taskProcesses.getLogs(taskId).lastRun
+          const liveStatus = live.snapshot(loaded.board).tasks[taskId]?.status
+          if (
+            taskProcesses.hasActive(taskId) ||
+            lastRun?.state === "running" ||
+            liveStatus === "running"
+          ) {
+            sendJson(res, 409, {
+              error: "Task is already running.",
+              code: "task_running",
+            })
+            return
+          }
+        }
         const blockers = blockingTasks(loaded.board, task)
         if (blockers.length > 0 && body.allowBlocked !== true && !body.dryRun) {
           sendJson(res, 409, {
@@ -1661,7 +1677,7 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
           profiles: prefs.executionProfiles,
           discoveredOpenCode: prefs.discoveredOpenCode,
           locale,
-          dryRun: Boolean(body.dryRun),
+          dryRun,
           registry: taskProcesses,
           onLiveStatus: (status, meta) => {
             live.ingest(
@@ -1760,8 +1776,28 @@ export async function startKanbanServer(options: ServerOptions = {}): Promise<Ka
           sendJson(res, 404, { error: "Task not found." })
           return
         }
+        const body = await readJsonBody<{ clearLiveStatus?: unknown }>(req)
+        const clearLiveStatus = body.clearLiveStatus !== false
         const stopped = taskProcesses.stop(taskId)
-        sendJson(res, 200, { ok: true, taskId, stopped })
+        if (stopped) {
+          sendJson(res, 200, { ok: true, taskId, stopped: true, kind: "process" })
+          return
+        }
+        if (clearLiveStatus && live.snapshot(loaded.board).tasks[taskId]?.status === "running") {
+          live.ingest(
+            {
+              status: "idle",
+              taskId,
+              projectId: project.id,
+            },
+            registry.listProjects(),
+            new Map([[project.id, loaded.board]]),
+          )
+          await live.flush()
+          sendJson(res, 200, { ok: true, taskId, stopped: true, kind: "live", clearedLive: true })
+          return
+        }
+        sendJson(res, 200, { ok: true, taskId, stopped: false, kind: "none" })
         return
       }
     }

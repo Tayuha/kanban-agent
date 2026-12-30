@@ -157,6 +157,8 @@ export type StopTaskResult = {
   ok: boolean
   taskId: string
   stopped: boolean
+  kind?: "process" | "live" | "none"
+  clearedLive?: boolean
 }
 
 export type TaskDiffResponse = VcsDiff & {

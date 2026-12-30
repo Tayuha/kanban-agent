@@ -159,7 +159,7 @@ export function BoardView(props: BoardViewProps) {
     setCtxModel(undefined)
     setCtxEffort(undefined)
     setCtxMenu({ task, x: event.clientX, y: event.clientY })
-    void loadHarnesses()
+    if (!isTaskRunning(task)) void loadHarnesses()
   }
 
   createEffect(() => {
@@ -345,6 +345,16 @@ export function BoardView(props: BoardViewProps) {
 
   const save = (next: Board) => void app.saveBoard(props.projectID, next)
   const liveOf = (task: Task): LiveTask | undefined => app.live(props.projectID)?.tasks[task.id]
+  const isTaskRunning = (task: Task): boolean =>
+    liveOf(task)?.status === "running" ||
+    app.taskLogs(props.projectID, task.id)?.lastRun?.state === "running"
+  const runningMetaOf = (task: Task): string => {
+    const live = liveOf(task)
+    const lastRun = app.taskLogs(props.projectID, task.id)?.lastRun
+    const harness = live?.harness?.trim() || lastRun?.harnessId?.trim() || task.harness?.trim() || ""
+    const model = live?.model?.trim() || lastRun?.model?.trim() || task.model?.trim() || ""
+    return [harness, model].filter(Boolean).join(" · ")
+  }
   const columns = () => categories(board(), props.projectID)
   const defaultCategory = () => {
     const list = columns()
@@ -577,6 +587,8 @@ export function BoardView(props: BoardViewProps) {
   const renderCard = (task: Task, categoryID: string) => {
     const live = () => liveOf(task)
     const status = (): TaskStatus => live()?.status ?? "none"
+    const running = () => isTaskRunning(task)
+    const runningMeta = () => runningMetaOf(task)
     const harnessLabel = () => live()?.harness ?? task.harness
     const modelLabel = () => live()?.model ?? task.model
     const cardTodos = (): TodoSummary | undefined => {
@@ -752,6 +764,16 @@ export function BoardView(props: BoardViewProps) {
             />
           </span>
         </div>
+
+        <Show when={running()}>
+          <div class="kb-card-running" data-running="true" role="status">
+            <span class="kb-card-running-dot" aria-hidden="true" />
+            <span class="kb-card-running-label">{app.t("card.running")}</span>
+            <Show when={runningMeta()}>
+              <span class="kb-card-running-meta">{runningMeta()}</span>
+            </Show>
+          </div>
+        </Show>
 
         <Show when={taskTags(board(), task).length > 0}>
           <div class="kb-card-tags">
@@ -1129,6 +1151,8 @@ export function BoardView(props: BoardViewProps) {
         {(state) => {
           const task = () => state().task
           const ctxBlockers = () => blockingTasks(board(), task())
+          const ctxRunning = () => isTaskRunning(task())
+          const ctxRunningMeta = () => runningMetaOf(task())
           return (
             <div
               ref={ctxMenuRef}
@@ -1144,6 +1168,36 @@ export function BoardView(props: BoardViewProps) {
               onClick={(event) => event.stopPropagation()}
               onContextMenu={(event) => event.preventDefault()}
             >
+              <Show when={ctxRunning()}>
+                <div class="kb-ctx-running" role="status">
+                  <span class="kb-card-running-dot" aria-hidden="true" />
+                  <div class="kb-ctx-running-copy">
+                    <span class="kb-ctx-running-title">{app.t("card.running")}</span>
+                    <Show when={ctxRunningMeta()}>
+                      <span class="kb-ctx-running-meta">{ctxRunningMeta()}</span>
+                    </Show>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="kb-menu-item kb-ctx-stop"
+                  data-action="stop-execution"
+                  data-danger="true"
+                  onMouseEnter={() => setCtxSub(undefined)}
+                  onClick={() => {
+                    const current = task()
+                    closeCtxMenu()
+                    void app.stopTask(current)
+                  }}
+                >
+                  <Icon name="stop" size="small" />
+                  <span>{app.t("action.stopExecution")}</span>
+                </button>
+                <div class="kb-menu-sep" role="separator" />
+              </Show>
+
+              <Show when={!ctxRunning()}>
               <div class="kb-ctx-sub-wrap" onMouseEnter={() => setCtxSub("harness")}>
                 <button
                   type="button"
@@ -1421,8 +1475,11 @@ export function BoardView(props: BoardViewProps) {
                   </div>
                 </Show>
               </div>
+              </Show>
 
-              <div class="kb-menu-sep" role="separator" />
+              <Show when={!ctxRunning()}>
+                <div class="kb-menu-sep" role="separator" />
+              </Show>
 
               <div class="kb-ctx-sub-wrap" onMouseEnter={() => setCtxSub("move")}>
                 <button

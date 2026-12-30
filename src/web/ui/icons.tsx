@@ -36,6 +36,7 @@ export type IconName =
   | "more"
   | "file-text"
   | "chart"
+  | "stop"
 
 function pathOf(name: IconName): JSX.Element {
   switch (name) {
@@ -191,6 +192,8 @@ function pathOf(name: IconName): JSX.Element {
           <path d="M8 17v-5M13 17V9M18 17v-8" />
         </>
       )
+    case "stop":
+      return <rect x="6" y="6" width="12" height="12" rx="2" />
   }
 }
 

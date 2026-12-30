@@ -175,6 +175,7 @@ export const messages: Record<string, string> = {
   "card.branch": "Branch",
   "card.worktree": "Worktree",
   "card.noWorktree": "No worktree",
+  "card.running": "Running",
   "card.runningSubagents": "{{count}} running",
   "card.detached": "detached",
   "card.blocked": "Blocked ({{count}})",
@@ -647,6 +648,8 @@ export const messages: Record<string, string> = {
   "toast.serverOffline": "Could not reach local server.",
   "toast.logCopied": "Execution log copied.",
   "toast.stopRequested": "Stop requested for the running process.",
+  "toast.liveStatusCleared": "Stuck running status cleared.",
+  "toast.taskAlreadyRunning": "This task is already running.",
   "time.never": "never",
 
   "summary.title": "Project Summary for Client Meeting",
@@ -1131,6 +1134,7 @@ export const messagesPtBR: Record<string, string> = {
   "card.branch": "Branch",
   "card.worktree": "Worktree",
   "card.noWorktree": "Sem worktree",
+  "card.running": "Em execução",
   "card.runningSubagents": "{{count}} em execução",
   "card.detached": "detached",
   "card.blocked": "Bloqueado ({{count}})",
@@ -1603,6 +1607,8 @@ export const messagesPtBR: Record<string, string> = {
   "toast.serverOffline": "Não foi possível conectar ao servidor local.",
   "toast.logCopied": "Log de execução copiado.",
   "toast.stopRequested": "Interrupção solicitada para o processo em execução.",
+  "toast.liveStatusCleared": "Status de execução preso foi limpo.",
+  "toast.taskAlreadyRunning": "Esta tarefa já está em execução.",
   "time.never": "nunca",
 
   "summary.title": "Resumo do Projeto para Reunião",

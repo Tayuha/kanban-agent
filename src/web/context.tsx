@@ -484,7 +484,13 @@ export function AppProvider(props: { children: JSX.Element }) {
     try {
       const res = await api.stopTask(task.projectID, task.id)
       if (res.stopped) {
-        toast("default", t("toast.stopRequested"))
+        if (res.kind === "live" || res.clearedLive) {
+          toast("success", t("toast.liveStatusCleared"))
+        } else {
+          toast("default", t("toast.stopRequested"))
+        }
+        void refreshLive(task.projectID)
+        void refreshTaskLogs(task.projectID, task.id)
       }
       return res.stopped
     } catch (error) {
@@ -522,6 +528,11 @@ export function AppProvider(props: { children: JSX.Element }) {
       }
       return result
     } catch (error) {
+      if (error instanceof ApiError && error.code === "task_running") {
+        toast("error", t("toast.taskAlreadyRunning"))
+        void refreshLive(task.projectID)
+        return undefined
+      }
       toast(
         "error",
         t("toast.dispatchFailed", { harness: payload.harnessId }),

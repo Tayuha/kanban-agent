@@ -621,6 +621,38 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--kb-tag) 22%, transpa
 .kb-card-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; color: var(--kb-muted); font-size: 11px; }
 .kb-foot-grow { flex: 1 1 auto; }
 .kb-card-status { display: none; flex: none; }
+.kb-card-running {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--kb-warning) 38%, var(--kb-border));
+  background: color-mix(in srgb, var(--kb-warning) 10%, transparent);
+  color: var(--kb-warning);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.kb-card-running-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--kb-warning);
+  animation: kb-pulse 1.6s ease-in-out infinite;
+}
+.kb-card-running-label { flex: none; }
+.kb-card-running-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--kb-muted);
+  font-weight: 500;
+}
+.kb-board[data-density="compact"] .kb-card-running { display: none; }
 
 /* Compact mode */
 .kb-board[data-density="compact"] { gap: 6px; }
@@ -1031,6 +1063,33 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--kb-tag) 22%, transpa
   color: var(--kb-danger);
   font-size: 11.5px;
   line-height: 1.35;
+}
+.kb-ctx-running {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--kb-warning) 40%, var(--kb-border));
+  background: color-mix(in srgb, var(--kb-warning) 10%, transparent);
+}
+.kb-ctx-running-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+.kb-ctx-running-title { color: var(--kb-warning); font-size: 12px; font-weight: 600; }
+.kb-ctx-running-meta {
+  color: var(--kb-muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-ctx-stop { color: var(--kb-danger); font-weight: 600; }
+.kb-ctx-stop:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--kb-danger) 12%, transparent);
 }
 .kb-ctx-sub-header {
   display: flex;
