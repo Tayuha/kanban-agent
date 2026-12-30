@@ -2115,7 +2115,14 @@ describe("HTTP + SSE server", () => {
       body: JSON.stringify({
         defaultEffort: "  xhigh  ",
         executionProfiles: [
-          { id: "p1", name: "Opus high", harness: "opencode", model: "anthropic/claude-sonnet-4", effort: " HIGH " },
+          {
+            id: "p1",
+            name: "Opus high",
+            harness: "opencode",
+            model: "anthropic/claude-sonnet-4",
+            effort: " HIGH ",
+            supportedEfforts: ["max", "low", "bogus", "max"],
+          },
           { id: "p2", name: "Bad effort", harness: "codex", effort: "turbo" },
         ],
         discoveredOpenCode: {
@@ -2151,6 +2158,7 @@ describe("HTTP + SSE server", () => {
         harness: "opencode",
         model: "anthropic/claude-sonnet-4",
         effort: "high",
+        supportedEfforts: ["low", "max"],
       },
       { id: "p2", name: "Bad effort", harness: "codex" },
     ])

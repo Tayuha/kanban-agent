@@ -15,7 +15,7 @@ import {
   tasksFor,
   updateCategory,
 } from "../../shared/board.ts"
-import { normalizeHarnessId, supportedEffortsForModel } from "../../shared/effort.ts"
+import { supportedEffortsForModel } from "../../shared/effort.ts"
 import { baseName, daysInStage, formatCost } from "../../shared/format.ts"
 import {
   hasQuickFilters,
@@ -33,7 +33,7 @@ import type {
   TaskStatus,
   TodoSummary,
 } from "../../shared/types.ts"
-import type { DispatchMode, HarnessInfo } from "../api-client.ts"
+import type { DispatchMode, HarnessAgentOption, HarnessInfo } from "../api-client.ts"
 import { useApp } from "../context.tsx"
 import { Icon } from "../ui/icons.tsx"
 import { Button, Menu } from "../ui/primitives.tsx"
@@ -106,8 +106,6 @@ export function BoardView(props: BoardViewProps) {
   const [ctxMenu, setCtxMenu] = createSignal<ContextMenuState | undefined>()
   const [ctxSub, setCtxSub] = createSignal<"harness" | "move" | undefined>()
   const [ctxHarnessId, setCtxHarnessId] = createSignal<string | undefined>()
-  const [ctxModel, setCtxModel] = createSignal<string | undefined>()
-  const [ctxEffort, setCtxEffort] = createSignal<ReasoningEffort | undefined>()
   const [ctxMode, setCtxMode] = createSignal<DispatchMode>("terminal")
   const [harnesses, setHarnesses] = createSignal<HarnessInfo[]>([])
   const [harnessesLoading, setHarnessesLoading] = createSignal(false)
@@ -118,14 +116,57 @@ export function BoardView(props: BoardViewProps) {
     flipX: false,
     flipDeep: false,
   })
+  type EffortFlyoutState = {
+    harness: HarnessInfo
+    option: HarnessAgentOption
+    anchor: { left: number; right: number; top: number }
+    left: number
+    top: number
+    flipX: boolean
+  }
+  const [effortFlyout, setEffortFlyout] = createSignal<EffortFlyoutState | undefined>()
+  const HOVER_INTENT_MS = 120
+  let harnessCloseTimer: ReturnType<typeof setTimeout> | undefined
+  let effortCloseTimer: ReturnType<typeof setTimeout> | undefined
   let ctxMenuRef: HTMLDivElement | undefined
+  let effortFlyoutRef: HTMLDivElement | undefined
+
+  const cancelHarnessClose = () => {
+    if (harnessCloseTimer === undefined) return
+    clearTimeout(harnessCloseTimer)
+    harnessCloseTimer = undefined
+  }
+  const cancelEffortClose = () => {
+    if (effortCloseTimer === undefined) return
+    clearTimeout(effortCloseTimer)
+    effortCloseTimer = undefined
+  }
+  const clearHoverTimers = () => {
+    cancelHarnessClose()
+    cancelEffortClose()
+  }
+  const scheduleHarnessClose = () => {
+    cancelHarnessClose()
+    harnessCloseTimer = setTimeout(() => {
+      harnessCloseTimer = undefined
+      setCtxHarnessId(undefined)
+      setEffortFlyout(undefined)
+    }, HOVER_INTENT_MS)
+  }
+  const scheduleEffortClose = () => {
+    cancelEffortClose()
+    effortCloseTimer = setTimeout(() => {
+      effortCloseTimer = undefined
+      setEffortFlyout(undefined)
+    }, HOVER_INTENT_MS)
+  }
 
   const closeCtxMenu = () => {
+    clearHoverTimers()
     setCtxMenu(undefined)
     setCtxSub(undefined)
     setCtxHarnessId(undefined)
-    setCtxModel(undefined)
-    setCtxEffort(undefined)
+    setEffortFlyout(undefined)
   }
 
   const loadHarnesses = async () => {
@@ -154,10 +195,10 @@ export function BoardView(props: BoardViewProps) {
     const flipX = left + menuWidth + 240 > vw
     const flipDeep = left + menuWidth + 540 > vw
     setCtxPos({ left, top, flipX, flipDeep })
+    clearHoverTimers()
     setCtxSub(undefined)
     setCtxHarnessId(undefined)
-    setCtxModel(undefined)
-    setCtxEffort(undefined)
+    setEffortFlyout(undefined)
     setCtxMenu({ task, x: event.clientX, y: event.clientY })
     if (!isTaskRunning(task)) void loadHarnesses()
   }
@@ -191,10 +232,20 @@ export function BoardView(props: BoardViewProps) {
     document.addEventListener("keydown", onKey, true)
     window.addEventListener("resize", onResize)
     onCleanup(() => {
+      clearHoverTimers()
       document.removeEventListener("mousedown", onPointerDown, true)
       document.removeEventListener("keydown", onKey, true)
       window.removeEventListener("resize", onResize)
     })
+  })
+
+  createEffect(() => {
+    if (ctxMenu() && ctxSub() !== "harness") {
+      cancelHarnessClose()
+      cancelEffortClose()
+      setCtxHarnessId(undefined)
+      setEffortFlyout(undefined)
+    }
   })
 
   const confirmIfBlocked = async (task: Task): Promise<{ ok: boolean; allowBlocked: boolean }> => {
@@ -303,45 +354,86 @@ export function BoardView(props: BoardViewProps) {
       }) ?? []
     )
   }
-  const ctxSelectedModel = () => {
-    const harness = activeHarness()
-    if (!harness) return undefined
-    if (ctxModel()) return ctxModel()
-    const task = ctxMenu()?.task
-    if (!task) return undefined
-    const taskHarness = normalizeHarnessId(task.harness ?? prefs().defaultHarness ?? "")
-    return taskHarness === harness.id ? task.model : undefined
-  }
-  const ctxEffortOptions = (): ReasoningEffort[] => {
-    const harness = activeHarness()
-    const modelId = ctxSelectedModel()
-    if (!harness || !modelId) return []
-    const modelOption = harness.models.find((opt) => (opt.model ?? opt.id) === modelId)
-    return supportedEffortsFor(harness, modelId, modelOption?.supportedEfforts)
-  }
-  const ctxEffortForModel = (
-    modelId?: string,
-    explicit?: readonly ReasoningEffort[],
-  ): ReasoningEffort | undefined => {
-    const selected = ctxEffort()
-    if (!selected) return undefined
-    return supportedEffortsFor(activeHarness(), modelId, explicit).includes(selected)
-      ? selected
-      : undefined
-  }
-  const selectCtxModel = (modelId: string, explicit?: readonly ReasoningEffort[]) => {
-    setCtxModel(modelId)
-    const selected = ctxEffort()
-    if (selected && !supportedEffortsFor(activeHarness(), modelId, explicit).includes(selected)) {
-      setCtxEffort(undefined)
+  const optionEfforts = (harness: HarnessInfo, option: HarnessAgentOption): ReasoningEffort[] =>
+    supportedEffortsFor(harness, option.model ?? option.id, option.supportedEfforts)
+
+  const EFFORT_FLYOUT_WIDTH = 196
+  const EFFORT_FLYOUT_GAP = 6
+
+  const openEffortFlyout = (
+    event: MouseEvent,
+    harness: HarnessInfo,
+    option: HarnessAgentOption,
+  ) => {
+    const efforts = optionEfforts(harness, option)
+    if (efforts.length === 0) {
+      scheduleEffortClose()
+      return
     }
+    cancelEffortClose()
+    cancelHarnessClose()
+    const target = event.currentTarget as HTMLElement | null
+    if (!target) return
+    const rect = target.getBoundingClientRect()
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    const estimatedHeight = Math.min(efforts.length + 1, 6) * 30 + 34
+    const flipX = rect.right + EFFORT_FLYOUT_GAP + EFFORT_FLYOUT_WIDTH > vw - 8
+    let left = flipX
+      ? rect.left - EFFORT_FLYOUT_GAP - EFFORT_FLYOUT_WIDTH
+      : rect.right + EFFORT_FLYOUT_GAP
+    left = Math.max(8, Math.min(left, vw - EFFORT_FLYOUT_WIDTH - 8))
+    const top = Math.max(8, Math.min(rect.top - 5, vh - estimatedHeight - 8))
+    setEffortFlyout({
+      harness,
+      option,
+      anchor: { left: rect.left, right: rect.right, top: rect.top },
+      left,
+      top,
+      flipX,
+    })
   }
 
   createEffect(() => {
-    const options = ctxEffortOptions()
-    const selected = ctxEffort()
-    if (selected && !options.includes(selected)) setCtxEffort(undefined)
+    const state = effortFlyout()
+    if (!state) return
+    queueMicrotask(() => {
+      if (!effortFlyoutRef) return
+      const current = effortFlyout()
+      if (!current) return
+      const rect = effortFlyoutRef.getBoundingClientRect()
+      const vw = window.innerWidth
+      const vh = window.innerHeight
+      const flipX = current.anchor.right + EFFORT_FLYOUT_GAP + rect.width > vw - 8
+      let left = flipX
+        ? current.anchor.left - EFFORT_FLYOUT_GAP - rect.width
+        : current.anchor.right + EFFORT_FLYOUT_GAP
+      left = Math.max(8, Math.min(left, vw - rect.width - 8))
+      const top = Math.max(8, Math.min(current.anchor.top - 5, vh - rect.height - 8))
+      if (
+        Math.abs(left - current.left) > 0.5 ||
+        Math.abs(top - current.top) > 0.5 ||
+        flipX !== current.flipX
+      ) {
+        setEffortFlyout({ ...current, left, top, flipX })
+      }
+    })
   })
+
+  const dispatchOption = (
+    task: Task,
+    harness: HarnessInfo,
+    option: HarnessAgentOption,
+    effort?: ReasoningEffort,
+  ) => {
+    const chosenEffort = effort ?? option.effort
+    void dispatchWith(task, harness, {
+      ...(option.profileId ? { profileId: option.profileId } : {}),
+      ...(option.agent ? { agent: option.agent } : {}),
+      ...(option.model ? { model: option.model } : {}),
+      ...(chosenEffort ? { effort: chosenEffort } : {}),
+    })
+  }
 
   const save = (next: Board) => void app.saveBoard(props.projectID, next)
   const liveOf = (task: Task): LiveTask | undefined => app.live(props.projectID)?.tasks[task.id]
@@ -1219,7 +1311,13 @@ export function BoardView(props: BoardViewProps) {
                 </button>
 
                 <Show when={ctxSub() === "harness"}>
-                  <div class="kb-ctx-sub" role="menu" aria-label={app.t("dispatch.menu")}>
+                  <div
+                    class="kb-ctx-sub"
+                    role="menu"
+                    aria-label={app.t("dispatch.menu")}
+                    onMouseEnter={() => cancelHarnessClose()}
+                    onMouseLeave={() => scheduleHarnessClose()}
+                  >
                     <Show when={ctxBlockers().length > 0}>
                       <div class="kb-ctx-blocked-banner" role="alert">
                         {app.t("dispatch.blocked.banner", {
@@ -1251,34 +1349,6 @@ export function BoardView(props: BoardViewProps) {
                       </div>
                     </div>
 
-                    <Show when={activeHarness() && ctxEffortOptions().length > 1}>
-                      <div class="kb-ctx-mode-row" data-ctx-effort="true">
-                        <span class="kb-ctx-mode-label">{app.t("dispatch.group.effort")}</span>
-                        <div
-                          class="kb-ctx-mode-toggle"
-                          role="group"
-                          aria-label={app.t("dispatch.group.effort")}
-                        >
-                          <For each={ctxEffortOptions()}>
-                            {(effort) => (
-                              <button
-                                type="button"
-                                class="kb-ctx-mode-btn"
-                                data-effort={effort}
-                                data-active={ctxEffort() === effort ? "true" : undefined}
-                                aria-pressed={ctxEffort() === effort}
-                                onClick={() =>
-                                  setCtxEffort((prev) => (prev === effort ? undefined : effort))
-                                }
-                              >
-                                {app.t(`effort.${effort}`)}
-                              </button>
-                            )}
-                          </For>
-                        </div>
-                      </div>
-                    </Show>
-
                     <div class="kb-menu-sep" role="separator" />
 
                     <Show when={harnessesLoading()}>
@@ -1299,10 +1369,8 @@ export function BoardView(props: BoardViewProps) {
                           <div
                             class="kb-ctx-harness-row"
                             onMouseEnter={() => {
-                              if (ctxHarnessId() !== harness.id) {
-                                setCtxModel(undefined)
-                                setCtxEffort(undefined)
-                              }
+                              cancelHarnessClose()
+                              if (ctxHarnessId() !== harness.id) setEffortFlyout(undefined)
                               setCtxHarnessId(harness.id)
                             }}
                           >
@@ -1314,10 +1382,8 @@ export function BoardView(props: BoardViewProps) {
                               aria-haspopup="menu"
                               aria-expanded={ctxHarnessId() === harness.id}
                               onClick={() => {
-                                if (ctxHarnessId() !== harness.id) {
-                                  setCtxModel(undefined)
-                                  setCtxEffort(undefined)
-                                }
+                                cancelHarnessClose()
+                                if (ctxHarnessId() !== harness.id) setEffortFlyout(undefined)
                                 setCtxHarnessId(harness.id)
                               }}
                             >
@@ -1337,7 +1403,23 @@ export function BoardView(props: BoardViewProps) {
 
                     <Show when={activeHarness()}>
                       {(harness) => (
-                        <div class="kb-ctx-sub kb-ctx-sub-deep" role="menu" aria-label={harness().name}>
+                        <div
+                          class="kb-ctx-sub kb-ctx-sub-deep"
+                          role="menu"
+                          aria-label={harness().name}
+                          onMouseEnter={() => {
+                            cancelHarnessClose()
+                            cancelEffortClose()
+                          }}
+                          onMouseLeave={() => scheduleEffortClose()}
+                        >
+                          <div
+                            class="kb-ctx-sub-deep-scroll"
+                            onScroll={() => {
+                              cancelEffortClose()
+                              setEffortFlyout(undefined)
+                            }}
+                          >
                           <div class="kb-ctx-sub-header">
                             <span>{harness().name}</span>
                             <span class="kb-badge" data-status={harness().status}>
@@ -1354,22 +1436,24 @@ export function BoardView(props: BoardViewProps) {
                                   role="menuitem"
                                   class="kb-menu-item kb-ctx-option"
                                   title={opt.description}
-                                  onClick={() =>
-                                    dispatchWith(task(), harness(), {
-                                      profileId: opt.profileId,
-                                      model: opt.model,
-                                      effort:
-                                        opt.effort ??
-                                        ctxEffortForModel(
-                                          opt.model ?? ctxSelectedModel(),
-                                          opt.supportedEfforts,
-                                        ),
-                                    })
+                                  data-effort-open={
+                                    effortFlyout()?.harness.id === harness().id &&
+                                    effortFlyout()?.option === opt
+                                      ? "true"
+                                      : undefined
                                   }
+                                  onMouseEnter={(event) =>
+                                    openEffortFlyout(event, harness(), opt)
+                                  }
+                                  onMouseLeave={() => scheduleEffortClose()}
+                                  onClick={() => dispatchOption(task(), harness(), opt)}
                                 >
                                   <span class="kb-ctx-label">{opt.label}</span>
                                   <Show when={opt.model}>
                                     <span class="kb-ctx-meta">{opt.model}</span>
+                                  </Show>
+                                  <Show when={optionEfforts(harness(), opt).length > 0}>
+                                    <span class="kb-ctx-caret" aria-hidden="true">▸</span>
                                   </Show>
                                 </button>
                               )}
@@ -1386,20 +1470,24 @@ export function BoardView(props: BoardViewProps) {
                                   role="menuitem"
                                   class="kb-menu-item kb-ctx-option"
                                   title={opt.description}
-                                  onClick={() =>
-                                    dispatchWith(task(), harness(), {
-                                      agent: opt.agent,
-                                      model: opt.model,
-                                      effort: ctxEffortForModel(
-                                        opt.model ?? ctxSelectedModel(),
-                                        opt.supportedEfforts,
-                                      ),
-                                    })
+                                  data-effort-open={
+                                    effortFlyout()?.harness.id === harness().id &&
+                                    effortFlyout()?.option === opt
+                                      ? "true"
+                                      : undefined
                                   }
+                                  onMouseEnter={(event) =>
+                                    openEffortFlyout(event, harness(), opt)
+                                  }
+                                  onMouseLeave={() => scheduleEffortClose()}
+                                  onClick={() => dispatchOption(task(), harness(), opt)}
                                 >
                                   <span class="kb-ctx-label">{opt.label}</span>
                                   <Show when={opt.model}>
                                     <span class="kb-ctx-meta">{opt.model}</span>
+                                  </Show>
+                                  <Show when={optionEfforts(harness(), opt).length > 0}>
+                                    <span class="kb-ctx-caret" aria-hidden="true">▸</span>
                                   </Show>
                                 </button>
                               )}
@@ -1417,22 +1505,24 @@ export function BoardView(props: BoardViewProps) {
                                   class="kb-menu-item kb-ctx-option"
                                   title={opt.description}
                                   data-model={opt.model}
-                                  onMouseEnter={() => {
-                                    if (opt.model) selectCtxModel(opt.model, opt.supportedEfforts)
-                                  }}
-                                  onFocus={() => {
-                                    if (opt.model) selectCtxModel(opt.model, opt.supportedEfforts)
-                                  }}
-                                  onClick={() =>
-                                    dispatchWith(task(), harness(), {
-                                      model: opt.model,
-                                      effort: ctxEffortForModel(opt.model, opt.supportedEfforts),
-                                    })
+                                  data-effort-open={
+                                    effortFlyout()?.harness.id === harness().id &&
+                                    effortFlyout()?.option === opt
+                                      ? "true"
+                                      : undefined
                                   }
+                                  onMouseEnter={(event) =>
+                                    openEffortFlyout(event, harness(), opt)
+                                  }
+                                  onMouseLeave={() => scheduleEffortClose()}
+                                  onClick={() => dispatchOption(task(), harness(), opt)}
                                 >
                                   <span class="kb-ctx-label">{opt.label}</span>
                                   <Show when={opt.source === "preset"}>
                                     <span class="kb-ctx-meta">preset</span>
+                                  </Show>
+                                  <Show when={optionEfforts(harness(), opt).length > 0}>
+                                    <span class="kb-ctx-caret" aria-hidden="true">▸</span>
                                   </Show>
                                 </button>
                               )}
@@ -1444,11 +1534,7 @@ export function BoardView(props: BoardViewProps) {
                             type="button"
                             role="menuitem"
                             class="kb-menu-item"
-                            onClick={() =>
-                              dispatchWith(task(), harness(), {
-                                effort: ctxEffortForModel(ctxSelectedModel(), undefined),
-                              })
-                            }
+                            onClick={() => dispatchWith(task(), harness())}
                           >
                             <Icon name={harness().capabilities.headless ? "terminal" : "folder"} size="small" />
                             <span>
@@ -1469,6 +1555,7 @@ export function BoardView(props: BoardViewProps) {
                               <span>{app.t("dispatch.otherModel")}</span>
                             </button>
                           </Show>
+                          </div>
                         </div>
                       )}
                     </Show>
@@ -1613,6 +1700,57 @@ export function BoardView(props: BoardViewProps) {
                 <Icon name="trash" size="small" />
                 <span>{app.t("action.delete")}</span>
               </button>
+
+              <Show when={effortFlyout()}>
+                {(flyout) => (
+                  <div
+                    ref={effortFlyoutRef}
+                    class="kb-ctx-effort-flyout"
+                    role="menu"
+                    aria-label={app.t("dispatch.group.effort")}
+                    data-flip-x={flyout().flipX ? "true" : undefined}
+                    style={{
+                      left: `${flyout().left}px`,
+                      top: `${flyout().top}px`,
+                    }}
+                    onMouseEnter={() => {
+                      cancelEffortClose()
+                      cancelHarnessClose()
+                    }}
+                    onMouseLeave={() => scheduleEffortClose()}
+                    onClick={(event) => event.stopPropagation()}
+                    onContextMenu={(event) => event.preventDefault()}
+                  >
+                    <div class="kb-ctx-group-label">{app.t("dispatch.group.effort")}</div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="kb-menu-item"
+                      data-effort-default="true"
+                      onClick={() =>
+                        dispatchOption(task(), flyout().harness, flyout().option)
+                      }
+                    >
+                      <span class="kb-ctx-label">{app.t("effort.default")}</span>
+                    </button>
+                    <For each={optionEfforts(flyout().harness, flyout().option)}>
+                      {(effort) => (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          class="kb-menu-item"
+                          data-effort={effort}
+                          onClick={() =>
+                            dispatchOption(task(), flyout().harness, flyout().option, effort)
+                          }
+                        >
+                          <span class="kb-ctx-label">{app.t(`effort.${effort}`)}</span>
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                )}
+              </Show>
             </div>
           )
         }}

@@ -338,6 +338,8 @@ export type ExecutionProfile = {
   harness: string
   model?: string
   effort?: ReasoningEffort
+  /** Optional user-defined effort levels for custom/new models and providers. */
+  supportedEfforts?: readonly ReasoningEffort[]
   commandTemplate?: string
   editor?: HandoffEditor
 }
